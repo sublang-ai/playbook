@@ -19,7 +19,7 @@ The machine state is the outcome, and the compiler already decides at compile ti
 
 ## Decision
 
-- Every final state of a schema-3 artifact declares its terminal kind, `success` or `failure`, in its `meta.playbook` metadata; the compiler derives the kind from the source's own outcome wording, exactly as it derives the state's description, and the maintained artifacts declare theirs.
+- Every final state of an artifact declares its terminal kind, `success` or `failure`, in its `meta.playbook` metadata; the compiler derives the kind from the source's own outcome wording, exactly as it derives the state's description, and the maintained artifacts declare theirs.
 - A completed child's public call result carries its reached final state's `terminal` record — state id, kind, and description — as runtime-owned data read from the artifact, never from an agent reply.
 - The nested-call bridge delivers a success terminal through the caller's `playbook` actor; a failure terminal rejects through its existing error path with an `Error` carrying that same public result, so the caller's first `onError` arm accepts an authored abort, an authored error, or a completed child whose terminal kind is `failure`.
 - `onDone` proves successful bridge delivery without a declared child failure, not satisfaction of every caller-owned domain condition: the caller still enforces any explicit source-authored acceptance or relay predicates on the delivered output, without inventing predicates from callee implementation details or reclassifying the child's compiled terminal kind.

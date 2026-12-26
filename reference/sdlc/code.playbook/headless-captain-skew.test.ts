@@ -22,7 +22,7 @@ import {
   type AgentEvent,
 } from '@sublang/cligent';
 
-vi.mock('../../../src/xstate-runtime.js', async (importOriginal) => {
+vi.mock('@sublang/playbook/xstate-runtime', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   const realFactory = actual.createXStatePlaybookRuntime as (
     machine: unknown,
@@ -36,7 +36,7 @@ vi.mock('../../../src/xstate-runtime.js', async (importOriginal) => {
       machine: unknown,
       spec: { label?: string },
     ) => {
-      if (spec?.label === 'CAPTAIN') {
+      if (spec?.label?.toLowerCase() === 'captain') {
         throw new TypeError(
           'CAPTAIN spec.compat.runtimeAbi 999 does not match engine RUNTIME_ABI 1',
         );
@@ -138,9 +138,15 @@ it('keeps the committed compiled-JavaScript Captain lazy in plain Node', async (
   // supported Nodes older than 20.19 — the engines floor is 20.6 — a bare
   // `.js` beside no package.json parses as CommonJS instead of being
   // syntax-detected, failing the probe before laziness is ever tested.
+  // The compiled module names the engine by its public subpath, which the
+  // package answers itself: here, with the stub.
   await writeFile(
     join(sandbox, 'package.json'),
-    `${JSON.stringify({ type: 'module' })}\n`,
+    `${JSON.stringify({
+      name: '@sublang/playbook',
+      type: 'module',
+      exports: { './xstate-runtime': './src/xstate-runtime.js' },
+    })}\n`,
   );
   for (const file of ['captain.playbook.js', 'captain.fsm.js']) {
     await copyFile(

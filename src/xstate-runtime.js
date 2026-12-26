@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fromPromise, waitFor, } from 'xstate';
 import { assertPlaybookFailureCause } from './runtime.js';
-import { baselineWithAdmittedEntries, lastPassingObservation, preparationAdmittedEntries, preparationChangeAdmitted, } from './preparation-change.js';
 // DR-019: the generic linked-runtime factory and its strategy helpers live
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
@@ -327,6 +326,10 @@ export function snapshotPlaybookSession(session) {
         throw new TypeError('playbook session depth must be a non-negative integer');
     }
     const depth = capturedDepth;
+    const cwd = capturedDataValue(sessionDescriptors, 'cwd', 'playbook session cwd', false);
+    if (cwd !== undefined && (typeof cwd !== 'string' || !isAbsolute(cwd))) {
+        throw new TypeError('playbook session cwd must be an absolute path');
+    }
     const capturedParentSessionId = capturedDataValue(sessionDescriptors, 'parentSessionId', 'playbook session parentSessionId', false);
     const capturedParentCallId = capturedDataValue(sessionDescriptors, 'parentCallId', 'playbook session parentCallId', false);
     const hasParentSessionId = Object.prototype.hasOwnProperty.call(sessionDescriptors, 'parentSessionId');
@@ -366,10 +369,6 @@ export function snapshotPlaybookSession(session) {
         emitStatus: capturedPort(portDescriptors, 'emitStatus'),
         emitTelemetry: capturedPort(portDescriptors, 'emitTelemetry'),
         ...(portDescriptors.recordStep === undefined ? {} : { recordStep: capturedPort(portDescriptors, 'recordStep') }),
-        ...(portDescriptors.recordPosition === undefined ? {} : { recordPosition: capturedPort(portDescriptors, 'recordPosition') }),
-        ...(portDescriptors.recordUnavailablePosition === undefined ? {} : {
-            recordUnavailablePosition: capturedPort(portDescriptors, 'recordUnavailablePosition'),
-        }),
     });
     const playerSessions = hasPlayerSessions
         ? capturedSessionStore(sessionDescriptors)
@@ -384,6 +383,7 @@ export function snapshotPlaybookSession(session) {
         ...(parentSessionId === undefined ? {} : { parentSessionId }),
         ...(parentCallId === undefined ? {} : { parentCallId }),
         depth,
+        ...(cwd === undefined ? {} : { cwd }),
         ...(roleBindings === undefined ? {} : { roleBindings }),
         ...(playerSessions === undefined ? {} : { playerSessions }),
         ports,
@@ -672,282 +672,13 @@ const SNAPSHOT_SEQUENCE_KEYS = [
     'playerCall',
     'playbookCall',
 ];
-const EFFECT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const EFFECT_OID_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-const EFFECT_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
-const EFFECT_DISPOSITIONS = new Set([
-    'unchanged',
-    'one-descendant-commit',
-    'deferred',
-]);
-const EFFECT_RECEIPT_CLASSIFICATIONS = new Set([
-    'unchanged',
-    'one-descendant-commit',
-    'multiple-commits',
-    'rewritten-or-non-descendant',
-    'worktree-only-change',
-    'concurrent-or-foreign-change',
-    'observation-ambiguous',
-]);
-function effectUuid(value, path) {
+const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function requireUuid(value, path) {
     const id = requireNonEmptyString(value, path);
-    if (!EFFECT_UUID_PATTERN.test(id)) {
+    if (!CANONICAL_UUID_PATTERN.test(id)) {
         throw new TypeError(`${path} must be a canonical UUID`);
     }
     return id;
-}
-function effectInteger(value, path, minimum = 0) {
-    if (!Number.isSafeInteger(value) || value < minimum) {
-        throw new TypeError(`${path} must be an integer greater than or equal to ${minimum}`);
-    }
-    return value;
-}
-// DR-090 §4: an observation's branch is evidence for the Boss only; two
-// observations of one repository state are equal whatever branch each names.
-function observedStatesEqual(left, right) {
-    const { branch: _left, ...leftState } = left;
-    const { branch: _right, ...rightState } = right;
-    return jsonValuesEqual(leftState, rightState);
-}
-function jsonValuesEqual(left, right) {
-    if (Object.is(left, right))
-        return true;
-    if (Array.isArray(left) || Array.isArray(right)) {
-        return (Array.isArray(left) &&
-            Array.isArray(right) &&
-            left.length === right.length &&
-            left.every((entry, index) => jsonValuesEqual(entry, right[index])));
-    }
-    if (isRecord(left) && isRecord(right)) {
-        const leftKeys = Object.keys(left).sort();
-        const rightKeys = Object.keys(right).sort();
-        return (leftKeys.length === rightKeys.length &&
-            leftKeys.every((key, index) => key === rightKeys[index] &&
-                jsonValuesEqual(left[key], right[key])));
-    }
-    return false;
-}
-function projectionText(projection) {
-    return JSON.stringify(projection);
-}
-function projectionsEqual(left, right) {
-    return (left.projectionDigest === right.projectionDigest &&
-        projectionText(left.projection) === projectionText(right.projection));
-}
-function projectionEntriesEqual(left, right, path) {
-    return (own(right.projection, path) &&
-        JSON.stringify(left.projection[path]) ===
-            JSON.stringify(right.projection[path]));
-}
-const EFFECT_PRE_EXISTING_LISTS = ['absorbed', 'altered', 'lost'];
-const EMPTY_PRE_EXISTING = Object.freeze({
-    absorbed: Object.freeze([]),
-    altered: Object.freeze([]),
-    lost: Object.freeze([]),
-});
-/**
- * The pre-existing accounting a physical or logical receipt records
- * (DR-062 §3): sorted unique baseline paths, pairwise disjoint, present
- * exactly when one list is nonempty.
- */
-function effectPreExisting(value, path, baseline) {
-    if (!isRecord(value))
-        throw new TypeError(`${path} must be an object`);
-    rejectUnknownKeys(value, EFFECT_PRE_EXISTING_LISTS, path);
-    const claimed = new Set();
-    const lists = EFFECT_PRE_EXISTING_LISTS.map((name) => {
-        const entries = value[name];
-        if (!Array.isArray(entries)) {
-            throw new TypeError(`${path}.${name} must be an array of baseline paths`);
-        }
-        let previous;
-        for (const entry of entries) {
-            if (typeof entry !== 'string' || entry.length === 0) {
-                throw new TypeError(`${path}.${name} must hold nonempty baseline paths`);
-            }
-            const member = entry;
-            if (previous !== undefined && member <= previous) {
-                throw new TypeError(`${path}.${name} must be sorted and unique`);
-            }
-            previous = member;
-            if (!own(baseline.projection, member)) {
-                throw new TypeError(`${path}.${name} names a path outside the baseline projection`);
-            }
-            if (claimed.has(member)) {
-                throw new TypeError(`${path} lists ${JSON.stringify(member)} twice`);
-            }
-            claimed.add(member);
-        }
-        return [name, entries];
-    });
-    if (claimed.size === 0) {
-        throw new TypeError(`${path} must name at least one baseline path`);
-    }
-    return Object.fromEntries(lists);
-}
-function effectObservation(value, path) {
-    if (!isRecord(value))
-        throw new TypeError(`${path} must be an object`);
-    rejectUnknownKeys(value, ['worktree', 'gitDir', 'head', 'branch', 'projection', 'projectionDigest'], path);
-    requireNonEmptyString(value.worktree, `${path}.worktree`);
-    requireNonEmptyString(value.gitDir, `${path}.gitDir`);
-    const head = requireNonEmptyString(value.head, `${path}.head`);
-    if (!EFFECT_OID_PATTERN.test(head)) {
-        throw new TypeError(`${path}.head must be a canonical Git commit OID`);
-    }
-    // DR-090 §4: the branch HEAD names, evidence for the Boss only.
-    if (own(value, 'branch')) {
-        requireNonEmptyString(value.branch, `${path}.branch`);
-    }
-    if (!isRecord(value.projection)) {
-        throw new TypeError(`${path}.projection must be a path-keyed object`);
-    }
-    for (const key of Object.keys(value.projection)) {
-        if (key.length === 0) {
-            throw new TypeError(`${path}.projection must not contain an empty path`);
-        }
-    }
-    const projectionDigest = requireNonEmptyString(value.projectionDigest, `${path}.projectionDigest`);
-    if (!EFFECT_DIGEST_PATTERN.test(projectionDigest)) {
-        throw new TypeError(`${path}.projectionDigest must be a canonical SHA-256 identity`);
-    }
-    const expectedDigest = `sha256:${createHash('sha256')
-        .update(JSON.stringify(value.projection))
-        .digest('hex')}`;
-    if (projectionDigest !== expectedDigest) {
-        throw new TypeError(`${path}.projectionDigest does not match its projection`);
-    }
-    return value;
-}
-function assertObservationIdentity(observation, identity, path) {
-    if (observation.worktree !== identity.worktree ||
-        observation.gitDir !== identity.gitDir) {
-        throw new TypeError(`${path} does not match its canonical worktree identity`);
-    }
-}
-function effectReceipt(value, path, expectedBaseline, expectedAfter, matchExpectedAfter = false, dispositions) {
-    if (!isRecord(value))
-        throw new TypeError(`${path} must be an object`);
-    rejectUnknownKeys(value, ['classification', 'baseline', 'after', 'commitOid', 'commits', 'preExisting'], path);
-    if (typeof value.classification !== 'string' ||
-        !EFFECT_RECEIPT_CLASSIFICATIONS.has(value.classification)) {
-        throw new TypeError(`${path}.classification is not supported`);
-    }
-    const classification = value.classification;
-    const baseline = effectObservation(value.baseline, `${path}.baseline`);
-    const after = own(value, 'after')
-        ? effectObservation(value.after, `${path}.after`)
-        : undefined;
-    assertObservationIdentity(after ?? baseline, baseline, `${path}.after`);
-    if (expectedBaseline !== undefined &&
-        !jsonValuesEqual(baseline, expectedBaseline)) {
-        throw new TypeError(`${path}.baseline does not match its boundary baseline`);
-    }
-    if (matchExpectedAfter) {
-        if (expectedAfter !== undefined &&
-            (after === undefined ||
-                !jsonValuesEqual(after, expectedAfter))) {
-            throw new TypeError(`${path}.after does not match its expected observation`);
-        }
-        if (expectedAfter === undefined && after !== undefined) {
-            throw new TypeError(`${path}.after has no matching expected observation`);
-        }
-    }
-    if (classification !== 'observation-ambiguous' && after === undefined) {
-        throw new TypeError(`${path}.after is required for ${classification}`);
-    }
-    const commitOid = own(value, 'commitOid')
-        ? requireNonEmptyString(value.commitOid, `${path}.commitOid`)
-        : undefined;
-    if (classification === 'one-descendant-commit') {
-        if (commitOid === undefined ||
-            !EFFECT_OID_PATTERN.test(commitOid) ||
-            after?.head !== commitOid) {
-            throw new TypeError(`${path}.commitOid must equal the after HEAD for one-descendant-commit`);
-        }
-    }
-    else if (commitOid !== undefined) {
-        throw new TypeError(`${path}.commitOid is permitted only for one-descendant-commit`);
-    }
-    // DR-088 §1: a receipt of more than one new commit lists every one, oldest
-    // first and ending at its commit OID; one new commit keeps today's shape.
-    if (own(value, 'commits')) {
-        const commits = value.commits;
-        if (classification !== 'one-descendant-commit' ||
-            !Array.isArray(commits) ||
-            commits.length < 2 ||
-            commits.some((oid) => typeof oid !== 'string' ||
-                !EFFECT_OID_PATTERN.test(oid) ||
-                oid === baseline.head) ||
-            new Set(commits).size !== commits.length ||
-            commits.at(-1) !== commitOid) {
-            throw new TypeError(`${path}.commits must list two or more new commits ending at the commit OID of a one-descendant-commit receipt`);
-        }
-    }
-    if (classification === 'unchanged' &&
-        after !== undefined &&
-        !observedStatesEqual(baseline, after)) {
-        throw new TypeError(`${path} classified unchanged observations that differ`);
-    }
-    // DR-062 §3: a receipt records the fate of every baseline entry, so the
-    // accounting and the two observations must agree exactly.
-    if (own(value, 'preExisting') &&
-        classification !== 'one-descendant-commit' &&
-        classification !== 'worktree-only-change' &&
-        classification !== 'observation-ambiguous') {
-        throw new TypeError(`${path}.preExisting is not permitted for ${classification}`);
-    }
-    const preExisting = own(value, 'preExisting')
-        ? effectPreExisting(value.preExisting, `${path}.preExisting`, baseline)
-        : EMPTY_PRE_EXISTING;
-    const consumed = new Set([...preExisting.absorbed, ...preExisting.altered]);
-    if (classification === 'one-descendant-commit' &&
-        after !== undefined &&
-        (baseline.head === after.head ||
-            preExisting.lost.length > 0 ||
-            !Object.keys(after.projection).every((member) => own(baseline.projection, member) &&
-                projectionEntriesEqual(baseline, after, member)) ||
-            !Object.keys(baseline.projection).every((member) => own(after.projection, member) !== consumed.has(member)) ||
-            (consumed.size === 0) !== projectionsEqual(baseline, after))) {
-        throw new TypeError(`${path} one-descendant-commit must change HEAD and account for its complete baseline projection`);
-    }
-    if (classification === 'worktree-only-change' &&
-        after !== undefined &&
-        (baseline.head !== after.head ||
-            projectionsEqual(baseline, after) ||
-            preExisting.absorbed.length > 0 ||
-            preExisting.lost.length > 0 ||
-            !Object.keys(baseline.projection).every((member) => own(after.projection, member) &&
-                projectionEntriesEqual(baseline, after, member) !==
-                    consumed.has(member)))) {
-        throw new TypeError(`${path} worktree-only-change must preserve HEAD, change the projection, and account for every altered baseline entry`);
-    }
-    if ((classification === 'multiple-commits' ||
-        classification === 'rewritten-or-non-descendant') &&
-        after?.head === baseline.head) {
-        throw new TypeError(`${path} ${classification} must change HEAD`);
-    }
-    if ((classification === 'one-descendant-commit' ||
-        classification === 'multiple-commits' ||
-        classification === 'rewritten-or-non-descendant' ||
-        classification === 'worktree-only-change') &&
-        !dispositions?.includes('one-descendant-commit')) {
-        throw new TypeError(`${path}.classification is incompatible with its boundary dispositions`);
-    }
-    if (classification === 'concurrent-or-foreign-change' &&
-        (!dispositions?.every((value) => value === 'unchanged') ||
-            (after !== undefined &&
-                baseline.head === after.head &&
-                projectionsEqual(baseline, after)))) {
-        throw new TypeError(`${path}.classification is incompatible with its boundary dispositions`);
-    }
-    if (classification === 'observation-ambiguous' &&
-        after !== undefined &&
-        baseline.head === after.head &&
-        projectionsEqual(baseline, after)) {
-        throw new TypeError(`${path} observation-ambiguous requires an absent or changed after observation`);
-    }
-    return value;
 }
 const SEMANTIC_VALUE_SHAPE_WORDS = {
     string: 'a JSON string',
@@ -985,42 +716,9 @@ function isPlaybookSemanticValueShape(value, shape) {
             return false;
     }
 }
-/** A declared repository disposition, as what the step was to leave. */
-export function playbookRequiredDispositionLabel(disposition) {
-    switch (disposition) {
-        case 'unchanged':
-            return 'no change';
-        case 'one-descendant-commit':
-            return 'one new commit';
-        case 'deferred':
-            return 'a change deferred to a later step';
-    }
-}
-/** A receipt classification, as what the step left. */
-export function playbookObservedReceiptLabel(classification, afterHead) {
-    switch (classification) {
-        case 'unchanged':
-            return 'no change';
-        case 'one-descendant-commit':
-            return 'one new commit';
-        case 'multiple-commits':
-            return 'more than one new commit';
-        case 'rewritten-or-non-descendant':
-            return 'rewritten history';
-        case 'worktree-only-change':
-            return 'uncommitted changes only';
-        case 'concurrent-or-foreign-change':
-            return 'a change where the step required none';
-        case 'observation-ambiguous':
-            return afterHead === undefined
-                ? 'a state that could not be read'
-                : 'a change that could not be attributed';
-    }
-}
 /**
- * A judge candidate is structurally invalid, rather than merely awaiting or
- * conflicting with effect evidence. Callers use this distinction to spend at
- * most one durable correction budget before asking another hidden judge.
+ * A judge candidate is not one the declared outcomes admit. The caller asks
+ * the hidden judge for at most one correction.
  */
 export class PlaybookSemanticCandidateStructureError extends TypeError {
     constructor(message) {
@@ -1031,15 +729,7 @@ export class PlaybookSemanticCandidateStructureError extends TypeError {
 function semanticCandidateStructureError(message) {
     throw new PlaybookSemanticCandidateStructureError(message);
 }
-function snapshotSemanticCandidate(value, outcomes, shapes) {
-    let detached;
-    try {
-        detached = snapshotJsonValue(value, 'semantic candidate');
-    }
-    catch (error) {
-        const detail = error instanceof Error ? `: ${error.message}` : '';
-        semanticCandidateStructureError(`must be detached plain JSON${detail}`);
-    }
+function snapshotSemanticCandidate(detached, outcomes, shapes) {
     if (!isRecord(detached)) {
         semanticCandidateStructureError('must be an object');
     }
@@ -1082,156 +772,6 @@ function snapshotSemanticCandidate(value, outcomes, shapes) {
         outcome,
     };
 }
-function retainedSemanticEvidence(candidate, finalText) {
-    return Object.freeze({
-        semanticCandidate: candidate,
-        ...(typeof finalText === 'string' ? { finalText } : {}),
-    });
-}
-// ---------------------------------------------------------------------------
-// DR-063 §1: the evidence builder for a repository-decided failure. Every list
-// is sorted, unique, and bounded; `truncated` carries the count the bound
-// omitted. Nothing but repository paths, dispositions, classifications, and
-// revision identities enters a cause.
-// ---------------------------------------------------------------------------
-const FAILURE_PATH_BOUND = 32;
-function boundedFailurePaths(lists) {
-    const bounded = {};
-    let omitted = 0;
-    for (const [member, paths] of Object.entries(lists)) {
-        bounded[member] = paths.slice(0, FAILURE_PATH_BOUND);
-        omitted += Math.max(0, paths.length - FAILURE_PATH_BOUND);
-    }
-    if (omitted > 0)
-        bounded.truncated = omitted;
-    return bounded;
-}
-function sortedUniquePaths(paths) {
-    return [...new Set(paths)].sort();
-}
-/** After-projection entries the baseline did not hold, or holds differently. */
-function newOrChangedProjectionPaths(baseline, after) {
-    return sortedUniquePaths(Object.keys(after.projection).filter((path) => !Object.hasOwn(baseline.projection, path) ||
-        !isDeepStrictEqual(baseline.projection[path], after.projection[path])));
-}
-/** Entries that differ or are missing on either side of the two projections. */
-function divergentProjectionPaths(baseline, after) {
-    return sortedUniquePaths([
-        ...Object.keys(baseline.projection),
-        ...Object.keys(after.projection),
-    ].filter((path) => !Object.hasOwn(baseline.projection, path) ||
-        !Object.hasOwn(after.projection, path) ||
-        !isDeepStrictEqual(baseline.projection[path], after.projection[path])));
-}
-/**
- * DR-063 §1: the cause of an unresolved repository-disposition mismatch, read
- * from the disposition the accepted arm required and the receipt the host
- * proved. The receipt states the failure; nothing here infers one. It is also
- * the cause a call holds under where its exchange failed the repository check
- * (call-continuation-3, -6).
- */
-export function playbookRepositoryFailureCause(required, receipt) {
-    // DR-088 §3: a receipt listing more than one new commit reads as
-    // `multiple-commits`, so its statement names more than one commit.
-    const observed = receipt.commits === undefined ? receipt.classification : 'multiple-commits';
-    const baselineHead = receipt.baseline.head;
-    const after = receipt.after;
-    const common = { required, observed, baselineHead };
-    const ambiguous = () => assertPlaybookFailureCause({
-        code: 'attribution-ambiguous',
-        evidence: {
-            ...common,
-            ...(after === undefined ? {} : { afterHead: after.head }),
-        },
-    });
-    const lost = receipt.preExisting?.lost ?? [];
-    if (lost.length > 0) {
-        return assertPlaybookFailureCause({
-            code: 'pre-existing-lost',
-            evidence: {
-                ...common,
-                ...(after === undefined ? {} : { afterHead: after.head }),
-                paths: boundedFailurePaths({ lost: sortedUniquePaths(lost) }),
-            },
-        });
-    }
-    if (observed === 'observation-ambiguous' && after === undefined) {
-        return assertPlaybookFailureCause({
-            code: 'observation-unstable',
-            evidence: common,
-        });
-    }
-    if (after === undefined)
-        return ambiguous();
-    const afterHead = after.head;
-    if (observed === 'multiple-commits') {
-        return assertPlaybookFailureCause({
-            code: 'commits-more-than-one',
-            evidence: { ...common, afterHead },
-        });
-    }
-    if (observed === 'rewritten-or-non-descendant') {
-        return assertPlaybookFailureCause({
-            code: 'history-rewritten',
-            evidence: { ...common, afterHead },
-        });
-    }
-    if (observed === 'concurrent-or-foreign-change') {
-        return assertPlaybookFailureCause({
-            code: 'foreign-change',
-            evidence: {
-                ...common,
-                afterHead,
-                paths: boundedFailurePaths({
-                    changed: divergentProjectionPaths(receipt.baseline, after),
-                }),
-            },
-        });
-    }
-    const uncommitted = newOrChangedProjectionPaths(receipt.baseline, after);
-    const altered = sortedUniquePaths(receipt.preExisting?.altered ?? []);
-    if (observed === 'observation-ambiguous' &&
-        afterHead !== baselineHead &&
-        (uncommitted.length > 0 || altered.length > 0)) {
-        return assertPlaybookFailureCause({
-            code: 'commit-residual',
-            evidence: {
-                ...common,
-                afterHead,
-                ...(receipt.commitOid === undefined
-                    ? {}
-                    : { commitOid: receipt.commitOid }),
-                paths: boundedFailurePaths({ uncommitted, altered }),
-            },
-        });
-    }
-    if (required === 'one-descendant-commit' &&
-        (observed === 'unchanged' || observed === 'worktree-only-change')) {
-        return assertPlaybookFailureCause({
-            code: 'commit-missing',
-            evidence: {
-                ...common,
-                afterHead,
-                paths: boundedFailurePaths({ uncommitted }),
-            },
-        });
-    }
-    return ambiguous();
-}
-function unresolvedSemanticEvidence(reason, evidence, cause = assertPlaybookFailureCause({
-    code: 'runtime-defect',
-    evidence: { reason },
-}), contradiction) {
-    return Object.freeze({
-        status: 'unresolved',
-        reason,
-        cause,
-        evidence,
-        ...(contradiction === undefined
-            ? {}
-            : { contradiction: Object.freeze(contradiction) }),
-    });
-}
 const READING_KINDS = [
     'not-yet',
     'none-can-fit',
@@ -1270,26 +810,12 @@ function snapshotSemanticReading(report) {
     });
 }
 /**
- * DR-088 §2: whether the player's final text names one commit as a word, by
- * its full OID or by an abbreviation of at least seven leading hex digits.
- * It designates which observed commit is the work and proves nothing itself.
- */
-function finalTextNamesCommit(finalText, oid) {
-    for (const [word] of finalText.matchAll(/(?<![0-9A-Za-z_])[0-9A-Fa-f]{7,64}(?![0-9A-Za-z_])/g)) {
-        if (oid.startsWith(word.toLowerCase()))
-            return true;
-    }
-    return false;
-}
-/**
- * Reconcile one exact semantic candidate with host-owned effect evidence.
- * Presentation prose remains opaque: it is retained verbatim and only its
- * trimmed value is copied into linker-declared presentation fields. No
- * repository fact is inferred from that prose or from the semantic candidate;
- * the prose may only name, as the work, the commit an `unchanged` receipt
- * observed at HEAD (DR-088 §2).
+ * Read one judge candidate against the declared outcomes. Presentation prose
+ * remains opaque: only its trimmed value is copied into the presentation
+ * fields, and every other field is the candidate's own.
  */
 export function reconcilePlaybookSemanticEvidence(input) {
+    const finalText = requireNonEmptyString(input.finalText, 'finalText').trim();
     let report;
     try {
         report = snapshotJsonValue(input.semanticCandidate, 'semantic candidate');
@@ -1298,644 +824,21 @@ export function reconcilePlaybookSemanticEvidence(input) {
         semanticCandidateStructureError(`must be detached plain JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (isRecord(report) && own(report, 'reading')) {
-        const reading = snapshotSemanticReading(report);
         return Object.freeze({
             status: 'reading',
-            reading,
-            evidence: retainedSemanticEvidence(report, input.finalText),
+            reading: snapshotSemanticReading(report),
         });
     }
-    const { candidate, outcome } = snapshotSemanticCandidate(input.semanticCandidate, input.outcomes, input.semanticValueShapes);
-    const evidence = retainedSemanticEvidence(candidate, input.finalText);
-    const finalText = typeof input.finalText === 'string' ? input.finalText.trim() : undefined;
-    if (finalText === undefined || finalText.length === 0) {
-        return unresolvedSemanticEvidence('missing-presentation-evidence', evidence);
-    }
-    if (input.receipt === undefined) {
-        return unresolvedSemanticEvidence('missing-repository-receipt', evidence);
-    }
-    let receipt;
-    try {
-        const detachedReceipt = snapshotJsonValue(input.receipt, 'semantic reconciliation receipt');
-        receipt = effectReceipt(detachedReceipt, 'semantic reconciliation receipt', undefined, undefined, false, Object.values(input.outcomes).map(({ repositoryDisposition }) => repositoryDisposition));
-    }
-    catch {
-        return unresolvedSemanticEvidence('invalid-repository-receipt', evidence);
-    }
-    const disposition = outcome.repositoryDisposition;
-    // DR-088 §2: a commit outcome over an unchanged receipt takes the commit
-    // already at HEAD when the final text names it and the call declares no
-    // outcome of its own for leaving the repository unchanged.
-    const alreadyAtHead = disposition === 'one-descendant-commit' &&
-        receipt.classification === 'unchanged' &&
-        receipt.after !== undefined &&
-        !/^0+$/.test(receipt.after.head) &&
-        Object.values(input.outcomes).every(({ repositoryDisposition }) => repositoryDisposition !== 'unchanged') &&
-        finalTextNamesCommit(finalText, receipt.after.head);
-    const dispositionMatches = (disposition === 'unchanged' && receipt.classification === 'unchanged') ||
-        (disposition === 'one-descendant-commit' &&
-            (receipt.classification === 'one-descendant-commit' || alreadyAtHead)) ||
-        (disposition === 'deferred' &&
-            candidate.guard === 'needsBossReply' &&
-            Object.entries(input.outcomes).some(([guard, declared]) => guard !== candidate.guard &&
-                declared.repositoryDisposition === 'one-descendant-commit') &&
-            receipt.after !== undefined &&
-            (input.check === undefined
-                ? (receipt.classification === 'unchanged' ||
-                    receipt.classification === 'worktree-only-change') &&
-                    receipt.after.head === receipt.baseline.head
-                : input.check === 'passed'));
-    if (!dispositionMatches) {
-        return unresolvedSemanticEvidence('repository-disposition-mismatch', evidence, playbookRepositoryFailureCause(disposition, receipt), {
-            required: disposition,
-            observed: receipt.classification,
-            ...(receipt.after?.head === undefined
-                ? {}
-                : { afterHead: receipt.after.head }),
-        });
-    }
-    let runtimeFields = Object.freeze({});
-    if (input.runtimeFields !== undefined) {
-        try {
-            const detached = snapshotJsonValue(input.runtimeFields, 'semantic reconciliation runtime fields');
-            if (!isRecord(detached)) {
-                return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-            }
-            runtimeFields = detached;
-        }
-        catch {
-            return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-        }
-    }
-    const declaredRuntimeFields = Object.entries(outcome.fields)
-        .filter(([, authority]) => authority === 'runtime')
-        .map(([field]) => field);
-    if (Object.keys(runtimeFields).some((field) => !declaredRuntimeFields.includes(field))) {
-        return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-    }
+    const { candidate, outcome } = snapshotSemanticCandidate(report, input.outcomes, input.semanticValueShapes);
     const output = {};
     defineEnumerableDataProperty(output, 'guard', candidate.guard);
     for (const [field, authority] of Object.entries(outcome.fields)) {
-        let value;
-        if (authority === 'semantic') {
-            value = candidate[field];
-        }
-        else if (authority === 'presentation') {
-            value = finalText;
-        }
-        else if (authority === 'effect') {
-            // DR-045: effect injection selects by the accepted arm's declared
-            // repository disposition, never by the field's name. A
-            // one-descendant-commit arm's effect fields carry the qualifying
-            // receipt's exact new-descendant commit OID, or the HEAD OID its final
-            // text named over an unchanged receipt (DR-088 §2); an unchanged arm's
-            // effect fields carry the matching unchanged receipt's observed HEAD
-            // OID. A deferred arm declares no effect field, and any shape the
-            // validated receipt cannot prove fails closed as unresolved.
-            value =
-                disposition === 'one-descendant-commit'
-                    ? alreadyAtHead
-                        ? receipt.after?.head
-                        : receipt.commitOid
-                    : disposition === 'unchanged'
-                        ? receipt.after?.head
-                        : undefined;
-            if (value === undefined) {
-                return unresolvedSemanticEvidence('missing-effect-evidence', evidence);
-            }
-        }
-        else {
-            const runtimeValue = Object.hasOwn(runtimeFields, field) ? runtimeFields[field] : undefined;
-            if (runtimeValue === undefined) {
-                return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
-            }
-            if (typeof runtimeValue !== 'string') {
-                return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-            }
-            value = runtimeValue;
-        }
-        defineEnumerableDataProperty(output, field, value);
-    }
-    const detachedOutput = snapshotJsonValue(output, 'reconciled semantic output');
-    return Object.freeze({
-        status: disposition === 'deferred' ? 'deferred' : 'resolved',
-        output: detachedOutput,
-        evidence,
-        ...(alreadyAtHead && receipt.after !== undefined
-            ? { namedCommit: receipt.after.head }
-            : {}),
-    });
-}
-function effectPendingQuestion(value, path) {
-    if (!isRecord(value))
-        throw new TypeError(`${path} must be an object`);
-    rejectUnknownKeys(value, ['questionId', 'asker', 'question', 'sourceItem'], path);
-    const questionId = requireNonEmptyString(value.questionId, `${path}.questionId`);
-    const question = requireNonEmptyString(value.question, `${path}.question`);
-    if (!isRecord(value.asker)) {
-        throw new TypeError(`${path}.asker must be an object`);
-    }
-    let asker;
-    if (value.asker.kind === 'captain') {
-        rejectUnknownKeys(value.asker, ['kind'], `${path}.asker`);
-        asker = { kind: 'captain' };
-    }
-    else if (value.asker.kind === 'role') {
-        rejectUnknownKeys(value.asker, ['kind', 'roleId'], `${path}.asker`);
-        asker = {
-            kind: 'role',
-            roleId: requireNonEmptyString(value.asker.roleId, `${path}.asker.roleId`),
-        };
-    }
-    else {
-        throw new TypeError(`${path}.asker.kind must be "captain" or "role"`);
+        defineEnumerableDataProperty(output, field, authority === 'semantic' ? candidate[field] : finalText);
     }
     return Object.freeze({
-        questionId,
-        asker: Object.freeze(asker),
-        question,
-        ...(own(value, 'sourceItem')
-            ? {
-                sourceItem: requireNonEmptyString(value.sourceItem, `${path}.sourceItem`),
-            }
-            : {}),
+        status: 'resolved',
+        output: snapshotJsonValue(output, 'reconciled semantic output'),
     });
-}
-function effectBoundary(value, index) {
-    const path = `effect ledger boundaries[${index}]`;
-    if (!isRecord(value))
-        throw new TypeError(`${path} must be an object`);
-    rejectUnknownKeys(value, [
-        'sequence',
-        'boundaryId',
-        'attemptId',
-        'attemptNumber',
-        'playbookId',
-        'runtimeSessionId',
-        'turnId',
-        'callId',
-        'roleId',
-        'sourceStateId',
-        'sourceOutcomeSchema',
-        'dispositions',
-        'canonicalWorktree',
-        'baseline',
-        'after',
-        'physicalReceipt',
-        'restored',
-        'finalText',
-        'semanticCandidate',
-        'initialSemanticCandidate',
-        'correctionBudget',
-        'cohortId',
-        'logicalOperationId',
-        'check',
-        'callReceipt',
-        'namedCommit',
-    ], path);
-    const sequence = effectInteger(value.sequence, `${path}.sequence`, 1);
-    if (sequence !== index + 1) {
-        throw new TypeError('effect ledger boundary sequence must be contiguous from one');
-    }
-    effectUuid(value.boundaryId, `${path}.boundaryId`);
-    effectUuid(value.attemptId, `${path}.attemptId`);
-    effectInteger(value.attemptNumber, `${path}.attemptNumber`, 1);
-    requireNonEmptyString(value.playbookId, `${path}.playbookId`);
-    effectUuid(value.runtimeSessionId, `${path}.runtimeSessionId`);
-    effectInteger(value.turnId, `${path}.turnId`, 1);
-    requireNonEmptyString(value.callId, `${path}.callId`);
-    requireNonEmptyString(value.roleId, `${path}.roleId`);
-    requireNonEmptyString(value.sourceStateId, `${path}.sourceStateId`);
-    if (!own(value, 'sourceOutcomeSchema')) {
-        throw new TypeError(`${path}.sourceOutcomeSchema is required`);
-    }
-    if (!Array.isArray(value.dispositions) || value.dispositions.length === 0) {
-        throw new TypeError(`${path}.dispositions must be a nonempty array`);
-    }
-    for (const [dispositionIndex, disposition] of value.dispositions.entries()) {
-        if (typeof disposition !== 'string' || !EFFECT_DISPOSITIONS.has(disposition)) {
-            throw new TypeError(`${path}.dispositions[${dispositionIndex}] is not supported`);
-        }
-    }
-    if (new Set(value.dispositions).size !== value.dispositions.length) {
-        throw new TypeError(`${path}.dispositions must not contain duplicates`);
-    }
-    if (!isRecord(value.canonicalWorktree)) {
-        throw new TypeError(`${path}.canonicalWorktree must be an object`);
-    }
-    rejectUnknownKeys(value.canonicalWorktree, ['worktree', 'gitDir'], `${path}.canonicalWorktree`);
-    const canonicalWorktree = {
-        worktree: requireNonEmptyString(value.canonicalWorktree.worktree, `${path}.canonicalWorktree.worktree`),
-        gitDir: requireNonEmptyString(value.canonicalWorktree.gitDir, `${path}.canonicalWorktree.gitDir`),
-    };
-    const baseline = effectObservation(value.baseline, `${path}.baseline`);
-    assertObservationIdentity(baseline, canonicalWorktree, `${path}.baseline`);
-    const after = own(value, 'after')
-        ? effectObservation(value.after, `${path}.after`)
-        : undefined;
-    if (after !== undefined) {
-        assertObservationIdentity(after, canonicalWorktree, `${path}.after`);
-    }
-    if (after !== undefined && !own(value, 'physicalReceipt')) {
-        throw new TypeError(`${path}.after requires an atomic physicalReceipt`);
-    }
-    if (own(value, 'physicalReceipt')) {
-        effectReceipt(value.physicalReceipt, `${path}.physicalReceipt`, baseline, after, true, value.dispositions);
-    }
-    if (own(value, 'finalText') && typeof value.finalText !== 'string') {
-        throw new TypeError(`${path}.finalText must be a string`);
-    }
-    if (own(value, 'restored')) {
-        const restored = effectObservation(value.restored, `${path}.restored`);
-        if (!observedStatesEqual(restored, baseline) ||
-            !isRecord(value.physicalReceipt) || after?.head !== baseline.head ||
-            value.dispositions.some((item) => item !== 'unchanged') ||
-            value.cohortId !== undefined || value.logicalOperationId !== undefined) {
-            throw new TypeError(`${path}.restored requires a standalone read-only call restored exactly without commit movement`);
-        }
-    }
-    if (own(value, 'initialSemanticCandidate')) {
-        if (!own(value, 'semanticCandidate') ||
-            !isRecord(value.correctionBudget) ||
-            value.correctionBudget.spent !== true ||
-            jsonValuesEqual(value.initialSemanticCandidate, value.semanticCandidate)) {
-            throw new TypeError(`${path}.initialSemanticCandidate requires a spent budget and a distinct current semanticCandidate`);
-        }
-    }
-    if (own(value, 'cohortId')) {
-        effectUuid(value.cohortId, `${path}.cohortId`);
-    }
-    if (!isRecord(value.correctionBudget)) {
-        throw new TypeError(`${path}.correctionBudget must be an object`);
-    }
-    rejectUnknownKeys(value.correctionBudget, ['limit', 'spent'], `${path}.correctionBudget`);
-    if (value.correctionBudget.limit !== 1 ||
-        typeof value.correctionBudget.spent !== 'boolean') {
-        throw new TypeError(`${path}.correctionBudget must contain exactly limit 1 and a boolean spent`);
-    }
-    if (own(value, 'logicalOperationId')) {
-        effectUuid(value.logicalOperationId, `${path}.logicalOperationId`);
-    }
-    // DR-115: the repository check is written with the physical receipt.
-    if (own(value, 'check')) {
-        if (value.check !== 'passed' && value.check !== 'failed') {
-            throw new TypeError(`${path}.check must be passed or failed`);
-        }
-        if (!own(value, 'physicalReceipt')) {
-            throw new TypeError(`${path}.check requires an atomic physicalReceipt`);
-        }
-    }
-    // DR-115: a later boundary of a logical operation records the receipt from
-    // the operation's original baseline to its own after observation; the
-    // operation validates that baseline and that the boundary is not its first.
-    if (own(value, 'callReceipt')) {
-        if (!own(value, 'physicalReceipt')) {
-            throw new TypeError(`${path}.callReceipt requires an atomic physicalReceipt`);
-        }
-        if (!own(value, 'logicalOperationId')) {
-            throw new TypeError(`${path}.callReceipt requires a logical operation`);
-        }
-        effectReceipt(value.callReceipt, `${path}.callReceipt`, undefined, after, true, value.dispositions);
-    }
-    if (own(value, 'namedCommit')) {
-        const dispositions = value.dispositions;
-        if (typeof value.namedCommit !== 'string' ||
-            !EFFECT_OID_PATTERN.test(value.namedCommit) ||
-            !own(value, 'physicalReceipt') ||
-            after === undefined ||
-            after.head !== value.namedCommit ||
-            !dispositions.includes('one-descendant-commit') ||
-            dispositions.includes('unchanged')) {
-            throw new TypeError(`${path}.namedCommit must equal the after HEAD of a complete boundary that may commit and may not stay unchanged`);
-        }
-    }
-    return value;
-}
-function effectLogicalOperation(value, index, boundaryById) {
-    const path = `effect ledger logicalOperations[${index}]`;
-    if (!isRecord(value))
-        throw new TypeError(`${path} must be an object`);
-    rejectUnknownKeys(value, [
-        'sequence',
-        'operationId',
-        'playbookId',
-        'runtimeSessionId',
-        'boundaryIds',
-        'originalBaseline',
-        'checkpoint',
-        'pendingQuestion',
-        'playerContinuation',
-        'checkpointRestorationEligible',
-        'logicalReceipt',
-    ], path);
-    const sequence = effectInteger(value.sequence, `${path}.sequence`, 1);
-    if (sequence !== index + 1) {
-        throw new TypeError('effect ledger logical-operation sequence must be contiguous from one');
-    }
-    const operationId = effectUuid(value.operationId, `${path}.operationId`);
-    const playbookId = requireNonEmptyString(value.playbookId, `${path}.playbookId`);
-    const runtimeSessionId = effectUuid(value.runtimeSessionId, `${path}.runtimeSessionId`);
-    if (!Array.isArray(value.boundaryIds) || value.boundaryIds.length === 0) {
-        throw new TypeError(`${path}.boundaryIds must be a nonempty array`);
-    }
-    const boundaries = value.boundaryIds.map((boundaryId, boundaryIndex) => {
-        const id = effectUuid(boundaryId, `${path}.boundaryIds[${boundaryIndex}]`);
-        const boundary = boundaryById.get(id);
-        if (boundary === undefined) {
-            throw new TypeError(`${path}.boundaryIds[${boundaryIndex}] is dangling`);
-        }
-        if (boundary.playbookId !== playbookId ||
-            boundary.runtimeSessionId !== runtimeSessionId ||
-            boundary.logicalOperationId !== operationId) {
-            throw new TypeError(`${path}.boundaryIds[${boundaryIndex}] does not belong to this logical operation`);
-        }
-        return boundary;
-    });
-    if (new Set(value.boundaryIds).size !== value.boundaryIds.length) {
-        throw new TypeError(`${path}.boundaryIds must not contain duplicates`);
-    }
-    if (boundaries.some((boundary, boundaryIndex) => boundaryIndex > 0 &&
-        boundaries[boundaryIndex - 1].sequence >= boundary.sequence)) {
-        throw new TypeError(`${path}.boundaryIds must follow physical boundary order`);
-    }
-    const originalBaseline = effectObservation(value.originalBaseline, `${path}.originalBaseline`);
-    if (!jsonValuesEqual(originalBaseline, boundaries[0].baseline)) {
-        throw new TypeError(`${path}.originalBaseline must equal its first boundary baseline`);
-    }
-    for (const [boundaryIndex, boundary] of boundaries.entries()) {
-        assertObservationIdentity(boundary.baseline, originalBaseline, `${path}.boundaryIds[${boundaryIndex}] baseline`);
-        if (boundary.callReceipt !== undefined) {
-            if (boundaryIndex === 0) {
-                throw new TypeError(`${path}.boundaryIds[0] is the operation's first boundary and cannot carry a callReceipt`);
-            }
-            // playbook-runtime-67: the receipt from the original baseline, a
-            // preparation's admitted entries counted as part of its projection.
-            if (!jsonValuesEqual(boundary.callReceipt.baseline, baselineWithAdmittedEntries(originalBaseline, preparationAdmittedEntries(boundaries.slice(0, boundaryIndex + 1))))) {
-                throw new TypeError(`${path}.boundaryIds[${boundaryIndex}] callReceipt.baseline must equal the original baseline`);
-            }
-        }
-        if (boundaryIndex === 0)
-            continue;
-        const previous = boundaries[boundaryIndex - 1];
-        // A held call returned to the observation its failed exchange started
-        // from continues from that observation (call-continuation-3), whether
-        // or not that exchange's end could be observed, and a preparation's
-        // admitted change extends the observation the call last passed
-        // (call-continuation-4).
-        const previousPassing = lastPassingObservation(previous);
-        if (previous.physicalReceipt === undefined ||
-            !((previous.after !== undefined &&
-                observedStatesEqual(boundary.baseline, previous.after)) ||
-                (previous.check === 'failed' &&
-                    observedStatesEqual(boundary.baseline, previous.baseline)) ||
-                (previousPassing !== undefined &&
-                    preparationChangeAdmitted(previousPassing, boundary.baseline)))) {
-            throw new TypeError(`${path}.boundaryIds must form one completed checkpoint chain`);
-        }
-    }
-    const checkpoint = own(value, 'checkpoint')
-        ? effectObservation(value.checkpoint, `${path}.checkpoint`)
-        : undefined;
-    const latestBoundary = boundaries.at(-1);
-    const latestAfter = latestBoundary.after;
-    if (checkpoint !== undefined) {
-        assertObservationIdentity(checkpoint, originalBaseline, `${path}.checkpoint`);
-        // DR-115: a call held after an exchange whose end failed the repository
-        // check keeps that exchange's baseline as its last passing observation;
-        // call-continuation-4: the observation after a preparation's admitted
-        // change takes the place of the one before it.
-        const latestPassing = lastPassingObservation(latestBoundary);
-        if (!(latestAfter !== undefined &&
-            observedStatesEqual(checkpoint, latestAfter)) &&
-            !(latestBoundary.check === 'failed' &&
-                observedStatesEqual(checkpoint, latestBoundary.baseline)) &&
-            !(latestBoundary.physicalReceipt !== undefined &&
-                latestPassing !== undefined &&
-                preparationChangeAdmitted(latestPassing, checkpoint))) {
-            throw new TypeError(`${path}.checkpoint must equal its latest boundary after, its baseline where its check failed, or an admitted preparation change of it`);
-        }
-    }
-    if (own(value, 'pendingQuestion')) {
-        effectPendingQuestion(value.pendingQuestion, `${path}.pendingQuestion`);
-    }
-    if (own(value, 'checkpoint') !== own(value, 'playerContinuation')) {
-        throw new TypeError(`${path} checkpoint and playerContinuation must be both present or both absent`);
-    }
-    if (own(value, 'pendingQuestion') && !own(value, 'checkpoint')) {
-        throw new TypeError(`${path}.pendingQuestion requires checkpoint and playerContinuation`);
-    }
-    if (typeof value.checkpointRestorationEligible !== 'boolean') {
-        throw new TypeError(`${path}.checkpointRestorationEligible must be boolean`);
-    }
-    if (value.checkpointRestorationEligible &&
-        (checkpoint === undefined || !own(value, 'playerContinuation'))) {
-        throw new TypeError(`${path}.checkpointRestorationEligible requires checkpoint and playerContinuation`);
-    }
-    if (own(value, 'logicalReceipt')) {
-        if (boundaries.some((boundary) => boundary.physicalReceipt === undefined)) {
-            throw new TypeError(`${path}.logicalReceipt requires every physical boundary receipt`);
-        }
-        effectReceipt(value.logicalReceipt, `${path}.logicalReceipt`, baselineWithAdmittedEntries(originalBaseline, preparationAdmittedEntries(boundaries)), latestAfter, true, boundaries.at(-1).dispositions);
-    }
-    return value;
-}
-/** Return the canonical empty host-owned effect-ledger mirror. */
-export function emptyPlaybookEffectLedger() {
-    return Object.freeze({
-        schemaVersion: 1,
-        revision: 0,
-        boundaries: Object.freeze([]),
-        logicalOperations: Object.freeze([]),
-    });
-}
-/** Validate, detach, and recursively freeze one effect-ledger mirror. */
-export function assertPlaybookEffectLedger(value, path = 'effect ledger') {
-    const detached = snapshotJsonValue(value, path);
-    if (!isRecord(detached))
-        throw new TypeError(`${path} must be an object`);
-    rejectUnknownKeys(detached, ['schemaVersion', 'revision', 'boundaries', 'logicalOperations'], path);
-    if (detached.schemaVersion !== 1) {
-        throw new TypeError(`${path}.schemaVersion must equal 1`);
-    }
-    const revision = effectInteger(detached.revision, `${path}.revision`);
-    if (!Array.isArray(detached.boundaries)) {
-        throw new TypeError(`${path}.boundaries must be an array`);
-    }
-    if (!Array.isArray(detached.logicalOperations)) {
-        throw new TypeError(`${path}.logicalOperations must be an array`);
-    }
-    const isEmpty = detached.boundaries.length === 0 && detached.logicalOperations.length === 0;
-    if ((revision === 0) !== isEmpty) {
-        throw new TypeError(`${path}.revision must be zero if and only if both ordered ledgers are empty`);
-    }
-    const boundaries = detached.boundaries.map(effectBoundary);
-    const boundaryById = new Map(boundaries.map((boundary) => [boundary.boundaryId, boundary]));
-    if (boundaryById.size !== boundaries.length) {
-        throw new TypeError(`${path}.boundaries must not reuse a boundaryId`);
-    }
-    const cohorts = new Map();
-    for (const boundary of boundaries) {
-        if (boundary.cohortId === undefined)
-            continue;
-        const members = cohorts.get(boundary.cohortId) ?? [];
-        members.push(boundary);
-        cohorts.set(boundary.cohortId, members);
-    }
-    for (const [cohortId, members] of cohorts) {
-        const first = members[0];
-        const commonKeys = [
-            'attemptId',
-            'attemptNumber',
-            'playbookId',
-            'runtimeSessionId',
-            'turnId',
-            'canonicalWorktree',
-            'baseline',
-        ];
-        if (members.length < 2 ||
-            members.some((boundary, index) => boundary.sequence !== first.sequence + index ||
-                !boundary.dispositions.every((disposition) => disposition === 'unchanged') ||
-                !commonKeys.every((key) => jsonValuesEqual(boundary[key], first[key]))) ||
-            new Set(members.map((boundary) => boundary.roleId)).size !==
-                members.length ||
-            new Set(members.map((boundary) => boundary.physicalReceipt === undefined ? 'started' : 'complete')).size !== 1 ||
-            (first.physicalReceipt !== undefined &&
-                members.some((boundary) => !jsonValuesEqual(boundary.physicalReceipt, first.physicalReceipt) ||
-                    !jsonValuesEqual(boundary.after, first.after) ||
-                    boundary.check !== first.check))) {
-            throw new TypeError(`effect ledger cohort ${JSON.stringify(cohortId)} is not one contiguous all-unchanged boundary group`);
-        }
-    }
-    const logicalOperations = detached.logicalOperations.map((operation, index) => effectLogicalOperation(operation, index, boundaryById));
-    const operationById = new Map(logicalOperations.map((operation) => [operation.operationId, operation]));
-    if (operationById.size !== logicalOperations.length) {
-        throw new TypeError(`${path}.logicalOperations must not reuse an operationId`);
-    }
-    for (const [index, operation] of logicalOperations.entries()) {
-        const firstBoundary = boundaryById.get(operation.boundaryIds[0]);
-        if (index > 0 &&
-            boundaryById.get(logicalOperations[index - 1].boundaryIds[0])
-                .sequence >= firstBoundary.sequence) {
-            throw new TypeError(`${path}.logicalOperations must follow their first physical boundary order`);
-        }
-    }
-    for (const boundary of boundaries) {
-        if (boundary.logicalOperationId !== undefined &&
-            !operationById.has(boundary.logicalOperationId)) {
-            throw new TypeError(`${path}.boundaries[${boundary.sequence - 1}].logicalOperationId is dangling`);
-        }
-        if (boundary.logicalOperationId !== undefined &&
-            !operationById
-                .get(boundary.logicalOperationId)
-                .boundaryIds.includes(boundary.boundaryId)) {
-            throw new TypeError(`${path}.boundaries[${boundary.sequence - 1}].logicalOperationId has no reciprocal operation reference`);
-        }
-    }
-    return detached;
-}
-function optionalEvidenceExtends(baseline, current, keys) {
-    return keys.every((key) => !own(baseline, key) ||
-        (own(current, key) &&
-            jsonValuesEqual(baseline[key], current[key])));
-}
-/** Whether current preserves every durable fact in baseline and only extends it. */
-export function isPlaybookEffectLedgerMonotonicExtension(baselineValue, currentValue) {
-    let baseline;
-    let current;
-    try {
-        baseline = assertPlaybookEffectLedger(baselineValue, 'baseline effect ledger');
-        current = assertPlaybookEffectLedger(currentValue, 'current effect ledger');
-    }
-    catch {
-        return false;
-    }
-    if (current.revision < baseline.revision ||
-        current.boundaries.length < baseline.boundaries.length ||
-        current.logicalOperations.length < baseline.logicalOperations.length) {
-        return false;
-    }
-    if (current.revision === baseline.revision &&
-        !jsonValuesEqual(baseline, current)) {
-        return false;
-    }
-    const boundaryStableKeys = [
-        'sequence',
-        'boundaryId',
-        'attemptId',
-        'attemptNumber',
-        'playbookId',
-        'runtimeSessionId',
-        'turnId',
-        'callId',
-        'roleId',
-        'sourceStateId',
-        'sourceOutcomeSchema',
-        'dispositions',
-        'canonicalWorktree',
-        'baseline',
-        'cohortId',
-    ];
-    const boundaryEvidenceKeys = [
-        'after',
-        'physicalReceipt',
-        'restored',
-        'finalText',
-        'initialSemanticCandidate',
-        'check',
-        'callReceipt',
-        'namedCommit',
-    ];
-    // DR-115: the check and call receipt are written with the physical receipt
-    // and cannot be added to a boundary that was already complete.
-    const receiptBoundKeys = ['check', 'callReceipt'];
-    for (const [index, prior] of baseline.boundaries.entries()) {
-        const next = current.boundaries[index];
-        if (!boundaryStableKeys.every((key) => jsonValuesEqual(prior[key], next[key])) ||
-            !optionalEvidenceExtends(prior, next, boundaryEvidenceKeys) ||
-            !semanticCandidateExtends(prior, next) ||
-            (prior.physicalReceipt !== undefined &&
-                receiptBoundKeys.some((key) => own(prior, key) !== own(next, key))) ||
-            (prior.logicalOperationId !== undefined &&
-                prior.logicalOperationId !== next.logicalOperationId) ||
-            (prior.correctionBudget.spent && !next.correctionBudget.spent)) {
-            return false;
-        }
-    }
-    const operationStableKeys = [
-        'sequence',
-        'operationId',
-        'playbookId',
-        'runtimeSessionId',
-        'originalBaseline',
-    ];
-    // The current deferred binding is replaceable across authored repeated
-    // questions; only a completed logical receipt becomes immutable evidence.
-    const operationEvidenceKeys = ['logicalReceipt'];
-    for (const [index, prior] of baseline.logicalOperations.entries()) {
-        const next = current.logicalOperations[index];
-        if (!operationStableKeys.every((key) => jsonValuesEqual(prior[key], next[key])) ||
-            next.boundaryIds.length < prior.boundaryIds.length ||
-            !prior.boundaryIds.every((boundaryId, boundaryIndex) => boundaryId === next.boundaryIds[boundaryIndex]) ||
-            !optionalEvidenceExtends(prior, next, operationEvidenceKeys)) {
-            return false;
-        }
-    }
-    return true;
-}
-function semanticCandidateExtends(prior, next) {
-    if (prior.semanticCandidate === undefined) {
-        return (!prior.correctionBudget.spent ||
-            next.initialSemanticCandidate === undefined);
-    }
-    if (next.semanticCandidate !== undefined &&
-        jsonValuesEqual(prior.semanticCandidate, next.semanticCandidate)) {
-        return (prior.initialSemanticCandidate !== undefined ||
-            next.initialSemanticCandidate === undefined);
-    }
-    return (prior.initialSemanticCandidate === undefined &&
-        next.correctionBudget.spent &&
-        next.initialSemanticCandidate !== undefined &&
-        jsonValuesEqual(prior.semanticCandidate, next.initialSemanticCandidate));
 }
 function snapshotSuspendedCall(value, path = 'runtime snapshot suspendedCall') {
     const captured = snapshotJsonValue(value, path);
@@ -1949,7 +852,6 @@ function snapshotSuspendedCall(value, path = 'runtime snapshot suspendedCall') {
         'text',
         'childSessionId',
         'turnId',
-        'effectBoundaryPrefixSequence',
     ], path);
     const call = {
         callId: requireNonEmptyString(captured.callId, `${path}.callId`),
@@ -1964,12 +866,6 @@ function snapshotSuspendedCall(value, path = 'runtime snapshot suspendedCall') {
             throw new TypeError(`${path}.turnId must be a positive integer`);
         }
         call.turnId = captured.turnId;
-    }
-    if (own(captured, 'effectBoundaryPrefixSequence')) {
-        call.effectBoundaryPrefixSequence =
-            captured.effectBoundaryPrefixSequence === null
-                ? null
-                : effectInteger(captured.effectBoundaryPrefixSequence, `${path}.effectBoundaryPrefixSequence`);
     }
     return Object.freeze(call);
 }
@@ -2026,12 +922,9 @@ function validateDeliveryMilestone(value, path) {
         identifiers: Object.freeze(capturedIdentifiers),
     });
 }
-/** Validate and detach evidence from a live runtime against its host ledger. */
-export function assertPlaybookDeliveryRecord(value, effectLedger) {
-    return validateSnapshotDelivery(snapshotJsonValue(value, 'delivery'), effectLedger, 'delivery');
-}
-function validateSnapshotDelivery(value, effectLedger, path = 'runtime snapshot.delivery') {
-    const { scopeId, milestones, boundaryIds } = requireDeliveryFields(value, ['scopeId', 'milestones', 'boundaryIds'], path);
+/** Validate and detach the delivery record of a live runtime or a snapshot. */
+export function assertPlaybookDeliveryRecord(value, path = 'delivery') {
+    const { scopeId, milestones } = requireDeliveryFields(snapshotJsonValue(value, path), ['scopeId', 'milestones'], path);
     if (!Array.isArray(milestones)) {
         throw new TypeError(`${path}.milestones must be an array`);
     }
@@ -2039,29 +932,13 @@ function validateSnapshotDelivery(value, effectLedger, path = 'runtime snapshot.
     if (new Set(capturedMilestones.map(({ key }) => key)).size !== milestones.length) {
         throw new TypeError(`${path}.milestones must have unique keys`);
     }
-    if (!Array.isArray(boundaryIds)) {
-        throw new TypeError(`${path}.boundaryIds must be an array`);
-    }
-    const ledgerIds = new Set(effectLedger.boundaries.map(({ boundaryId }) => boundaryId));
-    const capturedIds = boundaryIds.map((entry, index) => {
-        const idPath = `${path}.boundaryIds[${index}]`;
-        const id = effectUuid(entry, idPath);
-        if (!ledgerIds.has(id)) {
-            throw new TypeError(`${idPath} must identify a boundary in the snapshot ledger`);
-        }
-        return id;
-    });
-    if (new Set(capturedIds).size !== boundaryIds.length) {
-        throw new TypeError(`${path}.boundaryIds must not contain duplicates`);
-    }
     return Object.freeze({
-        scopeId: effectUuid(scopeId, `${path}.scopeId`),
+        scopeId: requireUuid(scopeId, `${path}.scopeId`),
         milestones: Object.freeze(capturedMilestones),
-        boundaryIds: Object.freeze(capturedIds),
     });
 }
-// DR-031 §5, §7 / DR-032 / DR-040: validate and detach a host-supplied
-// schema-4 runtime snapshot before restore touches any state. A suspended
+// DR-031 §5, §7 / DR-032: validate and detach a host-supplied
+// schema-5 runtime snapshot before restore touches any state. A suspended
 // call is rejected unless the restore path explicitly promises to seed and
 // claim it; older schemas are rejected by this public restore boundary.
 export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options = {}) {
@@ -2079,8 +956,8 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         throw new TypeError('runtime snapshot validation options.allowSuspendedCall must be boolean');
     }
     const allowSuspendedCall = capturedOptions.allowSuspendedCall ?? false;
-    if (snapshot.schemaVersion !== 4) {
-        throw new TypeError(`runtime snapshot schemaVersion ${String(snapshot.schemaVersion)} is not supported (expected 4)`);
+    if (snapshot.schemaVersion !== 5) {
+        throw new TypeError(`runtime snapshot schemaVersion ${String(snapshot.schemaVersion)} is not supported (expected 5)`);
     }
     rejectUnknownKeys(snapshot, [
         'schemaVersion',
@@ -2090,11 +967,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         'sequences',
         'state',
         'pendingBossQuestions',
-        'effectLedger',
         'delivery',
-        'retainedEffectSourceSessionId',
-        'retainedEffectReconciliation',
-        'failedEffectAttempt',
         'recoveryCheckpoint',
         'suspendedCall',
         'bossExchanges',
@@ -2201,116 +1074,64 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         };
         return Object.freeze(question);
     });
-    const effectLedger = assertPlaybookEffectLedger(snapshot.effectLedger, 'runtime snapshot effectLedger');
     // Preserve an explicit empty record for restore or adoption to bind in a fresh scope.
     const delivery = own(snapshot, 'delivery')
-        ? validateSnapshotDelivery(snapshot.delivery, effectLedger)
+        ? assertPlaybookDeliveryRecord(snapshot.delivery, 'runtime snapshot.delivery')
         : undefined;
-    const retainedEffectSourceSessionId = own(snapshot, 'retainedEffectSourceSessionId')
-        ? effectUuid(snapshot.retainedEffectSourceSessionId, 'runtime snapshot retainedEffectSourceSessionId')
-        : undefined;
-    let retainedEffectReconciliation;
-    if (own(snapshot, 'retainedEffectReconciliation')) {
-        if (!isRecord(snapshot.retainedEffectReconciliation)) {
-            throw new TypeError('runtime snapshot retainedEffectReconciliation must be an object');
-        }
-        rejectUnknownKeys(snapshot.retainedEffectReconciliation, ['sourceSessionId', 'checkpoint'], 'runtime snapshot retainedEffectReconciliation');
-        const sourceSessionId = effectUuid(snapshot.retainedEffectReconciliation.sourceSessionId, 'runtime snapshot retainedEffectReconciliation.sourceSessionId');
-        const checkpoint = assertPlaybookEffectLedger(snapshot.retainedEffectReconciliation.checkpoint, 'runtime snapshot retainedEffectReconciliation.checkpoint');
-        if (checkpoint.boundaries.some(({ physicalReceipt }) => physicalReceipt === undefined)) {
-            throw new TypeError('runtime snapshot retainedEffectReconciliation.checkpoint contains an incomplete physical boundary');
-        }
-        if (!isPlaybookEffectLedgerMonotonicExtension(checkpoint, effectLedger)) {
-            throw new TypeError('runtime snapshot retainedEffectReconciliation.checkpoint is not a monotonic prefix of effectLedger');
-        }
-        if (retainedEffectSourceSessionId === undefined ||
-            retainedEffectSourceSessionId !== sourceSessionId) {
-            throw new TypeError('runtime snapshot retainedEffectReconciliation.sourceSessionId must equal retainedEffectSourceSessionId');
-        }
-        retainedEffectReconciliation = Object.freeze({
-            sourceSessionId,
-            checkpoint,
-        });
-    }
-    if (typeof suspendedCall?.effectBoundaryPrefixSequence === 'number' &&
-        suspendedCall.effectBoundaryPrefixSequence >
-            (effectLedger.boundaries.at(-1)?.sequence ?? 0)) {
-        throw new TypeError('runtime snapshot suspendedCall.effectBoundaryPrefixSequence exceeds the effect ledger');
-    }
-    let failedEffectAttempt;
-    if (own(snapshot, 'failedEffectAttempt')) {
-        if (state.stateId !== 'failed') {
-            throw new TypeError('runtime snapshot failedEffectAttempt requires the failed state');
-        }
-        if (!isRecord(snapshot.failedEffectAttempt)) {
-            throw new TypeError('runtime snapshot failedEffectAttempt must be an object');
-        }
-        rejectUnknownKeys(snapshot.failedEffectAttempt, ['boundaryPrefix', 'attemptId'], 'runtime snapshot failedEffectAttempt');
-        const boundaryPrefix = effectInteger(snapshot.failedEffectAttempt.boundaryPrefix, 'runtime snapshot failedEffectAttempt.boundaryPrefix');
-        const lastBoundarySequence = effectLedger.boundaries.at(-1)?.sequence ?? 0;
-        if (boundaryPrefix > lastBoundarySequence) {
-            throw new TypeError('runtime snapshot failedEffectAttempt.boundaryPrefix exceeds the effect ledger');
-        }
-        const attemptId = snapshot.failedEffectAttempt.attemptId === null
-            ? null
-            : effectUuid(snapshot.failedEffectAttempt.attemptId, 'runtime snapshot failedEffectAttempt.attemptId');
-        const causalBoundaries = effectLedger.boundaries.filter(({ sequence }) => sequence > boundaryPrefix);
-        if (attemptId === null && causalBoundaries.length !== 0) {
-            throw new TypeError('runtime snapshot failedEffectAttempt null attemptId requires an empty causal suffix');
-        }
-        if (attemptId !== null &&
-            (causalBoundaries.length === 0 ||
-                causalBoundaries.some(({ attemptId: boundaryAttemptId }) => boundaryAttemptId !== attemptId))) {
-            throw new TypeError('runtime snapshot failedEffectAttempt does not match its causal ledger suffix');
-        }
-        failedEffectAttempt = Object.freeze({ boundaryPrefix, attemptId });
-    }
     let recoveryCheckpoint;
     if (own(snapshot, 'recoveryCheckpoint')) {
         const checkpoint = snapshot.recoveryCheckpoint;
         if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0) || !isRecord(checkpoint)) {
             throw new TypeError('runtime recoveryCheckpoint requires an interrupted state and an object');
         }
-        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
+        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'result', 'reply', 'backgroundTasks', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
         const stateId = requireNonEmptyString(checkpoint.stateId, 'recoveryCheckpoint.stateId');
         const prompt = requireNonEmptyString(checkpoint.prompt, 'recoveryCheckpoint.prompt');
-        const boundaryPrefix = checkpoint.boundaryPrefix;
-        if (!Number.isSafeInteger(boundaryPrefix) || typeof boundaryPrefix !== 'number' ||
-            boundaryPrefix < 0 || boundaryPrefix > effectLedger.boundaries.length ||
-            !isRecord(checkpoint.machine) || checkpoint.machine.status !== 'active' ||
+        if (!isRecord(checkpoint.machine) || checkpoint.machine.status !== 'active' ||
             checkpoint.machine.value !== stateId) {
-            throw new TypeError('runtime recoveryCheckpoint has an invalid machine or boundary prefix');
+            throw new TypeError('runtime recoveryCheckpoint has an invalid machine');
         }
         if (own(checkpoint, 'delivered') && checkpoint.delivered !== true) {
             throw new TypeError('recoveryCheckpoint.delivered must be true');
         }
         // recovery-2: a player invocation's call — its stable UUID and the
-        // count of its exchanges started, zero until its host admits the first.
+        // count of its exchanges started, absent before the first.
         let call;
         if (own(checkpoint, 'call')) {
             const value = checkpoint.call;
             if (!isRecord(value))
                 throw new TypeError('recoveryCheckpoint.call must be an object');
-            rejectUnknownKeys(value, ['operationId', 'exchanges', 'held'], 'recoveryCheckpoint.call');
+            rejectUnknownKeys(value, ['operationId', 'exchanges'], 'recoveryCheckpoint.call');
             const exchanges = value.exchanges;
-            if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 0) {
-                throw new TypeError('recoveryCheckpoint.call.exchanges must be a nonnegative integer');
+            if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 1) {
+                throw new TypeError('recoveryCheckpoint.call.exchanges must be a positive integer');
             }
             const children = checkpoint.machine.children;
             if (!isRecord(children) || !Object.values(children).some((child) => isRecord(child) && child.src === 'player')) {
                 throw new TypeError('recoveryCheckpoint.call requires a player invocation');
             }
-            // call-continuation-3: the cause of a hold found before the call's
-            // next exchange, kept with the call it holds.
-            const held = own(value, 'held')
-                ? assertPlaybookFailureCause(snapshotJsonValue(value.held))
-                : undefined;
-            call = Object.freeze({ operationId: effectUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges, ...(held === undefined ? {} : { held: Object.freeze(held) }) });
+            call = Object.freeze({ operationId: requireUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges });
+        }
+        // recovery-1: a reply is that of the call's latest exchange, and an
+        // accepted result ends it.
+        if (own(checkpoint, 'reply') &&
+            (typeof checkpoint.reply !== 'string' || call === undefined ||
+                own(checkpoint, 'result') || own(checkpoint, 'delivered'))) {
+            throw new TypeError('recoveryCheckpoint.reply must be the text of a started exchange with no accepted result');
+        }
+        if (own(checkpoint, 'backgroundTasks')) {
+            if (!own(checkpoint, 'reply')) {
+                throw new TypeError('recoveryCheckpoint.backgroundTasks requires its reply');
+            }
+            validatePlayerBackgroundTasks(checkpoint.backgroundTasks, 'recoveryCheckpoint.backgroundTasks');
         }
         recoveryCheckpoint = Object.freeze({
-            stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine),
-            ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}),
+            stateId, prompt, machine: snapshotJsonValue(checkpoint.machine),
+            ...(own(checkpoint, 'id') ? { id: requireUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}),
             ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}),
+            ...(typeof checkpoint.reply === 'string' ? { reply: checkpoint.reply } : {}),
+            ...(own(checkpoint, 'backgroundTasks')
+                ? { backgroundTasks: snapshotJsonValue(checkpoint.backgroundTasks) } : {}),
             ...(checkpoint.delivered === true ? { delivered: true } : {}),
             ...(call === undefined ? {} : { call }),
         });
@@ -2343,21 +1164,11 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         sequences: Object.freeze(sequences),
         state,
         pendingBossQuestions: Object.freeze(pendingBossQuestions),
-        effectLedger,
         ...(delivery === undefined ? {} : { delivery }),
-        ...(retainedEffectSourceSessionId === undefined
-            ? {}
-            : { retainedEffectSourceSessionId }),
-        ...(retainedEffectReconciliation === undefined
-            ? {}
-            : { retainedEffectReconciliation }),
-        ...(failedEffectAttempt === undefined
-            ? {}
-            : { failedEffectAttempt }),
         ...(recoveryCheckpoint === undefined ? {} : { recoveryCheckpoint }),
     };
     return Object.freeze({
-        schemaVersion: 4,
+        schemaVersion: 5,
         ...fields,
         ...(suspendedCall === undefined ? {} : { suspendedCall }),
         ...(bossExchanges === undefined ? {} : { bossExchanges }),
@@ -3247,7 +2058,7 @@ export function createNestedPlaybookBridge(options) {
             }
             const handoff = Object.freeze({
                 callId: active.callId, playbookId: active.input.playbookId, childSessionId,
-                delivery: validateSnapshotDelivery(fields.delivery, hooks.ledger(), 'child delivery.delivery'),
+                delivery: assertPlaybookDeliveryRecord(fields.delivery, 'child delivery.delivery'),
             });
             // Call and child IDs survive a restart. The frame's current evidence
             // distinguishes its new scope from any previously captured record.

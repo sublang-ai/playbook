@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -16,6 +15,7 @@ import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { executionConfigFromPlan } from './bin/run.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
+import { git, initWorktree } from './test-support/worktree.js';
 
 class DecideAdapter {
   readonly agent = 'claude-code';
@@ -82,17 +82,7 @@ class DecideAdapter {
 
 it.each(['matching', 'missing', 'legacy'])('reopens DECIDE and answers with %s hints', async mode => {
   const root = await mkdtemp(join(tmpdir(), 'decide-portable-reply-'));
-  const cwd = join(root, 'repo');
-  await mkdir(cwd);
-  const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-  git('init', '-q');
-  git('config', 'user.name', 'Test');
-  git('config', 'user.email', 'test@example.invalid');
-  git('config', 'commit.gpgsign', 'false');
-  await writeFile(join(cwd, 'source.txt'), 'baseline');
-  git('add', '.');
-  git('commit', '-qm', 'baseline');
+  const cwd = initWorktree(join(root, 'repo'));
   const configPath = join(root, 'playbook.config.yaml');
   await writeFile(
     configPath,
@@ -120,7 +110,9 @@ it.each(['matching', 'missing', 'legacy'])('reopens DECIDE and answers with %s h
     expect(waiting.snapshot.frames?.[0]?.runtime.state.stateId).toBe(
       'awaitBossReply',
     );
-    const operationId = waiting.effectLedger.logicalOperations[0]!.operationId;
+    expect(waiting.snapshot.frames![0]!.runtime.pendingBossQuestions).toMatchObject([
+      { question: 'Approve checkpoint 2?' },
+    ]);
     const id = controller.sessionId;
     await controller.dispose();
     const path = join(store.sessionsDir, `${id}.hints.json`);
@@ -154,12 +146,9 @@ it.each(['matching', 'missing', 'legacy'])('reopens DECIDE and answers with %s h
     expect(replied.snapshot.frames?.[0]?.runtime.state.stateId).toBe(
       'awaitBossReply',
     );
-    expect(replied.effectLedger.logicalOperations).toHaveLength(1);
-    expect(replied.effectLedger.logicalOperations[0]).toMatchObject({
-      operationId,
-      playerContinuation: { v: 1, playerId: 'coder' },
-      pendingQuestion: { question: 'Approve checkpoint 3?' },
-    });
+    expect(replied.snapshot.frames![0]!.runtime.pendingBossQuestions).toMatchObject([
+      { question: 'Approve checkpoint 3?' },
+    ]);
     expect(DecideAdapter.coderCalls).toHaveLength(3);
     expect(DecideAdapter.coderCalls[2]!.options?.resume).toBe(
       mode === 'matching' ? 'provider-only-token' : undefined,
@@ -172,11 +161,10 @@ it.each(['matching', 'missing', 'legacy'])('reopens DECIDE and answers with %s h
       .filter(({ record }) => record.type === 'continuity_reset')
       .map(({ record }) => [record.participantId, record.reason]);
     expect(resets).toEqual([
-      ...(mode === 'missing' ? [['captain', 'missing_hint']] : []),
-      ...(mode === 'matching' ? [] : [['coder', 'missing_hint']]),
+      ...(mode === 'matching' ? [] : [['captain', 'missing_hint'], ['coder', 'missing_hint']]),
     ]);
     expect(DecideAdapter.coderCalls[2]!.prompt).toContain('Yes, continue.');
-    expect(git('status', '--porcelain')).toBe('');
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
   } finally {
     DecideAdapter.onCoderCall = undefined;
     await controller.dispose();

@@ -1,1790 +1,529 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import type {
+  JsonValue,
+  PlaybookCallRequest,
+  PlaybookCallResult,
+  PlaybookPorts,
+  PlaybookRunResult,
+  PlaybookRuntime,
+  PlaybookSession,
+  PlayerCallOptions,
+  PlayerResult,
+} from '../../../src/runtime.js';
+import { PLAYER_FINISH_INSTRUCTION } from '../../../src/xstate-runtime.js';
+import { gearsActionItems, gearsItemFor } from '../../../scripts/check-slc-source-gears.mjs';
+import { devMachine } from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
+import createPlaybookRuntime, { validateOptions } from '../../dev/playbooks/dev/dev.playbook/dev.playbook.js';
+import devRegistry from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
+import { stateOf } from '../code.playbook/test-support/machine-items.js';
 
-import {
-  assertPlaybookEffectLedger,
-  emptyPlaybookEffectLedger,
-} from '../../../src/xstate-runtime.js';
-import createPlaybookRuntime, {
-  type JsonValue,
-  type PlaybookCallResult,
-  type PlaybookCallStart,
-  type PlaybookPorts,
-  type PlaybookSession,
-  type PlayerResult,
-} from '../../dev/playbooks/dev/dev.playbook/dev.playbook.js';
-import devPlaybookRegistryEntry, {
-  devCopyPasteGuardNames,
-  devStateCountLabels,
-  validateDevOptions,
-} from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
-import { createRepositoryEffectCapabilities } from '../code.playbook/bin/repository-effects.js';
+type Path = 'code' | 'decideThenCode' | 'codeViaPullRequest' | 'decideThenCodeViaPullRequest';
+type ChildId = 'branch' | 'decide' | 'code' | 'pr';
+type Analyst = string | PlayerResult | ((signal: AbortSignal) => Promise<never>);
+type Milestones = Array<{ key: string; meaning: string; complete: boolean; identifiers: Array<{ name: string; value: string }> }>;
 
-const DECIDE_COMMIT = '1'.repeat(40);
-const DESIGN_REVISION = '2'.repeat(64);
-const CODE_COMMIT = '3'.repeat(40);
-const IMPLEMENTATION_REVISION = '4'.repeat(64);
-const BASE_REVISION = '5'.repeat(40);
+const PLANNING = stateOf(devMachine, 'dev-1');
+const CHECK = stateOf(devMachine, 'dev-53');
+const TEMPLATE = gearsItemFor(gearsActionItems(readFileSync(
+  new URL('../../dev/playbooks/dev/dev.playbook/dev.gears.md', import.meta.url), 'utf8',
+)), 'dev-1')!.prompt;
 
-const CODE_COMPLETE = {
-  status: 'complete',
-  lastCodeCommit: CODE_COMMIT,
-  finalEvaluatedRevision: IMPLEMENTATION_REVISION,
-  allReviewsPassed: true,
-} as const;
+const REQUEST = 'Add retries\n\n- three times\n> with backoff, $HOME <planning-result>';
+const NOTE = 'Path: chosen. é中\nScope: retries\n\nDestination: example/repo, main';
+const OTHER_REQUEST = 'Rename the flag\n\nto --retry';
+const OTHER_NOTE = 'Path: another\nScope: the flag';
+const QUESTION = 'Local or PR?\n\nTwo options.';
+const ANSWER = 'Local\n\nonly';
+const [ENTRY, DECISION, DESIGN, WORK] = ['a', 'b', 'c', 'd'].map((digit) => digit.repeat(40)) as [string, string, string, string];
 
-const DECIDE_COMPLETE = {
-  decideCommit: DECIDE_COMMIT,
-  evaluatedRevision: DESIGN_REVISION,
-  status: 'complete',
-} as const;
+/** DEV compares the commit at HEAD with the reviewed one before it calls PR. */
+const folders = mkdtempSync(join(tmpdir(), 'dev-runtime-'));
+afterAll(() => rmSync(folders, { recursive: true, force: true }));
+const git = (cwd: string, ...args: string[]) => execFileSync('git', [
+  '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgSign=false', ...args,
+], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+const commit = (cwd: string, message: string) => git(cwd, 'commit', '--quiet', '--allow-empty', '--message', message);
+const REPOSITORY = join(folders, 'reviewed');
+git(folders, 'init', '--quiet', REPOSITORY);
+commit(REPOSITORY, 'entry');
+commit(REPOSITORY, 'reviewed');
+const REVIEWED = git(REPOSITORY, 'rev-parse', 'HEAD');
 
-const DESIGN_REPORT = {
-  evaluatedRevision: DESIGN_REVISION,
-  reviewerOutput: 'D1 — 修正 the citation to `#retry-1`.\n> Verify the destination.\nSDLC-Review/9 marker in the report\n',
-} as const;
+const BRANCH = { status: 'branched', branch: 'retry/7', issueSummary: 'Issue 7: retries', baseRevision: ENTRY };
+const FINDINGS = { status: 'ready-with-findings', decideCommit: DECISION, evaluatedRevision: DESIGN, reviewerOutput: 'F1: 修正 it.\n\n> Then check.' };
+const CODE = { status: 'complete', lastCodeCommit: WORK, finalEvaluatedRevision: REVIEWED, allReviewsPassed: true };
+const PR = { status: 'merged', pullRequest: '34', pullRequestUrl: 'https://github.com/example/repo/pull/34', localDefaultUpdated: true };
+const RESULT: Record<ChildId, JsonValue> = { branch: BRANCH, decide: FINDINGS, code: CODE, pr: PR };
+const PATHS: Record<Path, ChildId[]> = {
+  code: ['code'],
+  decideThenCode: ['decide', 'code'],
+  codeViaPullRequest: ['branch', 'code', 'pr'],
+  decideThenCodeViaPullRequest: ['branch', 'decide', 'code', 'pr'],
+};
+const paths = Object.keys(PATHS) as Path[];
+const viaPullRequest = (path: Path) => path.endsWith('PullRequest');
 
-const DECIDE_WITH_FINDINGS = {
-  status: 'ready-with-findings',
-  decideCommit: DECIDE_COMMIT,
-  ...DESIGN_REPORT,
-} as const;
-
-const IMPLEMENTATION_REPORT = {
-  sourceReviewId: '61000000-0000-4000-8000-000000000002',
-  evaluatedRevision: IMPLEMENTATION_REVISION,
-  reviewerOutput: 'I1 — Corriger **le lien** in the guide.\n> Check its rendered target.\nSDLC-Review/1 {"kind":"literal"}\n',
-} as const;
-
-const CODE_WITH_FINDINGS = {
-  status: 'ready-with-findings',
-  lastCodeCommit: CODE_COMMIT,
-  finalEvaluatedRevision: IMPLEMENTATION_REVISION,
-  reviewerOutput: IMPLEMENTATION_REPORT.reviewerOutput,
-} as const;
-
-const VERIFIED_DESIGN = {
-  sourceReviewId: IMPLEMENTATION_REPORT.sourceReviewId,
-  designRevision: DESIGN_REVISION,
-  firstImplementationCommit: '6'.repeat(40),
-} as const;
-
-const REVIEWED_REQUEST = 'SDLC-Review/1 {"kind":"literal"}\nRepair the `réessai` flow.\n> Preserve the current interface.\n';
-const REVIEW_PLANNING_NOTE = 'The recovery decision is open.\nDestination: origin, example/repo, main where authorized.';
-
-// DR-050: BRANCH's canonical success output. `baseRevision` is the unchanged
-// receipt's observed HEAD, injected by BRANCH's own reconciler; DEV consumes
-// the three fields by name and never takes them from prose.
-const BRANCH_COMPLETE = {
-  status: 'branched',
-  branch: 'issue-12-flaky-retry',
-  baseRevision: BASE_REVISION,
-  issueSummary: 'Issue #12: the retry loops forever on a closed socket.',
-} as const;
-
-const ISSUELESS_REQUEST = 'Show a status line on a cold cache.';
-const ISSUELESS_BRANCH = {
-  status: 'branched',
-  branch: 'show-cold-cache-status',
-  issueSummary: 'Report a cold cache in the command status.',
-} as const;
-
-const PR_COMPLETE = {
-  status: 'merged',
-  pullRequest: '34',
-  pullRequestUrl: 'https://github.com/example/repo/pull/34',
-  localDefaultUpdated: true,
-} as const;
-
-const DELIVERY_USE =
-  '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
-const DESIGN_USE =
-  '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
-const DESIGN_CORRECTIONS =
-  '> Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
-
-function scopeLine(baseRevision?: string, withDesign = false): string {
-  return '> Delivery scope: The entire authorized change.' +
-    (baseRevision ? ' For this pull request, include the full change from the merge base with the planned target ' +
-      `through the candidate, including authorized commits already present at branch entry (${baseRevision}).` : '') +
-    (withDesign ? ` Include the decision commit ${DECIDE_COMMIT} and its review fixes through ${DESIGN_REVISION}.` : '');
-}
-
-type RepositoryEffect = 'unchanged' | 'commit' | 'worktree';
-
-type PlayerFixture = PlayerResult & {
-  readonly repositoryEffect?: RepositoryEffect;
+/** The milestones DEV itself proves on `path`, up to the call of `before`. */
+const proved = (path: Path, before?: ChildId) => {
+  const reached = before === undefined ? PATHS[path] : PATHS[path].slice(0, PATHS[path].indexOf(before));
+  return [
+    ...(reached.includes('branch') ? [['dev/branch', false, 'Local branch prepared', { branch: 'retry/7', baseRevision: ENTRY }]] : []),
+    ...(reached.includes('code') ? [['dev/code', !viaPullRequest(path), 'Reviewed local work', { finalEvaluatedRevision: REVIEWED }]] : []),
+  ];
 };
 
-interface Fixtures {
-  players: PlayerFixture[];
-  judges: unknown[];
-  children: Array<PlaybookCallStart | Error>;
-}
+const quote = (label: string, text: string, blank: string) => `> ${label}: ${text}`.split('\n')
+  .map((line, index) => index === 0 ? line : line === '' ? blank : `> ${line}`).join('\n');
+const exchange = (question: string, answer: string) => `Analyst question: ${question}\nBoss reply: ${answer}`;
 
-const execFileAsync = promisify(execFile);
-const tempDirs: string[] = [];
+/** The whole planning prompt: the frame, the authored text, and what is known. */
+const planning = ({ request = REQUEST, talk = '' } = {}) => [
+  `Role: analyst · Model: AnalystModel\n${PLAYER_FINISH_INSTRUCTION}\n`,
+  ...TEMPLATE.slice(0, -3),
+  quote('Original request', request, '> '),
+  ...(talk === '' ? [] : [quote('Prior discussion', talk, '> ')]),
+  '',
+].join('\n');
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })),
-  );
-});
+/** What every child is told first. */
+const relayed = ({ request = REQUEST, note = NOTE, talk = '' } = {}) => [
+  quote('Original request', request, '>'),
+  ...(talk === '' ? [] : [quote('Prior discussion', talk, '>')]),
+  quote('Planning result', note, '>'),
+].join('\n');
 
-async function git(repo: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-c', 'commit.gpgsign=false', ...args], {
-    cwd: repo,
-    encoding: 'utf8',
-  });
-  return stdout.trim();
-}
+const signal = () => new AbortController().signal;
 
-async function initRepository(): Promise<string> {
-  const repo = await mkdtemp(join(tmpdir(), 'dev-authority-'));
-  tempDirs.push(repo);
-  await git(repo, 'init', '--quiet', '--initial-branch=main');
-  await git(repo, 'config', 'user.name', 'DEV Authority Test');
-  await git(repo, 'config', 'user.email', 'dev@example.invalid');
-  await writeFile(join(repo, 'base.txt'), 'base\n', 'utf8');
-  await git(repo, 'add', '--all');
-  await git(repo, 'commit', '--quiet', '-m', 'base');
-  return repo;
-}
+/** The compiled DEV with its Analyst, judge and children scripted. */
+async function openDev(cwd = REPOSITORY) {
+  const calls: Array<{ role: string; prompt: string; options: PlayerCallOptions }> = [];
+  const requests: PlaybookCallRequest[] = [];
+  const analyst: Analyst[] = [];
+  const judges: JsonValue[] = [];
+  const children: Array<(request: PlaybookCallRequest, signal: AbortSignal) => unknown> = [];
+  const outcomes: unknown[] = [];
+  const scripts: string[] = [];
+  let open: { callId: string; playbookId: string; childSessionId: string; milestones?: Milestones } | undefined;
 
-async function addGitHubRemote(
-  repo: string,
-  remote = 'origin',
-  destination = 'example/repo',
-): Promise<void> {
-  // Install the local facts Analyst would find without contacting GitHub.
-  await git(repo, 'remote', 'add', remote, `https://github.com/${destination}.git`);
-  const defaultRef = `refs/remotes/${remote}/main`;
-  await git(repo, 'update-ref', defaultRef, 'HEAD');
-  await git(repo, 'symbolic-ref', `refs/remotes/${remote}/HEAD`, defaultRef);
-}
-
-function effectLedgerService() {
-  let ledger = emptyPlaybookEffectLedger();
-  return {
-    snapshot: () => ledger,
-    async writeAhead(_authority: unknown, commands: any[]) {
-      const boundaries = [...ledger.boundaries] as any[];
-      const logicalOperations = [...ledger.logicalOperations] as any[];
-      for (const command of commands) {
-        if (command.kind === 'start-boundaries') {
-          const attemptId = '10000000-0000-4000-8000-000000000001';
-          for (const seed of command.boundaries) {
-            boundaries.push({
-              sequence: boundaries.length + 1,
-              ...seed,
-              attemptId,
-              attemptNumber: 1,
-            });
-          }
-          continue;
-        }
-        if (command.kind === 'replace-boundaries') {
-          for (const replacement of command.replacements) {
-            const index = boundaries.findIndex(
-              (boundary) =>
-                boundary.boundaryId === replacement.expected.boundaryId,
-            );
-            if (
-              index < 0 ||
-              JSON.stringify(boundaries[index]) !==
-                JSON.stringify(replacement.expected)
-            ) {
-              throw new Error('DEV test effect-ledger replacement is stale');
-            }
-            boundaries[index] = replacement.next;
-          }
-          continue;
-        }
-        if (command.kind === 'append-logical-operations') {
-          for (const operation of command.operations) {
-            logicalOperations.push({
-              sequence: logicalOperations.length + 1,
-              ...operation,
-            });
-          }
-          continue;
-        }
-        if (command.kind === 'replace-logical-operations') {
-          for (const replacement of command.replacements) {
-            const index = logicalOperations.findIndex(
-              (operation) =>
-                operation.operationId === replacement.expected.operationId,
-            );
-            if (
-              index < 0 ||
-              JSON.stringify(logicalOperations[index]) !==
-                JSON.stringify(replacement.expected)
-            ) {
-              throw new Error('DEV test logical-operation replacement is stale');
-            }
-            logicalOperations[index] = replacement.next;
-          }
-          continue;
-        }
-        throw new Error(`unsupported DEV test ledger command ${command.kind}`);
+  const delivery = (callId: string) => open?.callId === callId && open.milestones !== undefined
+    ? {
+        callId, playbookId: open.playbookId, childSessionId: open.childSessionId,
+        delivery: { ...h.runtime.describeDelivery!()!.record, milestones: open.milestones },
       }
-      ledger = assertPlaybookEffectLedger({
-        ...ledger,
-        revision: ledger.revision + 1,
-        boundaries,
-        logicalOperations,
+    : undefined;
+  const ports = {
+    callCaptain: async () => { throw new Error('unexpected Captain call'); },
+    callPlayer: async (role: string, prompt: string, turn: AbortSignal, options: PlayerCallOptions) => {
+      calls.push({ role, prompt, options: { ...options } });
+      const next = analyst.shift();
+      if (next === undefined) throw new Error(`unexpected Analyst call: ${prompt}`);
+      if (typeof next === 'function') return next(turn);
+      return typeof next === 'string' ? { status: 'ok', finalText: next, resumeToken: `turn-${calls.length}` } : next;
+    },
+    callJudge: async (prompt: string) => {
+      const next = judges.shift();
+      if (next === undefined) throw new Error(`unexpected judge call: ${prompt}`);
+      return JSON.stringify(next);
+    },
+    callPlaybook: async (request: PlaybookCallRequest, turn: AbortSignal) => {
+      requests.push(request);
+      const next = children.shift();
+      if (next === undefined) throw new Error(`unexpected call of ${request.playbookId}`);
+      return next(request, turn);
+    },
+    readChildDelivery: delivery,
+    emitStatus: async () => {},
+    emitTelemetry: async ({ topic, payload }: { topic: string; payload: any }) => {
+      if (topic === 'playbook.trace' && payload.type === 'outcome.accepted') outcomes.push(payload.payload.acceptedOutcome);
+      if (topic === 'playbook.script') scripts.push(payload.stateId);
+    },
+  } as unknown as PlaybookPorts;
+  const sessionId = randomUUID();
+  const session: PlaybookSession = {
+    playbookId: 'dev', sessionId, rootSessionId: sessionId, depth: 0, cwd, ports,
+    roleBindings: { analyst: { playerId: 'dev.analyst', promptIdentity: 'AnalystModel' } },
+  };
+  const settled = (playbookId: string, childSessionId: string, output: unknown, kind = 'success') => ({
+    status: 'ok', playbookId, childSessionId, ...(output === undefined ? {} : { output }),
+    terminal: { stateId: kind === 'success' ? 'done' : 'refused', kind, description: 'The child ended.' },
+  }) as unknown as PlaybookCallResult;
+
+  const h = {
+    calls, requests, analyst, judges, outcomes, scripts,
+    runtime: devRegistry.createRuntime({}) as PlaybookRuntime,
+    /** Analyst's next reply, and what the judge reads in it. */
+    plan(guard: string, reply = NOTE): void {
+      analyst.push(reply);
+      judges.push({ guard });
+    },
+    ask(question = QUESTION): void { h.plan('needsBossReply', question); },
+    /** Each child succeeds with its ordinary result. */
+    succeed(...ids: ChildId[]): void {
+      for (const id of ids) {
+        children.push((request) => {
+          expect(request.playbookId).toBe(id);
+          return { state: 'settled', result: settled(id, randomUUID(), RESULT[id]) };
+        });
+      }
+    },
+    childBy: (child: (typeof children)[number]) => { children.push(child); },
+    /** The child stays open, with the milestones it has proved so far. */
+    suspend(milestones?: Milestones): void {
+      children.push(({ callId, playbookId }) => {
+        open = { callId, playbookId, childSessionId: randomUUID(), ...(milestones === undefined ? {} : { milestones }) };
+        return { state: 'suspended', childSessionId: open.childSessionId };
       });
-      return ledger;
+    },
+    async finish(output: unknown, kind?: 'success' | 'failure'): Promise<PlaybookRunResult> {
+      const { callId, playbookId, childSessionId } = open!;
+      const handoff = delivery(callId);
+      if (handoff !== undefined) h.runtime.acceptChildDelivery!(handoff as never);
+      open = undefined;
+      return h.runtime.resumePlaybookCall({ callId, result: settled(playbookId, childSessionId, output, kind), signal: signal() });
+    },
+    say: (text: string, turn = signal()) => h.runtime.handleBossInput({ text, signal: turn }),
+    answer(text: string): Promise<PlaybookRunResult> {
+      judges.unshift({ type: 'BOSS_REPLY' });
+      return h.say(text);
+    },
+    /** The classifier reads Boss's words at a waiting question as a request. */
+    renew(text: string): Promise<PlaybookRunResult> {
+      judges.unshift({ type: 'BOSS_INTENT' });
+      return h.say(text);
+    },
+    actions: () => h.runtime.describe!().actions.map(({ id }) => id),
+    state: () => h.runtime.describe!().state.stateId,
+    async act(actionId: string): Promise<PlaybookRunResult> {
+      const receipt = await h.runtime.apply!({ actionId, key: randomUUID(), signal: signal() });
+      expect(receipt.disposition).toBe('executed');
+      return (receipt as { run: PlaybookRunResult }).run;
+    },
+    questions: () => h.runtime.describe!().pendingQuestions.map(({ question }) => question),
+    scopeId: () => h.runtime.describeDelivery!()!.record.scopeId,
+    milestones: () => h.runtime.describeDelivery!()!.record.milestones
+      .map(({ key, complete, meaning, identifiers }) => [key, complete, meaning, Object.fromEntries(identifiers.map(({ name, value }) => [name, value]))]),
+    called: () => requests.map(({ playbookId }) => playbookId),
+    /** Goes on in another process, from what this one saved. */
+    async reopen(): Promise<void> {
+      const save = () => JSON.parse(JSON.stringify(h.runtime.exportSnapshot!(open === undefined ? undefined
+        : { child: { callId: open.callId, playbookId: open.playbookId, childSessionId: open.childSessionId } } as never)));
+      const saved = save();
+      await h.runtime.dispose();
+      h.runtime = devRegistry.createRuntime({});
+      await h.runtime.restore!(session, saved);
+      expect(save()).toEqual(saved);
+    },
+    completed(run: PlaybookRunResult, childPlaybookId: ChildId): void {
+      expect(run).toMatchObject({ outcome: 'terminal', terminal: { kind: 'success' } });
+      expect((run as { output?: unknown }).output).toEqual({ status: 'complete', childPlaybookId, childOutput: RESULT[childPlaybookId] });
+      h.spent();
+    },
+    stopped(run: PlaybookRunResult, childResult: object): void {
+      expect(run).toMatchObject({ outcome: 'terminal', terminal: { kind: 'failure' } });
+      expect((run as { output?: unknown }).output).toEqual({ status: 'child-failed', childResult });
+      h.spent();
+    },
+    spent: () => {
+      expect([analyst.length, judges.length, children.length]).toEqual([0, 0, 0]);
+      expect(h.actions()).toEqual([]);
     },
   };
-}
-
-async function harness(fixtures: Partial<Fixtures> = {}, repository?: string) {
-  const repo = repository ?? (await initRepository());
-  const ledgerService = effectLedgerService();
-  const players = [...(fixtures.players ?? [])];
-  const judges = [...(fixtures.judges ?? [])];
-  const children = [...(fixtures.children ?? [])];
-  const playerCalls: Array<{
-    playerId: string;
-    prompt: string;
-    resume: string | false;
-    freshPrompt?: string;
-  }> = [];
-  const judgePrompts: string[] = [];
-  const childRequests: Array<{
-    callId: string;
-    playbookId: string;
-    text: string;
-  }> = [];
-  const statuses: string[] = [];
-  const telemetry: Array<{ topic: string; payload: unknown }> = [];
-  let effectIndex = 0;
-  const applyRepositoryEffect = async (
-    effect: RepositoryEffect,
-  ): Promise<void> => {
-    effectIndex += 1;
-    if (effect === 'unchanged') return;
-    if (effect === 'worktree') {
-      await writeFile(join(repo, `effect-${effectIndex}.txt`), 'changed\n');
-      return;
-    }
-    await git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'planning');
-  };
-  const ports: PlaybookPorts = {
-    async callPlayer(playerId, prompt, _signal, options) {
-      playerCalls.push({ playerId, prompt, resume: options.resume, ...(options.freshPrompt === undefined ? {} : { freshPrompt: options.freshPrompt }) });
-      const fixture = players.shift();
-      if (fixture === undefined) throw new Error('missing player fixture');
-      // DEV owns no repository commit, so planning fixtures default to the
-      // unchanged repository the governed disposition requires.
-      const { repositoryEffect = 'unchanged', ...result } = fixture;
-      await applyRepositoryEffect(repositoryEffect);
-      return result;
-    },
-    async callCaptain() {
-      throw new Error('DEV has no direct Captain state');
-    },
-    async callJudge(prompt) {
-      judgePrompts.push(prompt);
-      if (judges.length === 0) throw new Error('missing judge fixture');
-      return JSON.stringify(judges.shift());
-    },
-    async callPlaybook(request) {
-      childRequests.push(request);
-      const start = children.shift();
-      if (start === undefined) throw new Error('missing child fixture');
-      if (start instanceof Error) throw start;
-      return start;
-    },
-    async emitStatus(message) {
-      statuses.push(message);
-    },
-    async emitTelemetry(event) {
-      telemetry.push(event);
-    },
-  };
-  const capabilities = await createRepositoryEffectCapabilities({
-    cwd: repo,
-    catalog: {
-      dev: {
-        id: 'dev',
-        artifactSchema: 3,
-        requiredRoleIds: ['analyst'],
-        concurrentRoleSets: [],
-      },
-    },
-    sessionId: '20000000-0000-4000-8000-000000000001',
-    sessionLease: {
-      sessionId: '20000000-0000-4000-8000-000000000001',
-      ownerToken: '30000000-0000-4000-8000-000000000001',
-      assertOwner: async () => undefined,
-    },
-    createWriteAhead: () => ledgerService,
-  });
-  return {
-    ports,
-    playerCalls,
-    judgePrompts,
-    childRequests,
-    statuses,
-    telemetry,
-    effectLedger: ledgerService,
-    hostCapabilities: capabilities.dev,
-  };
-}
-
-type DevHarness = Awaited<ReturnType<typeof harness>>;
-
-function linkedRuntime(host: DevHarness, options: unknown = {}) {
-  return createPlaybookRuntime({
-    configuredOptions: options,
-    hostCapabilities: host.hostCapabilities,
-  });
-}
-
-function acceptedOutcomes(host: DevHarness): unknown[] {
-  return host.telemetry
-    .filter(({ topic }) => topic === 'playbook.trace')
-    .map(({ payload }) => payload as { type?: string; payload?: unknown })
-    .filter(({ type }) => type === 'outcome.accepted')
-    .map(({ payload }) => payload);
-}
-
-function rootSession(ports: PlaybookPorts): PlaybookSession {
-  return {
-    sessionId: '40000000-0000-4000-8000-000000000001',
-    playbookId: 'dev',
-    rootSessionId: '40000000-0000-4000-8000-000000000001',
-    depth: 0,
-    roleBindings: {
-      analyst: { playerId: 'dev.analyst', promptIdentity: 'Claude Opus 5' },
-    },
-    ports,
-  };
-}
-
-type ChildPlaybookId = 'code' | 'decide' | 'branch' | 'pr';
-
-function settledChild(
-  playbookId: ChildPlaybookId,
-  index: number,
-  output: unknown,
-  terminalState?: string,
-): PlaybookCallStart {
-  return {
-    state: 'settled',
-    result: {
-      status: 'ok',
-      playbookId,
-      childSessionId: `${playbookId}-${index}`,
-      output: output as never,
-      ...(terminalState === undefined ? {} : {
-        terminal: {
-          stateId: terminalState,
-          kind: 'success',
-          description: `${playbookId.toUpperCase()} reports ${terminalState}.`,
-        },
-      }),
-    },
-  };
-}
-
-function codeSuccessResult(
-  childSessionId = 'code-1',
-  output: JsonValue = CODE_COMPLETE,
-): Extract<PlaybookCallResult, { status: 'ok' }> {
-  return {
-    status: 'ok',
-    playbookId: 'code',
-    childSessionId,
-    output,
-    terminal: {
-      stateId: 'done',
-      kind: 'success',
-      description: "CODE completed: the intent's review passed with no unsettled findings.",
-    },
-  };
-}
-
-function preparedBranchMilestone({ branch, baseRevision }: { branch: string; baseRevision: string }) {
-  return {
-    key: 'dev/branch',
-    meaning: 'Local branch prepared',
-    complete: false,
-    identifiers: [
-      { name: 'branch', value: branch },
-      { name: 'baseRevision', value: baseRevision },
-    ],
-  };
-}
-
-function reviewedCodeMilestone(complete: boolean) {
-  return {
-    key: 'dev/code',
-    meaning: 'Reviewed local work',
-    complete,
-    identifiers: [{ name: 'finalEvaluatedRevision', value: CODE_COMPLETE.finalEvaluatedRevision }],
-  };
-}
-
-// DR-048: a child that completed at its own authored failure terminal. The
-// bridge rejects the caller's actor with this result, so DEV learns the
-// failure from the child's machine and relays the child's own output.
-function failedTerminalChild(
-  playbookId: ChildPlaybookId,
-  stateId: string,
-  output: unknown,
-): PlaybookCallStart {
-  return {
-    state: 'settled',
-    result: {
-      status: 'ok',
-      playbookId,
-      childSessionId: `${playbookId}-${stateId}`,
-      output: output as never,
-      terminal: {
-        stateId,
-        kind: 'failure',
-        description: `${playbookId.toUpperCase()} reports ${stateId}.`,
-      },
-    },
-  };
-}
-
-const CHILD_FAILURE_DESCRIPTION =
-  'DEV stopped because a playbook it called was aborted, failed, or did not return the result DEV needs. DEV needs CODE to finish with a clean review: findings that review leaves open stop DEV even when they permit the stated use.';
-
-async function runReviewedDevelopment(
-  viaPullRequest: boolean,
-  children: PlaybookCallStart[],
-  withDecision = true,
-) {
-  const repo = await initRepository();
-  if (viaPullRequest) await addGitHubRemote(repo);
-  const host = await harness({
-    players: [{
-      status: 'ok',
-      finalText: withDecision
-        ? REVIEW_PLANNING_NOTE
-        : 'The retry rule is settled. Destination: origin, example/repo, main where authorized.',
-    }],
-    judges: [{ guard: withDecision
-      ? (viaPullRequest ? 'decideThenCodeViaPullRequest' : 'decideThenCode')
-      : (viaPullRequest ? 'codeViaPullRequest' : 'code') }],
-    children: [
-      ...(viaPullRequest ? [settledChild('branch', 1, BRANCH_COMPLETE)] : []),
-      ...children,
-    ],
-  }, repo);
-  const runtime = linkedRuntime(host);
-  await runtime.init(rootSession(host.ports));
-  try {
-    const result = await runtime.handleBossInput({
-      text: REVIEWED_REQUEST,
-      signal: new AbortController().signal,
-    });
-    return { result, childRequests: host.childRequests, milestones: runtime.describeDelivery!().record.milestones };
-  } finally {
-    await runtime.dispose();
-  }
+  onTestFinished(async () => { await h.runtime.dispose().catch(() => {}); });
+  await h.runtime.init(session);
+  return h;
 }
 
 describe('linked DEV runtime', () => {
-  it('labels only the planning rounds DEV itself owns', () => {
-    expect(devStateCountLabels).toEqual({ planAnalysis: 'planning round' });
-    expect(devCopyPasteGuardNames).toEqual([
-      'code',
-      'decideThenCode',
-      'codeViaPullRequest',
-      'decideThenCodeViaPullRequest',
-    ]);
+  it('takes its run results from the caller and refuses anything it does not know', () => {
+    expect(validateOptions({ runResults: 'Tests: 3 failed' })).toEqual({ runResults: 'Tests: 3 failed' });
+    expect(() => validateOptions({ runResults: 1 })).toThrow('runResults');
+    expect(() => validateOptions({ other: 'x' })).toThrow('other');
+    expect(createPlaybookRuntime.compat).toEqual({ artifactSchema: 4, runtimeAbi: 1 });
   });
 
-  it('advertises the schema-3 local-role manifest', async () => {
-    const host = await harness();
-    expect(devPlaybookRegistryEntry).toMatchObject({
-      id: 'dev',
-      command: 'dev',
-      artifactSchema: 3,
-      runtimeProfile: {
-        kind: 'shared-factory',
-        compat: { artifactSchema: 3, runtimeAbi: 1 },
-      },
-      requiredRoleIds: ['analyst'],
-      concurrentRoleSets: [],
-    });
-    expect(devPlaybookRegistryEntry.runtimeProfile.compat).toBe(
-      createPlaybookRuntime.compat,
-    );
-    expect(validateDevOptions(undefined)).toEqual({});
-    expect(() => validateDevOptions({ extra: 1 })).toThrow(
-      'captain.options.playbooks.dev.options.extra',
-    );
-    expect(
-      devPlaybookRegistryEntry.createRuntime(
-        validateDevOptions({}),
-        host.hostCapabilities,
-      ),
-    ).toBeDefined();
-  });
+  it.each(paths)('carries a request along %s to its last child', async (path) => {
+    const h = await openDev();
+    h.plan(path);
+    h.succeed(...PATHS[path]);
+    h.completed(await h.say(REQUEST), PATHS[path].at(-1)!);
+    expect(h.calls.map(({ role, prompt, options }) => [role, prompt, options.resume])).toEqual([['analyst', planning(), false]]);
+    expect(h.outcomes).toEqual([path]);
+    expect(h.called()).toEqual(PATHS[path]);
+    expect(h.scripts).toEqual(viaPullRequest(path) ? [CHECK] : []);
+    for (const { text, playbookId } of h.requests) expect(text.startsWith(relayed()), playbookId).toBe(true);
+    expect(h.milestones()).toEqual(proved(path));
 
-  it.each([
-    {
-      condition: 'when Boss explicitly requests local work despite a GitHub remote',
-      hasRemote: true,
-      request: 'Add the new command locally only.\nKeep the CLI stable.',
-      reason: 'Boss requested local work.',
-    },
-    {
-      condition: 'when the repository has no remote',
-      hasRemote: false,
-      request: 'Add the new command.\nKeep the CLI stable.',
-      reason: 'The repository has no remote.',
-    },
-    {
-      condition: 'on unrelated nested entry when the repository has no remote',
-      hasRemote: false,
-      nested: true,
-      request: 'Add the new command.\nKeep the CLI stable.',
-      reason: 'The repository has no remote.',
-    },
-  ])('finishes at CODE under an unchanged receipt $condition', async ({ hasRemote, nested = false, request, reason }) => {
-    const repo = await initRepository();
-    if (hasRemote) await addGitHubRemote(repo);
-    const planningNote = `Code: the existing decisions settle the command contract. ${reason}`;
-    const requestRelay = `> Original request: ${request.replaceAll('\n', '\n> ')}`;
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: planningNote,
-          resumeToken: 'analyst-1',
-        },
-      ],
-      judges: [{ guard: 'code' }],
-      children: [{ state: 'settled', result: codeSuccessResult() }],
-    }, repo);
-    const runtime = devPlaybookRegistryEntry.createRuntime(validateDevOptions({}), host.hostCapabilities);
-    const session = rootSession(host.ports);
-    const parentSessionId = '50000000-0000-4000-8000-000000000001';
-    await runtime.init(nested ? {
-      ...session,
-      rootSessionId: parentSessionId,
-      parentSessionId,
-      parentCallId: 'unrelated-caller-dev',
-      depth: 1,
-    } : session);
-    const idle = runtime.describeDelivery!().record;
-    expect(idle.milestones).toEqual([]);
-
-    const result = await runtime.handleBossInput({
-      text: request,
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(
-      "The selected development path completed with its final child playbook's successful result.",
-    );
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'complete',
-      childPlaybookId: 'code',
-      childOutput: CODE_COMPLETE,
-    });
-    expect(host.playerCalls).toHaveLength(1);
-    // The port receives the canonical local role id; the host binding maps
-    // it to the stable `dev.analyst` player.
-    expect(host.playerCalls[0]).toMatchObject({
-      playerId: 'analyst',
-      resume: false,
-    });
-    expect(host.playerCalls[0]?.prompt).toContain(requestRelay);
-    expect(host.playerCalls[0]?.prompt).toContain(
-      'Do not change files or commit while planning or discussing the request.',
-    );
-    expect(host.childRequests).toEqual([
-      {
-        callId: expect.any(String),
-        playbookId: 'code',
-        text: [
-          requestRelay,
-          `> Planning result: ${planningNote}`,
-          scopeLine(),
-          DELIVERY_USE,
+    const scopes = h.requests.map(({ text }) => /^> Delivery scope: (.+)$/m.exec(text)?.[1]).filter((scope) => scope !== undefined);
+    expect(scopes).toHaveLength(viaPullRequest(path) ? 2 : 1);
+    expect(new Set(scopes).size).toBe(1);
+    const code = h.requests.find(({ playbookId }) => playbookId === 'code')!.text;
+    expect(code.includes('> Design corrections: ')).toBe(PATHS[path].includes('decide'));
+    if (PATHS[path].includes('decide')) {
+      expect(code).toContain(`> DECIDE commit: ${DECISION}\n> Evaluated revision: ${DESIGN}\n`);
+      expect(code).toContain(': F1: 修正 it.\n>\n> > Then check.\n');
+    }
+    if (viaPullRequest(path)) {
+      expect(h.requests.at(-1)!.text).toBe([
+        relayed(),
+        [
+          '> Issue summary: Issue 7: retries', '> Branch: retry/7', `> Base revision: ${ENTRY}`, `> Delivery scope: ${scopes[0]}`,
+          `> CODE commit: ${WORK}`, '> CODE review: passed', `> Evaluated revision: ${REVIEWED}`,
         ].join('\n'),
-      },
-    ]);
-    expect(host.statuses).toContain('→ code');
-    expect(acceptedOutcomes(host)).toContainEqual({
-      source: 'planAnalysis',
-      target: 'callCode',
-      acceptedOutcome: 'code',
-    });
-    expect(
-      host.effectLedger.snapshot().boundaries[0]?.physicalReceipt,
-    ).toMatchObject({ classification: 'unchanged' });
-    expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
-    const view = runtime.describe!();
-    expect(view.state.stateId).toBe('done');
-    expect(view.stateDescription).toBe(
-      "The selected development path completed with its final child playbook's successful result.",
-    );
-    const delivery = runtime.describeDelivery!().record;
-    expect(delivery).toEqual({
-      scopeId: expect.any(String),
-      milestones: [reviewedCodeMilestone(true)],
-      boundaryIds: host.effectLedger.snapshot().boundaries.map(({ boundaryId }) => boundaryId),
-    });
-    expect(delivery.scopeId).not.toBe(idle.scopeId);
-    await runtime.dispose();
+      ].join('\n\n'));
+    }
   });
 
-  // Under DEV's all-`unchanged` authority, any repository delta during a
-  // planning call — a commit or a bare worktree edit alike — is change the
-  // declared disposition cannot own, so it classifies as foreign.
-  it.each([
-    ['commit', 'concurrent-or-foreign-change'],
-    ['worktree', 'concurrent-or-foreign-change'],
-  ] as const)(
-    'parks planning that mutates the repository (%s) as unresolved',
-    async (repositoryEffect, classification) => {
-      const host = await harness({
-        players: [
-          {
-            status: 'ok',
-            finalText: 'Planned and edited files.',
-            repositoryEffect,
-          },
-        ],
-        judges: [{ guard: 'code' }],
-      });
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
-
-      const result = await runtime.handleBossInput({
-        text: 'Plan the request.',
-        signal: new AbortController().signal,
-      });
-
-      expect(result).toMatchObject({
-        outcome: 'failed',
-        state: { stateId: 'failed' },
-      });
-      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-        ...(repositoryEffect === 'worktree' ? ['retry:restored-step'] : []),
-        'reconcile:unresolved-effect',
-        'abandon:unresolved-effect',
-      ]);
-      expect(host.childRequests).toEqual([]);
-      expect(
-        host.effectLedger.snapshot().boundaries[0]?.physicalReceipt,
-      ).toMatchObject({ classification });
-      expect(host.statuses).not.toContain('→ code');
-      await runtime.dispose();
-    },
-  );
-
-  it('sequences decide then code and quotes the decide identities', async () => {
-    const planningNote = 'Decide then code: the retention rule is open. The repository has no remote.';
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: planningNote,
-          resumeToken: 'analyst-1',
-        },
-      ],
-      judges: [{ guard: 'decideThenCode' }],
-      children: [
-        settledChild('decide', 1, DECIDE_COMPLETE),
-        { state: 'settled', result: codeSuccessResult() },
-      ],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: 'Introduce a new workflow.',
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'complete',
-      childPlaybookId: 'code',
-      childOutput: CODE_COMPLETE,
-    });
-    expect(
-      host.childRequests.map(({ playbookId }) => playbookId),
-    ).toEqual(['decide', 'code']);
-    expect(host.childRequests[0]?.text).toBe(
-      `> Original request: Introduce a new workflow.\n> Planning result: ${planningNote}\n${DESIGN_USE}`,
-    );
-    expect(host.childRequests[1]?.text).toBe(
-      [
-        '> Original request: Introduce a new workflow.',
-        `> Planning result: ${planningNote}`,
-        `> DECIDE commit: ${DECIDE_COMMIT}`,
-        `> Evaluated revision: ${DESIGN_REVISION}`,
-        scopeLine(undefined, true),
-        DELIVERY_USE,
-      ].join('\n'),
-    );
-    expect(host.playerCalls).toHaveLength(1);
-    expect(acceptedOutcomes(host)).toContainEqual({
-      source: 'planAnalysis',
-      target: 'callDecide',
-      acceptedOutcome: 'decideThenCode',
-    });
-    expect(runtime.describe!().state.stateId).toBe('done');
-    expect(runtime.describeDelivery!().record.milestones).toEqual([reviewedCodeMilestone(true)]);
-    await runtime.dispose();
+  it.each(paths)('asks Boss first, then goes on along %s in the same conversation', async (path) => {
+    const h = await openDev();
+    h.ask();
+    expect(await h.say(REQUEST)).toMatchObject({ outcome: 'quiescent' });
+    expect(h.questions()).toEqual([QUESTION]);
+    await h.reopen();
+    expect([h.state(), h.actions(), h.questions(), h.called()]).toEqual(['awaitBossReply', [], [QUESTION], []]);
+    h.plan(path);
+    h.succeed(...PATHS[path]);
+    h.completed(await h.answer(ANSWER), PATHS[path].at(-1)!);
+    expect(h.calls[1]!.options.resume).toBe('turn-1');
+    expect(h.calls[1]!.prompt).toContain(`Boss ⟶\n${ANSWER}`);
+    expect(h.calls[1]!.prompt).not.toContain('? ⟶');
+    for (const { text } of h.requests) expect(text.startsWith(relayed({ talk: exchange(QUESTION, ANSWER) }))).toBe(true);
   });
 
-  it.each([true, false])('preserves Analyst clarification context (resumed=%s)', async (resumed) => {
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'Should the analysis cover rendering or storage?',
-          ...(resumed ? { resumeToken: 'analyst-scope' } : {}),
-        },
-        {
-          status: 'ok',
-          finalText: 'Should this wait for the release freeze?',
-          ...(resumed ? { resumeToken: 'analyst-question' } : {}),
-        },
-        {
-          status: 'ok',
-          finalText: 'Understood, no repository work follows.',
-          resumeToken: 'analyst-2',
-        },
-      ],
-      judges: [
-        { guard: 'needsBossReply' },
-        { type: 'BOSS_REPLY' },
-        { guard: 'needsBossReply' },
-        { type: 'BOSS_REPLY' },
-        { guard: 'discussionComplete' },
-      ],
-    });
-    const runtime = linkedRuntime(host, { runResults: 'Trace integration checks passed.' });
-    await runtime.init(rootSession(host.ports));
+  it('gives a fresh Analyst conversation its earlier question', async () => {
+    const h = await openDev();
+    h.analyst.push({ status: 'ok', finalText: QUESTION });
+    h.judges.push({ guard: 'needsBossReply' });
+    await h.say(REQUEST);
+    h.plan('code');
+    h.succeed('code');
+    h.completed(await h.answer(ANSWER), 'code');
+    expect(h.calls[1]!.options.resume).toBe(false);
+    expect(h.calls[1]!.prompt).toContain(`? ⟶\n${QUESTION}\n\nBoss ⟶\n${ANSWER}`);
+    expect(h.calls[1]!.prompt).toContain(TEMPLATE[0]);
+  });
 
-    const parked = await runtime.handleBossInput({
-      text: 'Should we redesign the trace format?',
-      signal: new AbortController().signal,
-    });
-    expect(parked.outcome).toBe('quiescent');
-    expect(parked.state.stateId).toBe('awaitBossReply');
-    // The Analyst question is governed `unchanged`, not `deferred`: no
-    // checkpoint-bound logical operation opens for it.
-    expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
+  it('ends without a call once Boss settles that no work follows', async () => {
+    const h = await openDev();
+    h.ask();
+    await h.say(REQUEST);
+    h.ask('Really none?');
+    await h.answer('nothing');
+    expect(h.questions()).toEqual(['Really none?']);
+    h.plan('discussionComplete', 'Nothing follows.');
+    const run = await h.answer('yes, none');
+    expect(run).toMatchObject({ outcome: 'terminal', terminal: { stateId: 'discussionComplete', kind: 'success' } });
+    expect((run as { output?: unknown }).output).toEqual({ status: 'discussion-complete' });
+    expect(h.calls[2]!.prompt).toContain(quote('Prior discussion', exchange(QUESTION, 'nothing'), '> '));
+    expect([h.called(), h.milestones()]).toEqual([[], []]);
+    h.spent();
+  });
 
-    const parkedAgain = await runtime.handleBossInput({
-      text: 'Cover storage only; leave rendering unchanged.',
-      signal: new AbortController().signal,
-    });
-    expect(parkedAgain.outcome).toBe('quiescent');
-    expect(parkedAgain.state.stateId).toBe('awaitBossReply');
+  it('never takes "no work follows" before Boss has said so', async () => {
+    const h = await openDev();
+    h.plan('discussionComplete', 'Nothing follows.');
+    h.judges.push({ guard: 'discussionComplete' });
+    expect(await h.say(REQUEST)).toMatchObject({ outcome: 'failed' });
+    await h.reopen();
+    expect([h.state(), h.actions(), h.called()]).toEqual(['failed', ['retry:adjudication', 'retry:BOSS_INTENT'], []]);
+  });
 
-    const result = await runtime.handleBossInput({
-      text: 'Yes, wait for the freeze and stop planning.',
-      signal: new AbortController().signal,
-    });
+  it.each(['question', 'failed call'])('starts clean on a new request at a waiting %s', async (stop) => {
+    const h = await openDev();
+    if (stop === 'question') {
+      h.ask();
+      await h.say(REQUEST);
+    } else {
+      h.plan('codeViaPullRequest');
+      h.succeed('branch');
+      h.childBy(() => { throw new Error('no such playbook'); });
+      await expect(h.say(REQUEST)).rejects.toThrow('no such playbook');
+      await h.reopen();
+      expect([h.state(), h.actions(), h.milestones()]).toEqual(['failed', [], proved('codeViaPullRequest', 'code')]);
+      expect(h.runtime.describe!().lastError?.message).toContain('no such playbook');
+    }
+    const [earlier, scopeId] = [h.requests.length, h.scopeId()];
+    h.plan('code', OTHER_NOTE);
+    h.succeed('code');
+    h.completed(await (stop === 'question' ? h.renew(OTHER_REQUEST) : h.say(OTHER_REQUEST)), 'code');
+    expect(h.calls.at(-1)!.prompt).toBe(planning({ request: OTHER_REQUEST }));
+    const [request, ...more] = h.requests.slice(earlier);
+    expect(more).toEqual([]);
+    expect(request!.text).toBe([
+      relayed({ request: OTHER_REQUEST, note: OTHER_NOTE }),
+      '> Delivery scope: The entire authorized change.\n' + request!.text.split('\n').at(-1),
+    ].join('\n\n'));
+    // The delivery record is the new request's alone.
+    expect(h.scopeId()).not.toBe(scopeId);
+    expect(h.milestones()).toEqual(proved('code'));
+  });
 
-    expect(result.outcome).toBe('terminal');
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(
-      'After a Boss reply, the planning discussion concluded with no child call or repository change.',
-    );
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'discussion-complete',
-    });
-    expect(host.playerCalls.map(({ resume }) => resume)).toEqual([
-      false,
-      resumed ? 'analyst-scope' : false,
-      resumed ? 'analyst-question' : false,
-    ]);
-    const prompt = host.playerCalls[2]!.prompt;
-    expect(prompt).toContain('Boss ⟶\nYes, wait for the freeze and stop planning.');
-    expect(prompt).toContain('> Original request: Should we redesign the trace format?');
-    expect(prompt.split('Should we redesign the trace format?')).toHaveLength(2);
-    expect(prompt.includes('Should this wait for the release freeze?')).toBe(!resumed);
-    expect(prompt).not.toContain('Boss question:');
-    const priorDiscussion = '> Prior discussion: Analyst question: Should the analysis cover rendering or storage?\n> Boss reply: Cover storage only; leave rendering unchanged.';
-    expect(prompt).toContain(priorDiscussion);
-    // DR-090 §1: the run's first exchange leads the call too, beside the
-    // Source's own retained discussion.
-    expect(prompt).toContain(
-      '? ⟶\nShould the analysis cover rendering or storage?\n\nBoss ⟶\nCover storage only; leave rendering unchanged.\n\n',
-    );
-    expect(prompt.split('Should the analysis cover rendering or storage?')).toHaveLength(3);
-    expect(prompt).toContain('> Run results: Trace integration checks passed.');
-    const full = host.playerCalls[2]!.freshPrompt ?? prompt;
-    expect(full).toContain(priorDiscussion);
-    expect(full.split('Should the analysis cover rendering or storage?')).toHaveLength(3);
-    expect(full).toContain('> Run results: Trace integration checks passed.');
-    expect(full).toContain('? ⟶\nShould this wait for the release freeze?');
-    expect(full.split('Should we redesign the trace format?')).toHaveLength(2);
-    const calls = host.telemetry.filter(({ topic }) => topic === 'playbook.trace').map(({ payload }) => payload as any).filter(({ type }) => type === 'player.call.started');
-    expect(calls[2]?.payload.prompt).toBe(prompt);
-    if (!resumed) expect(prompt).toContain('? ⟶\nShould this wait for the release freeze?');
-    expect(host.childRequests).toEqual([]);
-    await runtime.dispose();
+  it('corrects a reading that fits no outcome once, then offers it and the step again', async () => {
+    const h = await openDev();
+    h.analyst.push(NOTE);
+    h.judges.push({ guard: 'other' }, { guard: 'code' });
+    h.succeed('code');
+    h.completed(await h.say(REQUEST), 'code');
+
+    for (const [action, analystCalls] of [['retry:adjudication', 1], ['retry:BOSS_INTENT', 2]] as const) {
+      const parked = await openDev();
+      parked.analyst.push(NOTE);
+      parked.judges.push({ guard: 'other' }, { guard: 'other' });
+      expect(await parked.say(REQUEST)).toMatchObject({ outcome: 'failed' });
+      await parked.reopen();
+      if (analystCalls === 2) parked.analyst.push(NOTE);
+      parked.judges.push({ guard: 'code' });
+      parked.succeed('code');
+      parked.completed(await parked.act(action), 'code');
+      expect(parked.calls).toHaveLength(analystCalls);
+    }
   });
 
   it.each([
-    {
-      obstacle: 'two possible GitHub destinations',
-      async question(repo: string) {
-        await addGitHubRemote(repo, 'alternate', 'example/alternate');
-        return 'Both GitHub remotes have a main branch. Should I deliver to origin (example/repo) or alternate (example/alternate)?';
-      },
-      reply: 'Use origin, example/repo, with main as the base.',
-      route: 'codeViaPullRequest',
-      planningNote: 'Code via pull request. The command contract is settled. Destination: origin, example/repo, main.',
-    },
-    {
-      obstacle: 'missing GitHub access',
-      question() {
-        return 'GitHub access to origin (example/repo) is unavailable. Can you restore access or should I complete the change locally?';
-      },
-      reply: 'Complete the change locally only.',
-      route: 'code',
-      planningNote: 'Code. The command contract is settled. Boss chose local work because GitHub access is unavailable.',
-    },
-    {
-      obstacle: 'a pre-existing commit outside the authorized scope',
-      async question(repo: string) {
-        await git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'Try experimental logging');
-        const commit = await git(repo, 'rev-parse', 'HEAD');
-        return `The current branch would deliver ${commit} (Try experimental logging). Should I include that commit or keep the fix local?`;
-      },
-      reply: 'Include the experimental logging commit in the pull request.',
-      route: 'codeViaPullRequest',
-      planningNote: 'Code via pull request. The command contract is settled. Boss authorized the existing logging commit. Destination: origin, example/repo, main.',
-    },
-  ])('resumes the same Analyst conversation after one question about $obstacle', async ({ question, reply, route, planningNote }) => {
-    const repo = await initRepository();
-    await addGitHubRemote(repo);
-    const questionText = await question(repo);
-    const baseRevision = await git(repo, 'rev-parse', 'HEAD');
-    const viaPullRequest = route === 'codeViaPullRequest';
-    const host = await harness({
-      players: [
-        { status: 'ok', finalText: questionText, resumeToken: 'analyst-delivery' },
-        { status: 'ok', finalText: planningNote },
-      ],
-      judges: [
-        { guard: 'needsBossReply' },
-        { type: 'BOSS_REPLY' },
-        { guard: route },
-      ],
-      children: viaPullRequest
-        ? [
-            settledChild('branch', 1, { ...ISSUELESS_BRANCH, baseRevision }),
-            settledChild('code', 1, CODE_COMPLETE),
-            settledChild('pr', 1, PR_COMPLETE),
-          ]
-        : [settledChild('code', 1, CODE_COMPLETE)],
-    }, repo);
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-    const signal = new AbortController().signal;
-
-    const parked = await runtime.handleBossInput({ text: ISSUELESS_REQUEST, signal });
-    expect(parked).toMatchObject({
-      outcome: 'quiescent',
-      state: { stateId: 'awaitBossReply' },
-    });
-    expect(runtime.describe!().pendingQuestions).toMatchObject([
-      { asker: { kind: 'role', roleId: 'analyst' }, question: questionText },
-    ]);
-    expect(host.childRequests).toEqual([]);
-    expect(host.playerCalls).toHaveLength(1);
-    expect(acceptedOutcomes(host)).toEqual([{
-      source: 'planAnalysis',
-      target: 'awaitBossReply',
-      acceptedOutcome: 'needsBossReply',
-    }]);
-
-    const result = await runtime.handleBossInput({ text: reply, signal });
-    expect(host.playerCalls).toMatchObject([
-      { playerId: 'analyst', resume: false },
-      { playerId: 'analyst', resume: 'analyst-delivery' },
-    ]);
-    expect(host.playerCalls[1]?.prompt).toContain(`Boss ⟶\n${reply}`);
-    expect(host.playerCalls[1]?.prompt).toContain(`> Original request: ${ISSUELESS_REQUEST}`);
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(
-      viaPullRequest ? ['branch', 'code', 'pr'] : ['code'],
-    );
-    expect(host.childRequests[0]?.text).toContain(
-      `> Prior discussion: Analyst question: ${questionText}\n> Boss reply: ${reply}\n> Planning result: ${planningNote}`,
-    );
-    expect(result).toMatchObject({
-      outcome: 'terminal',
-      output: {
-        status: 'complete',
-        childPlaybookId: viaPullRequest ? 'pr' : 'code',
-        childOutput: viaPullRequest ? PR_COMPLETE : CODE_COMPLETE,
-      },
-    });
-    expect(runtime.describe!().pendingQuestions).toEqual([]);
-    expect(
-      host.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification),
-    ).toEqual(['unchanged', 'unchanged']);
-    await runtime.dispose();
-  });
-
-  it('relays an authored DECIDE failure without starting CODE', async () => {
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'A durable decision is required first.',
-        },
-      ],
-      judges: [{ guard: 'decideThenCode' }],
-      children: [
-        {
-          state: 'settled',
-          result: {
-            status: 'error',
-            playbookId: 'decide',
-            childSessionId: 'decide-error',
-            error: { name: 'DecideError', message: 'review rejected' },
-          },
-        },
-      ],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: 'Introduce a new workflow.',
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(CHILD_FAILURE_DESCRIPTION);
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: {
-        playbookId: 'decide',
-        status: 'error',
-        error: { name: 'DecideError', message: 'review rejected' },
-      },
-    });
-    expect(host.childRequests).toHaveLength(1);
-    const view = runtime.describe!();
-    expect(view.state.stateId).toBe('reportedChildFailure');
-    await runtime.dispose();
-  });
-
-  it.each<{ reason: string; output: JsonValue; kind: 'success' | 'failure' }>([
-    {
-      reason: 'a success terminal with an unverified output',
-      output: { ...CODE_COMPLETE, allReviewsPassed: false },
-      kind: 'success',
-    },
-    {
-      reason: 'a reported review failure',
-      output: { status: 'review-failed', lastCodeCommit: CODE_COMMIT, error: { name: 'Error', message: 'unsettled findings' } },
-      kind: 'success',
-    },
-    {
-      reason: 'a failure terminal with a seemingly valid output',
-      output: CODE_COMPLETE,
-      kind: 'failure',
-    },
-  ])('withholds CODE delivery for $reason', async ({ output, kind }) => {
-    const host = await harness({
-      players: [
-        { status: 'ok', finalText: 'Proceed under the existing decisions.' },
-      ],
-      judges: [{ guard: 'code' }],
-      children: [kind === 'success'
-        ? { state: 'settled', result: codeSuccessResult('code-1', output) }
-        : failedTerminalChild('code', 'reviewFailed', output)],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: 'Implement it.',
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: { playbookId: 'code', status: 'ok', output },
-    });
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(CHILD_FAILURE_DESCRIPTION);
-    expect(runtime.describeDelivery!().record.milestones).toEqual([]);
-    await runtime.dispose();
-  });
-
-  it('suspends on a nested child and resumes from its canonical result', async () => {
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'A durable decision is required first.',
-        },
-      ],
-      judges: [{ guard: 'decideThenCode' }],
-      children: [
-        { state: 'suspended', childSessionId: 'decide-suspended' },
-        settledChild('code', 1, CODE_COMPLETE),
-      ],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-    const suspended = await runtime.handleBossInput({
-      text: 'Introduce a new workflow.',
-      signal: new AbortController().signal,
-    });
-    expect(suspended.outcome).toBe('suspended');
-    if (suspended.outcome !== 'suspended') {
-      throw new Error('expected suspension');
-    }
-    expect(suspended.pendingCall.playbookId).toBe('decide');
-
-    const resumed = await runtime.resumePlaybookCall({
-      callId: suspended.pendingCall.callId,
-      signal: new AbortController().signal,
-      result: {
-        status: 'ok',
-        playbookId: 'decide',
-        childSessionId: 'decide-suspended',
-        output: DECIDE_COMPLETE,
-      },
-    });
-    expect(resumed.outcome).toBe('terminal');
-    expect(resumed.outcome === 'terminal' ? resumed.output : undefined).toEqual(
-      {
-        status: 'complete',
-        childPlaybookId: 'code',
-        childOutput: CODE_COMPLETE,
-      },
-    );
-    expect(host.childRequests[1]?.text).toContain(`> DECIDE commit: ${DECIDE_COMMIT}\n> Evaluated revision: ${DESIGN_REVISION}`);
-    await runtime.dispose();
-  });
-
-  it.each(['branched', 'continued'] as const)('delivers an issue-less request after BRANCH %s via CODE and PR', async (status) => {
-    const repo = await initRepository();
-    await addGitHubRemote(repo);
-    const request = status === 'continued'
-      ? `Finish the delivery on branch feature/cold-cache. ${ISSUELESS_REQUEST}`
-      : ISSUELESS_REQUEST;
-    const planningNote = [
-      ...(status === 'continued' ? ['Continue feature/cold-cache; earlier status commits are in scope.'] : []),
-      'Code via pull request: the existing status contract settles the behavior.',
-      'Scope: the cache status line. Destination: origin, example/repo, main.',
-    ].join('\n');
-    const branch = {
-      ...ISSUELESS_BRANCH,
-      status,
-      branch: status === 'continued' ? 'feature/cold-cache' : ISSUELESS_BRANCH.branch,
-      baseRevision: await git(repo, 'rev-parse', 'HEAD'),
-    };
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: planningNote,
-          resumeToken: 'analyst-1',
-        },
-      ],
-      judges: [{ guard: 'codeViaPullRequest' }],
-      children: [
-        { state: 'suspended', childSessionId: 'branch-suspended' },
-        { state: 'suspended', childSessionId: 'code-suspended' },
-        settledChild('pr', 1, PR_COMPLETE),
-      ],
-    }, repo);
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const suspended = await runtime.handleBossInput({
-      text: request,
-      signal: new AbortController().signal,
-    });
-    if (suspended.outcome !== 'suspended') {
-      throw new Error('expected BRANCH suspension');
-    }
-    expect(suspended.pendingCall.playbookId).toBe('branch');
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch']);
-    expect(host.playerCalls).toHaveLength(1);
-    expect(runtime.describe!().pendingQuestions).toEqual([]);
-    const { record: beforeBranch, relay: branchRelay } = runtime.describeDelivery!();
-    expect(branchRelay).toBeUndefined();
-    expect(beforeBranch.milestones).toEqual([]);
-
-    const awaitingCode = await runtime.resumePlaybookCall({
-      callId: suspended.pendingCall.callId,
-      signal: new AbortController().signal,
-      result: {
-        status: 'ok',
-        playbookId: 'branch',
-        childSessionId: 'branch-suspended',
-        output: branch,
-      },
-    });
-    if (awaitingCode.outcome !== 'suspended') {
-      throw new Error('expected CODE suspension');
-    }
-    expect(awaitingCode.pendingCall.playbookId).toBe('code');
-    expect(runtime.describeDelivery!()).toEqual({
-      record: { ...beforeBranch, milestones: [preparedBranchMilestone(branch)] },
-    });
-
-    const result = await runtime.resumePlaybookCall({
-      callId: awaitingCode.pendingCall.callId,
-      signal: new AbortController().signal,
-      result: codeSuccessResult('code-suspended'),
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(
-      "The selected development path completed with its final child playbook's successful result.",
-    );
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'complete',
-      childPlaybookId: 'pr',
-      childOutput: PR_COMPLETE,
-    });
-    const planningRelay = [
-      `> Original request: ${request}`,
-      `> Planning result: ${planningNote.replaceAll('\n', '\n> ')}`,
-    ].join('\n');
-    expect(host.childRequests).toEqual([
-      { callId: expect.any(String), playbookId: 'branch', text: planningRelay },
-      {
-        callId: expect.any(String),
-        playbookId: 'code',
-        text: [planningRelay, scopeLine(branch.baseRevision), DELIVERY_USE].join('\n'),
-      },
-      {
-        callId: expect.any(String),
-        playbookId: 'pr',
-        text: [
-          planningRelay,
-          `> Issue summary: ${branch.issueSummary}`,
-          `> Branch: ${branch.branch}`,
-          `> Base revision: ${branch.baseRevision}`,
-          scopeLine(branch.baseRevision),
-          `> CODE commit: ${CODE_COMMIT}`,
-          '> CODE review: passed',
-          `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
-        ].join('\n'),
-      },
-    ]);
-    expect(host.playerCalls).toHaveLength(1);
-    expect(runtime.describe!().pendingQuestions).toEqual([]);
-    expect(host.statuses).toContain('→ codeViaPullRequest');
-    expect(acceptedOutcomes(host)).toContainEqual({
-      source: 'planAnalysis',
-      target: 'createBranch',
-      acceptedOutcome: 'codeViaPullRequest',
-    });
-    expect(
-      host.effectLedger.snapshot().boundaries[0]?.physicalReceipt,
-    ).toMatchObject({ classification: 'unchanged' });
-    expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
-    expect(runtime.describe!().state.stateId).toBe('done');
-    expect(runtime.describeDelivery!().record).toEqual({
-      ...beforeBranch,
-      milestones: [preparedBranchMilestone(branch), reviewedCodeMilestone(false)],
-    });
-    await runtime.dispose();
-  });
-
-  it.each(['branched', 'continued'] as const)('carries issue comments and the destination after BRANCH %s through DECIDE, CODE, and PR', async (status) => {
-    const repo = await initRepository();
-    await addGitHubRemote(repo);
-    const baseRevision = await git(repo, 'rev-parse', 'HEAD');
-    const branch = {
-      ...BRANCH_COMPLETE, status, baseRevision,
-      branch: status === 'continued' ? 'feature/retry' : BRANCH_COMPLETE.branch,
-    };
-    const request = status === 'continued' ? 'Finish the delivery on branch feature/retry for #12.' : 'Resolve #12.';
-    const planningNote = [
-      'Decide then code via pull request: the retry policy leaves recovery after EOF open.',
-      'Destination: origin, example/repo, main.',
-      ...(status === 'continued' ? ['Continue feature/retry; earlier retry commits are in scope.'] : []),
-      'Issue #12 comment: the socket is already closed when EOF is reported.',
-      'The comment cites a superseded draft with branch old-retry, base old-base, last commit old-code and reviewed revision old-review.',
-      'The draft cites design commit old-decision and its review at old-decision-review.',
-    ].join('\n');
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: planningNote,
-          resumeToken: 'analyst-1',
-        },
-      ],
-      judges: [{ guard: 'decideThenCodeViaPullRequest' }],
-      children: [
-        settledChild('branch', 1, branch),
-        settledChild('decide', 1, DECIDE_COMPLETE),
-        { state: 'settled', result: codeSuccessResult() },
-        { state: 'suspended', childSessionId: 'pr-suspended' },
-      ],
-    }, repo);
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const awaitingPr = await runtime.handleBossInput({
-      text: request,
-      signal: new AbortController().signal,
-    });
-    if (awaitingPr.outcome !== 'suspended') {
-      throw new Error('expected PR suspension');
-    }
-    expect(awaitingPr.pendingCall.playbookId).toBe('pr');
-    const { record: beforePr, relay } = runtime.describeDelivery!();
-    expect(relay).toEqual(awaitingPr.pendingCall);
-    expect(beforePr.milestones).toEqual([
-      preparedBranchMilestone(branch),
-      reviewedCodeMilestone(false),
-    ]);
-
-    const result = await runtime.resumePlaybookCall({
-      callId: awaitingPr.pendingCall.callId,
-      signal: new AbortController().signal,
-      result: {
-        status: 'ok',
-        playbookId: 'pr',
-        childSessionId: 'pr-suspended',
-        output: PR_COMPLETE,
-      },
-    });
-    expect(result.outcome).toBe('terminal');
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'complete',
-      childPlaybookId: 'pr',
-      childOutput: PR_COMPLETE,
-    });
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual([
-      'branch',
-      'decide',
-      'code',
-      'pr',
-    ]);
-    expect(host.playerCalls).toHaveLength(1);
-    expect(runtime.describe!().pendingQuestions).toEqual([]);
-    const planningRelay = `> Original request: ${request}\n> Planning result: ${planningNote.replaceAll('\n', '\n> ')}`;
-    expect(host.childRequests[0]?.text).toBe(planningRelay);
-    expect(host.childRequests[1]?.text).toBe(`${planningRelay}\n${DESIGN_USE}`);
-    expect(host.childRequests[2]?.text).toBe(
-      [
-        planningRelay,
-        `> DECIDE commit: ${DECIDE_COMMIT}`,
-        `> Evaluated revision: ${DESIGN_REVISION}`,
-        scopeLine(baseRevision, true),
-        DELIVERY_USE,
-      ].join('\n'),
-    );
-    expect(host.childRequests[3]?.text).toBe(
-      [
-        planningRelay,
-        '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
-        `> Branch: ${branch.branch}`,
-        `> Base revision: ${baseRevision}`,
-        scopeLine(baseRevision, true),
-        `> CODE commit: ${CODE_COMMIT}`,
-        '> CODE review: passed',
-        `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
-      ].join('\n'),
-    );
-    expect(host.statuses).toContain('→ decideThenCodeViaPullRequest');
-    expect(acceptedOutcomes(host)).toContainEqual({
-      source: 'planAnalysis',
-      target: 'createBranch',
-      acceptedOutcome: 'decideThenCodeViaPullRequest',
-    });
-    expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt).toMatchObject({
-      classification: 'unchanged',
-    });
-    expect(runtime.describeDelivery!().record).toEqual(beforePr);
-    await runtime.dispose();
-  });
-
-  describe.each([
-    { route: 'local', viaPullRequest: false },
-    { route: 'PR', viaPullRequest: true },
-  ])('$route review handoffs', ({ viaPullRequest }) => {
-    it('passes design corrections verbatim to CODE and accepts its clean result', async () => {
-      const codeOutput = CODE_COMPLETE;
-      const { result, childRequests, milestones } = await runReviewedDevelopment(viaPullRequest, [
-        settledChild('decide', 1, DECIDE_WITH_FINDINGS, 'passedWithFindings'),
-        settledChild('code', 1, codeOutput, 'done'),
-        ...(viaPullRequest ? [settledChild('pr', 1, PR_COMPLETE)] : []),
-      ]);
-
-      expect(result).toMatchObject({
-        outcome: 'terminal',
-        terminal: { stateId: 'done', kind: 'success' },
-      });
-      expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-        status: 'complete',
-        childPlaybookId: viaPullRequest ? 'pr' : 'code',
-        childOutput: viaPullRequest ? PR_COMPLETE : codeOutput,
-      });
-      expect(milestones).toEqual([
-        ...(viaPullRequest ? [preparedBranchMilestone(BRANCH_COMPLETE)] : []),
-        reviewedCodeMilestone(!viaPullRequest),
-      ]);
-      expect(childRequests.map(({ playbookId }) => playbookId)).toEqual(
-        viaPullRequest ? ['branch', 'decide', 'code', 'pr'] : ['decide', 'code'],
-      );
-
-      const planningRelay = [
-        `> Original request: ${REVIEWED_REQUEST.replaceAll('\n', '\n> ')}`,
-        `> Planning result: ${REVIEW_PLANNING_NOTE.replaceAll('\n', '\n> ')}`,
-      ].join('\n');
-      expect(childRequests.find(({ playbookId }) => playbookId === 'decide')?.text).toBe(`${planningRelay}\n${DESIGN_USE}`);
-      const codeRequest = childRequests.find(({ playbookId }) => playbookId === 'code')!.text;
-      const reviewedScope = scopeLine(viaPullRequest ? BASE_REVISION : undefined, true);
-      const ordinaryCodeRequest = [
-        planningRelay,
-        `> DECIDE commit: ${DECIDE_COMMIT}`,
-        `> Evaluated revision: ${DESIGN_REVISION}`,
-        DESIGN_CORRECTIONS.replace('<design-findings>', () => DESIGN_REPORT.reviewerOutput.replaceAll('\n', '\n> ')),
-        reviewedScope,
-        DELIVERY_USE,
-      ].join('\n');
-      expect(codeRequest).toBe(ordinaryCodeRequest);
-
-      if (viaPullRequest) {
-        const prRequest = childRequests.find(({ playbookId }) => playbookId === 'pr')!.text;
-        expect(prRequest).toBe([
-          planningRelay,
-          `> Issue summary: ${BRANCH_COMPLETE.issueSummary}`,
-          `> Branch: ${BRANCH_COMPLETE.branch}`,
-          `> Base revision: ${BASE_REVISION}`,
-          reviewedScope,
-          `> CODE commit: ${CODE_COMMIT}`,
-          '> CODE review: passed',
-          `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
-        ].join('\n'));
+    ['fails', { status: 'error', error: 'down' } as PlayerResult],
+    ['is aborted', undefined],
+  ])('repeats an Analyst step that %s, with the answer Boss has given', async (_label, failure) => {
+    for (const answered of [false, true]) {
+      const h = await openDev();
+      if (answered) {
+        h.ask();
+        await h.say(REQUEST);
       }
-    });
-
-    it.each([
-      { design: 'without DECIDE', decision: [] },
-      { design: 'after clean DECIDE', decision: [settledChild('decide', 1, DECIDE_COMPLETE)] },
-      { design: 'after conditional DECIDE', decision: [
-        settledChild('decide', 1, DECIDE_WITH_FINDINGS, 'passedWithFindings'),
-      ] },
-    ])('relays conditional CODE $design without delivering', async ({ decision }) => {
-      const output = CODE_WITH_FINDINGS;
-      const { result, childRequests, milestones } = await runReviewedDevelopment(viaPullRequest, [
-        ...decision,
-        settledChild('code', 1, output, 'passedWithFindings'),
-      ], decision.length > 0);
-
-      expect(result).toMatchObject({
-        outcome: 'terminal',
-        terminal: { stateId: 'reportedChildFailure', kind: 'failure' },
-        output: { status: 'child-failed', childResult: { playbookId: 'code', status: 'ok', output } },
-      });
-      expect(childRequests.map(({ playbookId }) => playbookId)).toEqual([
-        ...(viaPullRequest ? ['branch'] : []),
-        ...(decision.length > 0 ? ['decide'] : []),
-        'code',
-      ]);
-      expect(milestones).toEqual(viaPullRequest ? [preparedBranchMilestone(BRANCH_COMPLETE)] : []);
-    });
-
-    describe('clean CODE result', () => {
-      it.each([
-        { label: 'a retired witness', fields: { verifiedDesign: VERIFIED_DESIGN } },
-        { label: 'a missing passing result', fields: { allReviewsPassed: false } },
-      ])('stops for $label', async ({ fields }) => {
-        const output = { ...CODE_COMPLETE, ...fields };
-        const { result, childRequests } = await runReviewedDevelopment(viaPullRequest, [
-          settledChild('decide', 1, DECIDE_WITH_FINDINGS, 'passedWithFindings'),
-          settledChild('code', 1, output),
-        ]);
-
-        expect(result).toMatchObject({
-          outcome: 'terminal',
-          terminal: { stateId: 'reportedChildFailure', kind: 'failure' },
-        });
-        expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-          status: 'child-failed',
-          childResult: { playbookId: 'code', status: 'ok', output },
-        });
-        expect(childRequests.map(({ playbookId }) => playbookId)).toEqual(
-          viaPullRequest ? ['branch', 'decide', 'code'] : ['decide', 'code'],
-        );
-      });
-    });
-  });
-
-  it.each([
-    { label: 'an unexpected source UUID', changes: { sourceReviewId: 'review-child' } },
-    { label: 'a blank report', changes: { reviewerOutput: ' \n\t' } },
-    { label: 'a nontext report', changes: { reviewerOutput: ['D1'] } },
-    { label: 'a conflicting clean flag', changes: { noUnsettledFindings: true } },
-    { label: 'a short decision commit', changes: { decideCommit: 'abc123' } },
-    { label: 'a short reviewed revision', changes: { evaluatedRevision: 'def456' } },
-  ])('relays a conditional DECIDE result with $label without invoking CODE', async ({ changes }) => {
-    const output = { ...DECIDE_WITH_FINDINGS, ...changes };
-    const { result, childRequests } = await runReviewedDevelopment(false, [
-      settledChild('decide', 1, output, 'passedWithFindings'),
-    ]);
-
-    expect(result).toMatchObject({
-      outcome: 'terminal',
-      terminal: { stateId: 'reportedChildFailure', kind: 'failure' },
-    });
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: { playbookId: 'decide', status: 'ok', output },
-    });
-    expect(childRequests.map(({ playbookId }) => playbookId)).toEqual(['decide']);
-  });
-
-  it.each([
-    { label: 'an extra source UUID', changes: { sourceReviewId: IMPLEMENTATION_REPORT.sourceReviewId } },
-    { label: 'an extra report', changes: { reviewerOutput: IMPLEMENTATION_REPORT.reviewerOutput } },
-    { label: 'an unset clean flag', changes: { allReviewsPassed: false } },
-    { label: 'a short implementation commit', changes: { lastCodeCommit: 'abc123' } },
-    { label: 'a short reviewed revision', changes: { finalEvaluatedRevision: 'def456' } },
-    { label: 'an unrequested design witness', changes: { verifiedDesign: VERIFIED_DESIGN } },
-  ])('relays a purported clean CODE result with $label without invoking PR', async ({ changes }) => {
-    const output = { ...CODE_COMPLETE, ...changes };
-    const { result, childRequests } = await runReviewedDevelopment(true, [
-      settledChild('decide', 1, DECIDE_COMPLETE, 'done'),
-      settledChild('code', 1, output),
-    ]);
-
-    expect(result).toMatchObject({
-      outcome: 'terminal',
-      terminal: { stateId: 'reportedChildFailure', kind: 'failure' },
-    });
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: { playbookId: 'code', status: 'ok', output },
-    });
-    expect(childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch', 'decide', 'code']);
-  });
-
-  it('relays a typed CODE review failure after conditional DECIDE without invoking PR', async () => {
-    const output = {
-      status: 'review-failed',
-      lastCodeCommit: CODE_COMMIT,
-      error: { name: 'ReviewFailure', message: 'D1 was reversed before delivery.' },
-    };
-    const { result, childRequests, milestones } = await runReviewedDevelopment(true, [
-      settledChild('decide', 1, DECIDE_WITH_FINDINGS, 'passedWithFindings'),
-      failedTerminalChild('code', 'reviewFailed', output),
-    ]);
-
-    expect(result).toMatchObject({
-      outcome: 'terminal',
-      terminal: { stateId: 'reportedChildFailure', kind: 'failure' },
-    });
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: { playbookId: 'code', status: 'ok', output },
-    });
-    expect(childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch', 'decide', 'code']);
-    expect(milestones).toEqual([preparedBranchMilestone(BRANCH_COMPLETE)]);
-  });
-
-  it('relays an authored BRANCH failure without starting CODE', async () => {
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'Deliver issue #12 through a pull request.',
-        },
-      ],
-      judges: [{ guard: 'codeViaPullRequest' }],
-      children: [
-        {
-          state: 'settled',
-          result: {
-            status: 'error',
-            playbookId: 'branch',
-            childSessionId: 'branch-error',
-            error: {
-              name: 'BranchError',
-              message: 'branch issue-12-flaky-retry already exists',
-            },
-          },
-        },
-      ],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: 'Fix #12.',
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(CHILD_FAILURE_DESCRIPTION);
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: {
-        playbookId: 'branch',
-        status: 'error',
-        error: {
-          name: 'BranchError',
-          message: 'branch issue-12-flaky-retry already exists',
-        },
-      },
-    });
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual([
-      'branch',
-    ]);
-    expect(runtime.describe!().state.stateId).toBe('reportedChildFailure');
-    await runtime.dispose();
-  });
-
-  // BRANCH's `refused` is a declared failure terminal (DR-048), so the real
-  // bridge rejects DEV's actor with BRANCH's own result and DEV relays the
-  // Coder's report as its failure evidence without starting CODE.
-  it('relays a BRANCH refusal terminal through the error path', async () => {
-    const refused = {
-      status: 'refused',
-      coderOutput: 'The delivery remote points to a different GitHub repository. No branch was created.',
-    };
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'Deliver issue #12 through a pull request.',
-        },
-      ],
-      judges: [{ guard: 'codeViaPullRequest' }],
-      children: [failedTerminalChild('branch', 'refused', refused)],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: 'Fix #12.',
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(CHILD_FAILURE_DESCRIPTION);
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: { playbookId: 'branch', status: 'ok', output: refused },
-    });
-    expect(host.childRequests).toHaveLength(1);
-    await runtime.dispose();
-  });
-
-  it.each((['branched', 'continued'] as const).flatMap((status) => [
-    { status, defect: 'a missing summary', incomplete: {
-      status, branch: BRANCH_COMPLETE.branch, baseRevision: BASE_REVISION,
-    } },
-    { status, defect: 'an extra field', incomplete: {
-      ...BRANCH_COMPLETE, status, coderOutput: 'Proceed despite this unexpected field.',
-    } },
-  ]))('relays BRANCH $status with $defect without starting a later child', async ({ incomplete }) => {
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'Issue #12 needs a durable decision before the fix.',
-        },
-      ],
-      judges: [{ guard: 'decideThenCodeViaPullRequest' }],
-      children: [settledChild('branch', 1, incomplete)],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: 'Resolve #12.',
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: { playbookId: 'branch', status: 'ok', output: incomplete },
-    });
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual([
-      'branch',
-    ]);
-    expect(runtime.describeDelivery!().record.milestones).toEqual([]);
-    await runtime.dispose();
-  });
-
-  it('relays a PR failure terminal after branch and code succeeded', async () => {
-    const stillFailing = {
-      status: 'not-merged',
-      reason: 'checks-failed',
-      pullRequest: '34',
-      pullRequestUrl: 'https://github.com/example/repo/pull/34',
-    };
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'Deliver issue #12 through a pull request.',
-        },
-      ],
-      judges: [{ guard: 'codeViaPullRequest' }],
-      children: [
-        settledChild('branch', 1, BRANCH_COMPLETE),
-        settledChild('code', 1, CODE_COMPLETE),
-        failedTerminalChild('pr', 'checksFailed', stillFailing),
-      ],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: 'Fix #12.',
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    expect(
-      result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(CHILD_FAILURE_DESCRIPTION);
-    expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
-      status: 'child-failed',
-      childResult: { playbookId: 'pr', status: 'ok', output: stillFailing },
-    });
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual([
-      'branch',
-      'code',
-      'pr',
-    ]);
-    expect(runtime.describe!().state.stateId).toBe('reportedChildFailure');
-    await runtime.dispose();
-  });
-
-  it('suspends on the pr child and completes from its resumed canonical result', async () => {
-    const host = await harness({
-      players: [
-        {
-          status: 'ok',
-          finalText: 'Deliver issue #12 through a pull request.',
-        },
-      ],
-      judges: [{ guard: 'codeViaPullRequest' }],
-      children: [
-        settledChild('branch', 1, BRANCH_COMPLETE),
-        settledChild('code', 1, CODE_COMPLETE),
-        { state: 'suspended', childSessionId: 'pr-suspended' },
-      ],
-    });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-    const suspended = await runtime.handleBossInput({
-      text: 'Fix #12.',
-      signal: new AbortController().signal,
-    });
-    expect(suspended.outcome).toBe('suspended');
-    if (suspended.outcome !== 'suspended') {
-      throw new Error('expected suspension');
+      const abort = new AbortController();
+      h.analyst.push(failure ?? ((turn) => new Promise((_resolve, reject) => {
+        turn.addEventListener('abort', () => reject(turn.reason));
+        queueMicrotask(() => abort.abort());
+      })));
+      if (answered) h.judges.push({ type: 'BOSS_REPLY' });
+      expect(await h.say(answered ? ANSWER : REQUEST, abort.signal)).toMatchObject({ outcome: failure === undefined ? 'aborted' : 'failed' });
+      await h.reopen();
+      expect([h.state(), h.actions(), h.called()]).toEqual(['failed', ['retry:BOSS_INTENT'], []]);
+      h.plan('code');
+      h.succeed('code');
+      h.completed(await h.act('retry:BOSS_INTENT'), 'code');
+      if (answered) expect(h.calls.at(-1)!.prompt).toContain(ANSWER);
+      expect(h.requests[0]!.text.startsWith(relayed(answered ? { talk: exchange(QUESTION, ANSWER) } : {}))).toBe(true);
     }
-    expect(suspended.pendingCall.playbookId).toBe('pr');
-
-    const resumed = await runtime.resumePlaybookCall({
-      callId: suspended.pendingCall.callId,
-      signal: new AbortController().signal,
-      result: {
-        status: 'ok',
-        playbookId: 'pr',
-        childSessionId: 'pr-suspended',
-        output: PR_COMPLETE,
-      },
-    });
-    expect(resumed.outcome).toBe('terminal');
-    expect(resumed.outcome === 'terminal' ? resumed.output : undefined).toEqual(
-      {
-        status: 'complete',
-        childPlaybookId: 'pr',
-        childOutput: PR_COMPLETE,
-      },
-    );
-    await runtime.dispose();
   });
 
-  it('parks a raw nested-call rejection and scopes delivery to the next admitted request', async () => {
-    const repo = await initRepository();
-    await addGitHubRemote(repo);
-    const branch = { ...BRANCH_COMPLETE, baseRevision: await git(repo, 'rev-parse', 'HEAD') };
-    const host = await harness({
-      players: [
-        { status: 'ok', finalText: 'Deliver issue #12 through a pull request.' },
-        { status: 'ok', finalText: 'Boss requested local work.' },
-      ],
-      judges: [{ guard: 'codeViaPullRequest' }, { guard: 'code' }],
-      children: [
-        settledChild('branch', 1, branch),
-        new Error('nested CODE bridge failed'),
-        { state: 'settled', result: codeSuccessResult() },
-      ],
-    }, repo);
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+  it('calls nothing on a blank reply', async () => {
+    const h = await openDev();
+    h.analyst.push('', '', '');
+    expect(await h.say(REQUEST)).toMatchObject({ outcome: 'failed' });
+    expect([h.state(), h.actions(), h.called()]).toEqual(['failed', ['retry:BOSS_INTENT'], []]);
+  });
 
-    await expect(
-      runtime.handleBossInput({
-        text: 'Fix #12.',
-        signal: new AbortController().signal,
-      }),
-    ).rejects.toThrow('nested CODE bridge failed');
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch', 'code']);
-    expect(runtime.describe!().state.stateId).toBe('failed');
-    const failedDelivery = runtime.describeDelivery!().record;
-    expect(failedDelivery.milestones).toEqual([preparedBranchMilestone(branch)]);
+  it.each(paths.flatMap((path) => PATHS[path].map((id) => [id, path] as const)))(
+    'waits for %s on %s, also in another process, and goes on from its result', async (id, path) => {
+      const h = await openDev();
+      const at = PATHS[path].indexOf(id);
+      h.plan(path);
+      h.succeed(...PATHS[path].slice(0, at));
+      h.suspend();
+      expect(await h.say(REQUEST)).toMatchObject({ outcome: 'suspended' });
+      await h.reopen();
+      expect([h.actions(), h.milestones()]).toEqual([[], proved(path, id)]);
+      h.succeed(...PATHS[path].slice(at + 1));
+      h.completed(await h.finish(RESULT[id]), PATHS[path].at(-1)!);
+      expect(h.called()).toEqual(PATHS[path]);
+      expect(h.milestones()).toEqual(proved(path));
+    });
 
-    const result = await runtime.handleBossInput({
-      text: 'Implement it locally only.',
-      signal: new AbortController().signal,
+  it.each(paths.flatMap((path) => PATHS[path].map((id) => [id, path] as const)))(
+    'stops where %s does not succeed on %s, with what was proved before', async (id, path) => {
+      const { h, at } = { h: await openDev(), at: PATHS[path].indexOf(id) };
+      h.plan(path);
+      h.succeed(...PATHS[path].slice(0, at));
+      h.suspend();
+      await h.say(REQUEST);
+      const output = { status: 'refused', reason: 'x' };
+      h.stopped(await h.finish(output, at % 2 === 0 ? 'failure' : 'success'), { playbookId: id, status: 'ok', output });
+      expect(h.called()).toEqual(PATHS[path].slice(0, at + 1));
+      expect(h.milestones()).toEqual(proved(path, id));
     });
-    expect(result).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
-    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch', 'code', 'code']);
-    const delivery = runtime.describeDelivery!().record;
-    expect(delivery).toEqual({
-      scopeId: expect.any(String),
-      milestones: [reviewedCodeMilestone(true)],
-      boundaryIds: [host.effectLedger.snapshot().boundaries[1]?.boundaryId],
+
+  it.each(paths.filter(viaPullRequest).flatMap((path) => ([
+    ['a later commit', (cwd: string) => { commit(cwd, 'later'); }],
+    ['an earlier commit', (cwd: string) => { git(cwd, 'reset', '--quiet', '--hard', 'HEAD~1'); }],
+    ['a branch without a commit', (cwd: string) => { git(cwd, 'checkout', '--quiet', '--orphan', 'empty'); }],
+  ] as const).map(([where, move]) => [path, where, move] as const)))(
+    'publishes nothing on %s where HEAD is at %s, until it is back at the reviewed commit', async (path, _where, move) => {
+      const cwd = mkdtempSync(join(folders, 'moved-'));
+      git(folders, 'clone', '--quiet', REPOSITORY, cwd);
+      const reviewed = git(cwd, 'symbolic-ref', '--short', 'HEAD');
+      const h = await openDev(cwd);
+      h.plan(path);
+      h.succeed(...PATHS[path].slice(0, -2));
+      h.suspend();
+      await h.say(REQUEST);
+      move(cwd);
+      const refused = () => {
+        const { lastError, actions } = h.runtime.describe!();
+        expect(lastError?.message).toBe('The commit at HEAD is not the commit that was reviewed, so nothing was published. Put the branch back at the reviewed commit and retry, or end this run and ask again, so that the commits made since are reviewed too.');
+        expect(actions.map(({ id }) => id)).toEqual(['retry:step']);
+        expect(h.called()).toEqual(PATHS[path].slice(0, -1));
+        expect(h.milestones()).toEqual(proved(path));
+      };
+      expect(await h.finish(CODE)).toMatchObject({ outcome: 'failed' });
+      refused();
+      await h.reopen();
+      expect(await h.runtime.apply!({ actionId: 'retry:step', key: 'moved', signal: signal() })).toMatchObject({ disposition: 'failed' });
+      refused();
+
+      git(cwd, 'checkout', '--quiet', '--force', '-B', reviewed, REVIEWED);
+      h.succeed('pr');
+      h.completed(await h.act('retry:step'), 'pr');
+      expect(h.called()).toEqual(PATHS[path]);
+      expect([h.calls.length, h.scripts]).toEqual([1, [CHECK, CHECK, CHECK]]);
+      expect(h.milestones()).toEqual(proved(path));
     });
-    expect(delivery.scopeId).not.toBe(failedDelivery.scopeId);
-    await runtime.dispose();
+
+  it('relays the abort of the child that was running', async () => {
+    const h = await openDev();
+    const abort = new AbortController();
+    h.plan('code');
+    h.childBy((_request, turn) => new Promise((_resolve, reject) => {
+      turn.addEventListener('abort', () => reject(turn.reason));
+      queueMicrotask(() => abort.abort());
+    }));
+    h.stopped(await h.say(REQUEST, abort.signal), {
+      playbookId: 'code', status: 'aborted', error: { name: 'AbortError', message: expect.any(String) },
+    });
+    expect(h.milestones()).toEqual([]);
+  });
+
+  it("keeps PR's own milestones, whatever the end, and no other child's", async () => {
+    const opened: Milestones = [{ key: 'pr/pr', meaning: 'Pull request opened', complete: false, identifiers: [{ name: 'pullRequestUrl', value: PR.pullRequestUrl }] }];
+    const relay = ['pr/pr', false, 'Pull request opened', { pullRequestUrl: PR.pullRequestUrl }];
+    for (const [output, kind] of [[PR, 'success'], [{ status: 'not-merged' }, 'failure']] as const) {
+      const h = await openDev();
+      h.plan('codeViaPullRequest');
+      h.succeed('branch', 'code');
+      h.suspend(opened);
+      await h.say(REQUEST);
+      await h.reopen();
+      expect(await h.finish(output, kind)).toMatchObject({ outcome: 'terminal', terminal: { kind } });
+      expect(h.milestones()).toEqual([...proved('codeViaPullRequest'), relay]);
+    }
+    const h = await openDev();
+    h.plan('code');
+    h.suspend([{ ...opened[0]!, key: 'code/x' }]);
+    await h.say(REQUEST);
+    h.completed(await h.finish(CODE), 'code');
+    expect(h.milestones()).toEqual(proved('code'));
+  });
+
+  it('counts only the planning that is its own', () => {
+    expect(devRegistry.summaryPolicy.stateCountLabels).toEqual({ [PLANNING]: 'planning round' });
+    expect(devRegistry.summaryPolicy.savedCountsLine({ interruptions: 1, copyPastes: 2 }, 3))
+      .toBe('Saved you 1 interruption and 2 copy-pastes across 3 rounds of planning.');
   });
 });

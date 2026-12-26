@@ -86,8 +86,8 @@ const fakeEntry = {
   id: 'code',
   command: 'code',
   intent: 'software development / SDLC coding workflow',
-  artifactSchema: 3 as const,
-  runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+  artifactSchema: 4 as const,
+  runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
   requiredRoleIds: ['coder', 'reviewer'],
   concurrentRoleSets: [] as const,
   validateOptions: () => ({}),
@@ -2168,7 +2168,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
     });
     const execution = executionConfigFromPlan(plan);
     const record = validateCaptainSessionRecord({
-      schemaVersion: 6,
+      schemaVersion: 8,
       kind: 'captain-session',
       state: 'settled',
       sessionId: id,
@@ -2178,8 +2178,6 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       structuralProjection: projectCaptainSessionStructure(execution),
       lastAppliedExecutionProjection: execution,
       snapshot: selectedTurnZeroSnapshot(execution),
-      effectLedger: emptyEffectLedger(),
-      unresolvedEffects: [],
       retainedGenerations: {},
     });
     await writeRecoveryFixture(sessionsDir, record);
@@ -2712,9 +2710,8 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
     });
     const execution = executionConfigFromPlan(baseline);
     const structuralProjection = projectCaptainSessionStructure(execution);
-    const effectLedger = emptyEffectLedger();
     const settled = validateCaptainSessionRecord({
-      schemaVersion: 6,
+      schemaVersion: 8,
       kind: 'captain-session',
       state: 'settled',
       sessionId: id,
@@ -2724,8 +2721,6 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       structuralProjection,
       lastAppliedExecutionProjection: execution,
       snapshot: selectedTurnZeroSnapshot(execution),
-      effectLedger,
-      unresolvedEffects: [],
       retainedGenerations: {},
     });
     const uncertain = validateCaptainSessionRecord({
@@ -2736,7 +2731,6 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
         baseUpdatedAt: settled.updatedAt,
         input: 'raced input',
         attemptId: '90000000-0000-4000-8000-000000000059',
-        attemptNumber: 1,
         markedAt: '2026-08-12T18:00:00.002Z',
         attemptedExecutionProjection: execution,
       },
@@ -2811,214 +2805,6 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
     );
   });
 
-  it('recovers selected abandonment phases before interactive planning and readiness', async () => {
-    const id = '90000000-0000-4000-8000-000000000065';
-    const attemptId = '90000000-0000-4000-8000-000000000066';
-    const frameSessionId = '80000000-0000-4000-8000-000000000065';
-    const home = await makeTempHome();
-    const configPath = resolveUserConfigPath({}, home);
-    const selectedRegistry = {
-      ...fakeEntry,
-      requiredRoleIds: ['coder'],
-      validateOptions: (options: unknown) => options,
-    };
-    await writeUserConfig(
-      home,
-      [
-        'captain: { adapter: claude, model: baseline-captain }',
-        'players:',
-        '  dev.coder: { adapter: codex, model: baseline-player }',
-        'playbooks:',
-        '  code: { from: mod://code, roles: { coder: dev.coder } }',
-        '',
-      ].join('\n'),
-    );
-    const baseline = await loadLaunchPlan({
-      userConfigPath: configPath,
-      loadModule: loader({ 'mod://code': { default: selectedRegistry } }),
-    });
-    const execution = executionConfigFromPlan(baseline);
-    const structuralProjection = projectCaptainSessionStructure(execution);
-    const effectLedger = emptyEffectLedger();
-    const settled = validateCaptainSessionRecord({
-      schemaVersion: 6,
-      kind: 'captain-session',
-      state: 'settled',
-      sessionId: id,
-      createdAt: '2026-08-12T18:00:00.000Z',
-      updatedAt: '2026-08-12T18:00:00.001Z',
-      cwd: process.cwd(),
-      structuralProjection,
-      lastAppliedExecutionProjection: execution,
-      snapshot: selectedTurnZeroSnapshot(execution),
-      effectLedger,
-      unresolvedEffects: [],
-      retainedGenerations: {},
-    });
-    const unresolvedEffects = [
-      {
-        classification: 'worktree-only-change',
-        baselineHead: 'a'.repeat(40),
-        afterHead: 'a'.repeat(40),
-      },
-    ];
-    const frame = {
-      playbookId: 'code',
-      sessionId: frameSessionId,
-      rootSessionId: frameSessionId,
-      depth: 0,
-      options: execution.catalog.code.options,
-      roleBindings: { coder: 'dev.coder' },
-      runtime: {
-        ...settled.snapshot.captain.runtime,
-        playbookId: 'code',
-      },
-    };
-    const uncertain = validateCaptainSessionRecord({
-      ...settled,
-      state: 'uncertain',
-      updatedAt: '2026-08-12T18:00:00.002Z',
-      snapshot: {
-        ...settled.snapshot,
-        mode: 'engaged.parked',
-        issuedSessionIds: [
-          ...settled.snapshot.issuedSessionIds,
-          frameSessionId,
-        ],
-        frames: [frame],
-      },
-      unresolvedEffects,
-      uncertain: {
-        baseUpdatedAt: settled.updatedAt,
-        input: 'abandon unresolved work',
-        attemptId,
-        attemptNumber: 1,
-        markedAt: '2026-08-12T18:00:00.002Z',
-        attemptedExecutionProjection: execution,
-        abandonment: {
-          phase: 'started',
-          rootPlaybookId: 'code',
-          unresolvedEffects,
-        },
-      },
-    });
-    const recovered = validateCaptainSessionRecord({
-      ...settled,
-      updatedAt: '2026-08-12T18:00:00.003Z',
-      snapshot: {
-        ...settled.snapshot,
-        lastAction: 'runtime',
-        lastSettlementStatus: 'ok',
-      },
-      unresolvedEffects,
-      settledAbandonment: {
-        phase: 'recovered',
-        attemptId,
-        rootPlaybookId: 'code',
-        unresolvedEffects,
-      },
-    });
-    const events: string[] = [];
-    let selected = uncertain;
-    const sessionStore = {
-      async prepare() {},
-      async validate() { return { resumable: true, reasons: [] }; },
-      async read() {
-        events.push('read');
-        return selected;
-      },
-      async acquire(acquiredId: string) {
-        expect(acquiredId).toBe(id);
-        events.push('acquire');
-        return {
-          async assertContinuable() {},
-          async recoverUnresolvedEffectAbandonment() {
-            events.push('recover');
-            return recovered;
-          },
-          async release() {
-            events.push('release');
-          },
-        };
-      },
-    };
-
-    const result = await runPlaybookCli({
-      argv: ['--session', id],
-      env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
-      homeDir: home,
-      stderr: writer(),
-      stdout: writer(),
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      sessionStore,
-      getAgentRuntimeReadiness: async () => [],
-      launchManagedTmuxPlay: async () => {
-        events.push('launch');
-        throw new Error('stop after recovered planning');
-      },
-    });
-
-    expect(result).toEqual({ code: 1 });
-    expect(events).toEqual(['read', 'acquire', 'recover', 'release', 'launch']);
-
-    events.length = 0;
-    selected = recovered;
-    const settledResult = await runPlaybookCli({
-      argv: ['--session', id],
-      env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
-      homeDir: home,
-      stderr: writer(),
-      stdout: writer(),
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      sessionStore,
-      getAgentRuntimeReadiness: async () => [],
-      launchManagedTmuxPlay: async () => {
-        events.push('launch');
-        throw new Error('stop after settled-marker synchronization');
-      },
-    });
-    expect(settledResult).toEqual({ code: 1 });
-    expect(events).toEqual(['read', 'acquire', 'recover', 'release', 'launch']);
-
-    // A failed recovery stops the launch whatever it rejected with, a record
-    // already settled included.
-    for (const reason of [new Error('recovery failed'), undefined, null]) {
-      for (const releaseFails of [false, true]) {
-        events.length = 0;
-        const stderr = writer();
-        const failed = await runPlaybookCli({
-          argv: ['--session', id],
-          env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
-          homeDir: home,
-          stderr,
-          stdout: writer(),
-          tmuxPlayBin: '/tmp/tmux-play.js',
-          sessionStore: {
-            ...sessionStore,
-            acquire: async () => ({
-              async assertContinuable() {},
-              async recoverUnresolvedEffectAbandonment() { throw reason; },
-              async release() {
-                if (releaseFails) throw new Error('release failed');
-              },
-            }),
-          },
-          getAgentRuntimeReadiness: async () => [],
-          launchManagedTmuxPlay: async () => {
-            events.push('launch');
-            throw new Error('a failed recovery must not launch');
-          },
-        });
-        expect(failed).toEqual({ code: 1 });
-        expect(events).toEqual(['read']);
-        if (releaseFails) {
-          expect(stderr.text()).toContain(
-            'abandonment recovery failed and its lease could not be released: release failed',
-          );
-        }
-      }
-    }
-  });
 });
 
 async function formerDefaultInteractiveSession() {
@@ -3056,9 +2842,9 @@ async function formerDefaultInteractiveSession() {
   expect(initial.code, stderr.text()).toBe(0);
   const id = initial.sessionId;
   const record = await createCaptainSessionStore({ sessionsDir: sourceDir }).read(id);
-  expect(record.schemaVersion).toBe(6);
+  expect(record.schemaVersion).toBe(8);
   const sourcePath = join(sourceDir, `${id}.json`);
-  const sourceBytes = `${JSON.stringify(record)}\n`;
+  const sourceBytes = `${JSON.stringify({ ...record, schemaVersion: 6 })}\n`;
   // The former default's layout: a schema-6 record beside its replay file.
   const replayBytes = await readFixtureReplay(join(sourceDir, `${id}.replay.json`));
   await writeFile(sourcePath, sourceBytes);
@@ -3185,11 +2971,11 @@ function selectedTurnZeroSnapshot(execution: any) {
     stateId: 'routing',
   };
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     captain: {
       sessionId: '80000000-0000-4000-8000-000000000058',
       runtime: {
-        schemaVersion: 4,
+        schemaVersion: 5,
         playbookId: 'captain',
         machine: { value: parked.value, status: parked.status },
         roleResumeTokens: {},
@@ -3203,7 +2989,6 @@ function selectedTurnZeroSnapshot(execution: any) {
         },
         state: parked,
         pendingBossQuestions: [],
-        effectLedger: emptyEffectLedger(),
       },
       agent: structural.captain,
       conversation: { kind: 'unopened' },
@@ -3215,16 +3000,6 @@ function selectedTurnZeroSnapshot(execution: any) {
     sequences: { turn: 0, journal: 0 },
     journal: [],
     mode: 'chat',
-    effectLedger: emptyEffectLedger(),
-  };
-}
-
-function emptyEffectLedger() {
-  return {
-    schemaVersion: 1,
-    revision: 0,
-    boundaries: [],
-    logicalOperations: [],
   };
 }
 
@@ -3734,7 +3509,7 @@ describe('playbook --module (PBCLI-95)', () => {
     });
     const execution = executionConfigFromPlan(plan);
     const record = validateCaptainSessionRecord({
-      schemaVersion: 6,
+      schemaVersion: 8,
       kind: 'captain-session',
       state: 'settled',
       sessionId: id,
@@ -3744,8 +3519,6 @@ describe('playbook --module (PBCLI-95)', () => {
       structuralProjection: projectCaptainSessionStructure(execution),
       lastAppliedExecutionProjection: execution,
       snapshot: selectedTurnZeroSnapshot(execution),
-      effectLedger: emptyEffectLedger(),
-      unresolvedEffects: [],
       retainedGenerations: {},
     });
     await writeRecoveryFixture(sessionsDir, record);

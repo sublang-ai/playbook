@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { prMachine, type PrContext } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
-import { runScript } from './fixtures/run-script.js';
-import { enumerateScriptStates } from './pr.fsm.introspect.js';
+import { prMachine, type PrContext, type ScriptInput } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
+import { machineSteps } from '../code.playbook/test-support/machine-items.js';
+import { boundCommand, runScript } from './fixtures/run-script.js';
 
-const publication = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === 'PR-4')!;
+const publication = machineSteps(prMachine).find(({ sourceItem }) => sourceItem === 'pr-4')!;
 const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 const repository = 'github.com/acme/widgets';
 const repoUrl = `https://${repository}`;
@@ -152,7 +152,7 @@ function fixture() {
     return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
   };
   const run = (pins: Partial<PrContext> = {}, extraEnv: NodeJS.ProcessEnv = {}) =>
-    runScript(publication.getInput({ ...context, ...pins }).command, worktree, { ...env, ...extraEnv });
+    runScript(boundCommand(publication.input({ ...context, ...pins }) as ScriptInput), worktree, { ...env, ...extraEnv });
   const remoteHead = () => git(origin, 'rev-parse', ref);
   const remoteBranches = () => git(origin, 'for-each-ref', '--format=%(refname)', 'refs');
   return { worktree, origin, local, baseCommit, prior, candidate, log, replies, run, remoteHead, remoteBranches };
@@ -268,7 +268,7 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
   it('refuses an unreviewed checkout, a non-descendant candidate, and a missing or hostile pin', async () => {
     const f = fixture();
     f.replies({});
-    const missingPin = await f.run({ reviewedFixHead: undefined });
+    const missingPin = await f.run({ reviewedFixHead: '' });
     expect(missingPin.status).toBe(1);
     expect(missingPin.stderr).toContain('invalid delivery pins or reviewed revision');
     expect(f.log('gh')).toEqual([]);
@@ -276,7 +276,7 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
     f.local('switch', '-q', 'main');
     expect((await f.run()).status).toBe(1);
     expect((await f.run({ reviewedFixHead: f.baseCommit })).status).toBe(1);
-    expect((await f.run({ deliveryBranch: branch + '\0' })).status).toBe(1);
+    expect((await f.run({ deliveryBranch: '' })).status).toBe(1);
     expect((await f.run({ pullRequestUrl: pullRequestUrl + "'; touch injected; :'" })).status).toBe(1);
     expect(existsSync(join(f.worktree, 'injected'))).toBe(false);
     expect(f.remoteHead()).toBe(f.prior);

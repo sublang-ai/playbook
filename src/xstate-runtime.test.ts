@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { createHash } from 'node:crypto';
 import { createActor, createMachine, setup, toPromise } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,20 +16,14 @@ import type {
 } from './runtime.js';
 import {
   activePlaybookStateMetadata,
-  assertPlaybookEffectLedger,
   assertPlaybookRuntimeSnapshot,
   assertJsonSafe,
   combineAbortSignals,
   createNestedPlaybookBridge,
-  emptyPlaybookEffectLedger,
-  isPlaybookEffectLedgerMonotonicExtension,
   NestedPlaybookCallError,
   normalizeError,
   normalizePlaybookSnapshot,
   PlaybookSemanticCandidateStructureError,
-  playbookObservedReceiptLabel,
-  playbookRequiredDispositionLabel,
-  playerContradictionFinding,
   reconcilePlaybookSemanticEvidence,
   registerPlaybookAbortCleanup,
   snapshotJsonValue,
@@ -59,48 +52,6 @@ const RESTORED_CALL: PlaybookSuspendedCall = {
   turnId: 3,
 };
 
-const EFFECT_BASELINE = {
-  worktree: '/repo',
-  gitDir: '/repo/.git',
-  head: '1'.repeat(40),
-  projection: {},
-  projectionDigest:
-    'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-};
-
-function effectObservation(
-  projection: Record<string, JsonValue>,
-  head = '1'.repeat(40),
-) {
-  return {
-    worktree: '/repo',
-    gitDir: '/repo/.git',
-    head,
-    projection,
-    projectionDigest: `sha256:${createHash('sha256')
-      .update(JSON.stringify(projection))
-      .digest('hex')}`,
-  };
-}
-
-const EFFECT_BOUNDARY = {
-  sequence: 1,
-  boundaryId: '10000000-0000-4000-8000-000000000001',
-  attemptId: '10000000-0000-4000-8000-000000000002',
-  attemptNumber: 1,
-  playbookId: 'code',
-  runtimeSessionId: '10000000-0000-4000-8000-000000000003',
-  turnId: 1,
-  callId: 'player-1',
-  roleId: 'coder',
-  sourceStateId: 'run-coder',
-  sourceOutcomeSchema: { type: 'object' },
-  dispositions: ['unchanged'],
-  canonicalWorktree: { worktree: '/repo', gitDir: '/repo/.git' },
-  baseline: EFFECT_BASELINE,
-  correctionBudget: { limit: 1, spent: false },
-};
-
 function runtimeSnapshot(
   suspendedCall?: PlaybookSuspendedCall,
 ): PlaybookRuntimeSnapshot {
@@ -125,10 +76,9 @@ function runtimeSnapshot(
       stateId,
     },
     pendingBossQuestions: [],
-    effectLedger: emptyPlaybookEffectLedger(),
   };
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     ...fields,
     ...(suspendedCall === undefined
       ? {}
@@ -349,161 +299,31 @@ describe('public XState snapshot normalization', () => {
 });
 
 describe('runtime snapshot schema validation', () => {
-  it('accepts schema 4 and rejects released legacy schemas', () => {
-    const source = runtimeSnapshot({
-      ...RESTORED_CALL,
-      effectBoundaryPrefixSequence: 0,
-    });
+  it('accepts schema 5 and rejects earlier schemas by their number', () => {
+    const source = runtimeSnapshot(RESTORED_CALL);
     const restored = assertPlaybookRuntimeSnapshot(source, 'parent', {
       allowSuspendedCall: true,
     });
     expect(restored).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       suspendedCall: RESTORED_CALL,
     });
     expect(Object.isFrozen(restored)).toBe(true);
     expect(Object.isFrozen(restored.suspendedCall)).toBe(true);
-    expect(restored.suspendedCall?.effectBoundaryPrefixSequence).toBe(0);
 
     (source.sequences as { turn: number }).turn = 99;
     (source.suspendedCall as { text: string }).text = 'mutated';
     expect(restored.sequences.turn).toBe(3);
     expect(restored.suspendedCall?.text).toBe(INPUT.text);
 
-    for (const schemaVersion of [1, 2, 3]) {
+    for (const schemaVersion of [1, 2, 3, 4]) {
       expect(() =>
         assertPlaybookRuntimeSnapshot(
           { ...runtimeSnapshot(), schemaVersion },
           'parent',
         ),
-      ).toThrow('expected 4');
+      ).toThrow('expected 5');
     }
-  });
-
-  it('validates detached retained-effect lineage and reconciliation evidence', () => {
-    const checkpoint = {
-      schemaVersion: 1 as const,
-      revision: 0,
-      boundaries: [],
-      logicalOperations: [],
-    };
-    const effectLedger = {
-      schemaVersion: 1 as const,
-      revision: 1,
-      boundaries: [EFFECT_BOUNDARY],
-      logicalOperations: [],
-    };
-    const source = {
-      ...runtimeSnapshot(),
-      effectLedger,
-      retainedEffectSourceSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-      retainedEffectReconciliation: {
-        sourceSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-        checkpoint,
-      },
-    };
-
-    const restored = assertPlaybookRuntimeSnapshot(source, 'parent');
-    expect(restored.retainedEffectSourceSessionId).toBe(
-      EFFECT_BOUNDARY.runtimeSessionId,
-    );
-    expect(restored.retainedEffectReconciliation).toEqual({
-      sourceSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-      checkpoint,
-    });
-    expect(Object.isFrozen(restored.retainedEffectReconciliation)).toBe(true);
-    expect(
-      Object.isFrozen(restored.retainedEffectReconciliation?.checkpoint),
-    ).toBe(true);
-
-    (source.retainedEffectReconciliation.checkpoint as { revision: number })
-      .revision = 99;
-    expect(restored.retainedEffectReconciliation?.checkpoint.revision).toBe(0);
-    (source.retainedEffectReconciliation.checkpoint as { revision: number })
-      .revision = 0;
-
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...runtimeSnapshot(),
-          retainedEffectSourceSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-        },
-        'parent',
-      ),
-    ).not.toThrow();
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...runtimeSnapshot(),
-          effectLedger,
-          retainedEffectReconciliation: {
-            sourceSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-            checkpoint,
-          },
-        },
-        'parent',
-      ),
-    ).toThrow('must equal retainedEffectSourceSessionId');
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...source,
-          retainedEffectSourceSessionId:
-            '20000000-0000-4000-8000-000000000001',
-        },
-        'parent',
-      ),
-    ).toThrow('must equal retainedEffectSourceSessionId');
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...source,
-          retainedEffectReconciliation: {
-            ...source.retainedEffectReconciliation,
-            checkpoint: {
-              ...effectLedger,
-              boundaries: [
-                {
-                  ...EFFECT_BOUNDARY,
-                  boundaryId: '20000000-0000-4000-8000-000000000001',
-                  after: EFFECT_BASELINE,
-                  physicalReceipt: {
-                    classification: 'unchanged',
-                    baseline: EFFECT_BASELINE,
-                    after: EFFECT_BASELINE,
-                  },
-                },
-              ],
-            },
-          },
-        },
-        'parent',
-      ),
-    ).toThrow('is not a monotonic prefix');
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...source,
-          retainedEffectReconciliation: {
-            ...source.retainedEffectReconciliation,
-            checkpoint: effectLedger,
-          },
-        },
-        'parent',
-      ),
-    ).toThrow('contains an incomplete physical boundary');
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...source,
-          retainedEffectReconciliation: {
-            ...source.retainedEffectReconciliation,
-            internal: true,
-          },
-        },
-        'parent',
-      ),
-    ).toThrow('internal is not a declared property');
   });
 
   it('fails closed unless suspended-call restoration is explicit', () => {
@@ -518,11 +338,6 @@ describe('runtime snapshot schema validation', () => {
 
   it.each([
     ['zero turn owner', { ...RESTORED_CALL, turnId: 0 }, 'positive integer'],
-    [
-      'negative effect prefix',
-      { ...RESTORED_CALL, effectBoundaryPrefixSequence: -1 },
-      'integer greater than or equal to 0',
-    ],
     [
       'future turn owner',
       { ...RESTORED_CALL, turnId: 4 },
@@ -551,27 +366,6 @@ describe('runtime snapshot schema validation', () => {
         allowSuspendedCall: true,
       }),
     ).toThrow('sequences.playbookCall greater than zero');
-
-    const futureEffectPrefix = runtimeSnapshot({
-      ...RESTORED_CALL,
-      effectBoundaryPrefixSequence: 1,
-    });
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(futureEffectPrefix, 'parent', {
-        allowSuspendedCall: true,
-      }),
-    ).toThrow('effectBoundaryPrefixSequence exceeds the effect ledger');
-
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        runtimeSnapshot({
-          ...RESTORED_CALL,
-          effectBoundaryPrefixSequence: null,
-        }),
-        'parent',
-        { allowSuspendedCall: true },
-      ),
-    ).not.toThrow();
 
     const wrongState = runtimeSnapshot(RESTORED_CALL);
     (wrongState.state.tags as string[])[0] = 'playbook.parked';
@@ -621,11 +415,11 @@ describe('runtime snapshot schema validation', () => {
       ),
     ).toThrow('runtime snapshot.internal is not a declared property');
 
-    const { effectLedger: _effectLedger, ...withoutEffectLedger } =
-      runtimeSnapshot();
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(withoutEffectLedger, 'parent'),
-    ).toThrow('runtime snapshot effectLedger');
+    for (const member of ['effectLedger', 'failedEffectAttempt', 'retainedEffectReconciliation']) {
+      expect(() =>
+        assertPlaybookRuntimeSnapshot({ ...runtimeSnapshot(), [member]: {} }, 'parent'),
+      ).toThrow(`runtime snapshot.${member} is not a declared property`);
+    }
 
     const sequenceExtra = runtimeSnapshot();
     (sequenceExtra.sequences as Record<string, unknown>).internal = true;
@@ -654,114 +448,10 @@ describe('runtime snapshot schema validation', () => {
       'runtime snapshot pendingBossQuestions[0].internal is not a declared property',
     );
   });
-
-  it('binds a failed replay attempt to its exact effect-ledger suffix', () => {
-    const effectLedger = {
-      schemaVersion: 1 as const,
-      revision: 1,
-      boundaries: [EFFECT_BOUNDARY],
-      logicalOperations: [],
-    };
-    const failedSnapshot = {
-      ...runtimeSnapshot(),
-      machine: { status: 'active', value: 'failed' },
-      state: {
-        value: 'failed',
-        activeStateIds: ['failed'],
-        tags: ['playbook.parked'],
-        status: 'active' as const,
-        quiescent: true,
-        stateId: 'failed',
-      },
-      effectLedger,
-      failedEffectAttempt: {
-        boundaryPrefix: 0,
-        attemptId: EFFECT_BOUNDARY.attemptId,
-      },
-    };
-
-    const restored = assertPlaybookRuntimeSnapshot(failedSnapshot, 'parent');
-    expect(restored.failedEffectAttempt).toEqual({
-      boundaryPrefix: 0,
-      attemptId: EFFECT_BOUNDARY.attemptId,
-    });
-    expect(Object.isFrozen(restored.failedEffectAttempt)).toBe(true);
-
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...failedSnapshot,
-          failedEffectAttempt: { boundaryPrefix: 1, attemptId: null },
-        },
-        'parent',
-      ),
-    ).not.toThrow();
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...failedSnapshot,
-          failedEffectAttempt: { boundaryPrefix: 0, attemptId: null },
-        },
-        'parent',
-      ),
-    ).toThrow('null attemptId requires an empty causal suffix');
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...failedSnapshot,
-          failedEffectAttempt: {
-            boundaryPrefix: 0,
-            attemptId: '20000000-0000-4000-8000-000000000001',
-          },
-        },
-        'parent',
-      ),
-    ).toThrow('does not match its causal ledger suffix');
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...failedSnapshot,
-          state: runtimeSnapshot().state,
-        },
-        'parent',
-      ),
-    ).toThrow('requires the failed state');
-    expect(() =>
-      assertPlaybookRuntimeSnapshot(
-        {
-          ...failedSnapshot,
-          failedEffectAttempt: {
-            boundaryPrefix: 0,
-            attemptId: EFFECT_BOUNDARY.attemptId,
-            internal: true,
-          },
-        },
-        'parent',
-      ),
-    ).toThrow('internal is not a declared property');
-  });
 });
 
 describe('runtime snapshot delivery validation', () => {
   const scopeId = '20000000-0000-4000-8000-000000000001';
-  const secondBoundaryId = '10000000-0000-4000-8000-000000000005';
-  const effectLedger = {
-    schemaVersion: 1,
-    revision: 2,
-    boundaries: [
-      {
-        ...EFFECT_BOUNDARY,
-        after: EFFECT_BASELINE,
-        physicalReceipt: {
-          classification: 'unchanged',
-          baseline: EFFECT_BASELINE,
-          after: EFFECT_BASELINE,
-        },
-      },
-      { ...EFFECT_BOUNDARY, sequence: 2, boundaryId: secondBoundaryId },
-    ],
-    logicalOperations: [],
-  };
   const makeDelivery = () => ({
     scopeId,
     milestones: [
@@ -781,21 +471,16 @@ describe('runtime snapshot delivery validation', () => {
         identifiers: [{ name: 'head', value: 'abc' }],
       },
     ],
-    boundaryIds: [secondBoundaryId, EFFECT_BOUNDARY.boundaryId],
   });
   const validate = (delivery: unknown) =>
-    assertPlaybookRuntimeSnapshot({ ...runtimeSnapshot(), effectLedger, delivery }, 'parent');
+    assertPlaybookRuntimeSnapshot({ ...runtimeSnapshot(), delivery }, 'parent');
 
-  it('preserves missing, explicitly empty, milestone-only and receipt-only evidence', () => {
-    const legacy = assertPlaybookRuntimeSnapshot(
-      { ...runtimeSnapshot(), effectLedger },
-      'parent',
-    );
+  it('preserves missing, explicitly empty and milestone evidence', () => {
+    const legacy = assertPlaybookRuntimeSnapshot(runtimeSnapshot(), 'parent');
     expect(legacy).not.toHaveProperty('delivery');
     for (const delivery of [
-      { scopeId, milestones: [], boundaryIds: [] },
-      { ...makeDelivery(), boundaryIds: [] },
-      { scopeId, milestones: [], boundaryIds: [EFFECT_BOUNDARY.boundaryId] },
+      { scopeId, milestones: [] },
+      makeDelivery(),
     ]) {
       expect(validate(delivery).delivery).toStrictEqual(delivery);
     }
@@ -807,10 +492,9 @@ describe('runtime snapshot delivery validation', () => {
     delivery.milestones[0]!.identifiers[0]!.value = '99';
     delivery.milestones[1]!.complete = false;
     delivery.milestones.reverse();
-    delivery.boundaryIds.reverse();
     expect(restored).toStrictEqual(makeDelivery());
     expect(restored).not.toBe(delivery);
-    for (const value of [restored, restored.milestones, restored.boundaryIds]) {
+    for (const value of [restored, restored.milestones]) {
       expect(Object.isFrozen(value)).toBe(true);
     }
     for (const milestone of restored.milestones) {
@@ -820,18 +504,15 @@ describe('runtime snapshot delivery validation', () => {
     }
   });
 
-  it('rejects invalid record fields and boundary references', () => {
+  it('rejects invalid record fields', () => {
     const delivery = makeDelivery();
     const cases = [
       [null, 'delivery must be an object'],
-      [{ scopeId, milestones: [] }, 'boundaryIds is required'],
+      [{ scopeId }, 'milestones is required'],
+      [{ ...delivery, boundaryIds: [] }, 'boundaryIds is not a declared property'],
       [{ ...delivery, relay: {} }, 'relay is not a declared property'],
       [{ ...delivery, scopeId: 'scope' }, 'scopeId must be a canonical UUID'],
       [{ ...delivery, milestones: {} }, 'milestones must be an array'],
-      [{ ...delivery, boundaryIds: {} }, 'boundaryIds must be an array'],
-      [{ ...delivery, boundaryIds: ['boundary'] }, 'boundaryIds[0] must be a canonical UUID'],
-      [{ ...delivery, boundaryIds: [scopeId] }, 'must identify a boundary in the snapshot ledger'],
-      [{ ...delivery, boundaryIds: [secondBoundaryId, secondBoundaryId] }, 'must not contain duplicates'],
       [{ ...delivery, milestones: [delivery.milestones[0], delivery.milestones[0]] }, 'must have unique keys'],
     ] as const;
     for (const [input, message] of cases) {
@@ -892,1204 +573,12 @@ describe('runtime snapshot delivery validation', () => {
     expect(getter).not.toHaveBeenCalled();
 
     const arrayExtra = makeDelivery();
-    Object.assign(arrayExtra.boundaryIds, { extra: secondBoundaryId });
-    expect(() => validate(arrayExtra)).toThrow('boundaryIds.extra is not a JSON array index');
+    Object.assign(arrayExtra.milestones, { extra: 'forged' });
+    expect(() => validate(arrayExtra)).toThrow('milestones.extra is not a JSON array index');
 
     const sparse = makeDelivery();
     delete sparse.milestones[0]!.identifiers[0];
     expect(() => validate(sparse)).toThrow('identifiers must not be a sparse JSON array');
-  });
-});
-
-describe('effect-ledger schema validation', () => {
-  it('detaches and freezes an exact ledger with ordered cross-references', () => {
-    const operationId = '10000000-0000-4000-8000-000000000004';
-    const source = {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [{ ...EFFECT_BOUNDARY, logicalOperationId: operationId }],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId,
-          playbookId: 'code',
-          runtimeSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-          boundaryIds: [EFFECT_BOUNDARY.boundaryId],
-          originalBaseline: EFFECT_BASELINE,
-          checkpointRestorationEligible: false,
-        },
-      ],
-    };
-
-    const ledger = assertPlaybookEffectLedger(source);
-
-    expect(ledger).toEqual(source);
-    expect(Object.isFrozen(ledger)).toBe(true);
-    expect(Object.isFrozen(ledger.boundaries[0])).toBe(true);
-    expect(Object.isFrozen(ledger.logicalOperations[0])).toBe(true);
-    source.boundaries[0]!.callId = 'mutated';
-    expect(ledger.boundaries[0]!.callId).toBe('player-1');
-  });
-
-  it('rejects malformed identities, dangling references, and unknown data', () => {
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [],
-        logicalOperations: [],
-      }),
-    ).toThrow('revision must be zero');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 0,
-        boundaries: [EFFECT_BOUNDARY],
-        logicalOperations: [],
-      }),
-    ).toThrow('revision must be zero');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            boundaryId: 'not-a-uuid',
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow('must be a canonical UUID');
-
-    const missingOutcomeSchema = { ...EFFECT_BOUNDARY } as Record<
-      string,
-      unknown
-    >;
-    delete missingOutcomeSchema.sourceOutcomeSchema;
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [missingOutcomeSchema],
-        logicalOperations: [],
-      }),
-    ).toThrow('sourceOutcomeSchema is required');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            baseline: {
-              ...EFFECT_BASELINE,
-              projectionDigest: `sha256:${'0'.repeat(64)}`,
-            },
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow('projectionDigest does not match its projection');
-
-    const commitAfter = {
-      ...EFFECT_BASELINE,
-      head: '2'.repeat(40),
-    };
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            after: commitAfter,
-            physicalReceipt: {
-              classification: 'one-descendant-commit',
-              baseline: EFFECT_BASELINE,
-              after: commitAfter,
-              commitOid: commitAfter.head,
-            },
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow('classification is incompatible with its boundary dispositions');
-
-    const reorderedBaseline = effectObservation({ a: 1, b: 2 });
-    const reorderedAfter = effectObservation({ b: 2, a: 1 }, '2'.repeat(40));
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            dispositions: ['one-descendant-commit'],
-            baseline: reorderedBaseline,
-            after: reorderedAfter,
-            physicalReceipt: {
-              classification: 'one-descendant-commit',
-              baseline: reorderedBaseline,
-              after: reorderedAfter,
-              commitOid: reorderedAfter.head,
-            },
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow('must change HEAD and account for its complete baseline projection');
-
-    const dirtyBaseline = effectObservation({
-      'dirty.txt': { kind: 'tracked', identity: 'before' },
-    });
-    const dirtyAfter = effectObservation({
-      'dirty.txt': { kind: 'tracked', identity: 'after' },
-    });
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            dispositions: ['one-descendant-commit'],
-            baseline: dirtyBaseline,
-            after: dirtyAfter,
-            physicalReceipt: {
-              classification: 'worktree-only-change',
-              baseline: dirtyBaseline,
-              after: dirtyAfter,
-            },
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow(
-      'must preserve HEAD, change the projection, and account for every altered baseline entry',
-    );
-
-    const orderedDirtyBaseline = effectObservation({
-      'dirty.txt': { kind: 'tracked', mode: '100644' },
-    });
-    const reorderedDirtyAfter = effectObservation({
-      'dirty.txt': { mode: '100644', kind: 'tracked' },
-      'new.txt': { kind: 'untracked' },
-    });
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            dispositions: ['one-descendant-commit'],
-            baseline: orderedDirtyBaseline,
-            after: reorderedDirtyAfter,
-            physicalReceipt: {
-              classification: 'worktree-only-change',
-              baseline: orderedDirtyBaseline,
-              after: reorderedDirtyAfter,
-            },
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow(
-      'must preserve HEAD, change the projection, and account for every altered baseline entry',
-    );
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            after: EFFECT_BASELINE,
-            physicalReceipt: {
-              classification: 'concurrent-or-foreign-change',
-              baseline: EFFECT_BASELINE,
-              after: EFFECT_BASELINE,
-            },
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow('classification is incompatible with its boundary dispositions');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            after: EFFECT_BASELINE,
-            physicalReceipt: {
-              classification: 'observation-ambiguous',
-              baseline: EFFECT_BASELINE,
-              after: EFFECT_BASELINE,
-            },
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow('requires an absent or changed after observation');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            logicalOperationId: '10000000-0000-4000-8000-000000000004',
-          },
-        ],
-        logicalOperations: [],
-      }),
-    ).toThrow('logicalOperationId is dangling');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            logicalOperationId: '10000000-0000-4000-8000-000000000004',
-          },
-          {
-            ...EFFECT_BOUNDARY,
-            sequence: 2,
-            boundaryId: '10000000-0000-4000-8000-000000000005',
-            attemptId: '10000000-0000-4000-8000-000000000006',
-            logicalOperationId: '10000000-0000-4000-8000-000000000004',
-          },
-        ],
-        logicalOperations: [
-          {
-            sequence: 1,
-            operationId: '10000000-0000-4000-8000-000000000004',
-            playbookId: 'code',
-            runtimeSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-            boundaryIds: ['10000000-0000-4000-8000-000000000005'],
-            originalBaseline: EFFECT_BASELINE,
-            checkpointRestorationEligible: false,
-          },
-        ],
-      }),
-    ).toThrow('has no reciprocal operation reference');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [{ ...EFFECT_BOUNDARY, after: EFFECT_BASELINE }],
-        logicalOperations: [],
-      }),
-    ).toThrow('after requires an atomic physicalReceipt');
-
-    const operationId = '10000000-0000-4000-8000-000000000004';
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            after: EFFECT_BASELINE,
-            physicalReceipt: {
-              classification: 'unchanged',
-              baseline: EFFECT_BASELINE,
-              after: EFFECT_BASELINE,
-            },
-            logicalOperationId: operationId,
-          },
-        ],
-        logicalOperations: [
-          {
-            sequence: 1,
-            operationId,
-            playbookId: 'code',
-            runtimeSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-            boundaryIds: [EFFECT_BOUNDARY.boundaryId],
-            originalBaseline: EFFECT_BASELINE,
-            checkpoint: EFFECT_BASELINE,
-            checkpointRestorationEligible: false,
-          },
-        ],
-      }),
-    ).toThrow('must be both present or both absent');
-
-    expect(() =>
-      assertPlaybookEffectLedger({
-        schemaVersion: 1,
-        revision: 0,
-        boundaries: [],
-        logicalOperations: [],
-        internal: true,
-      }),
-    ).toThrow('internal is not a declared property');
-  });
-
-  it('admits the pre-existing accounting only where it is lawful (DR-062)', () => {
-    const dirtyBaseline = effectObservation({
-      'boss.txt': { kind: 'untracked' },
-      'kept.txt': { kind: 'untracked' },
-    });
-    const commitAfter = effectObservation(
-      { 'kept.txt': { kind: 'untracked' } },
-      '2'.repeat(40),
-    );
-    const alteredAfter = effectObservation({
-      'boss.txt': { kind: 'untracked', identity: 'later' },
-      'kept.txt': { kind: 'untracked' },
-      'new.txt': { kind: 'untracked' },
-    });
-    const ledger = (physicalReceipt: JsonValue, after: JsonValue) => ({
-      schemaVersion: 1,
-      revision: 1,
-      boundaries: [
-        {
-          ...EFFECT_BOUNDARY,
-          dispositions: ['one-descendant-commit'],
-          baseline: dirtyBaseline,
-          after,
-          physicalReceipt,
-        },
-      ],
-      logicalOperations: [],
-    });
-    const commitReceipt = (preExisting?: JsonValue) => ({
-      classification: 'one-descendant-commit',
-      baseline: dirtyBaseline,
-      after: commitAfter,
-      commitOid: commitAfter.head,
-      ...(preExisting === undefined ? {} : { preExisting }),
-    });
-    const worktreeReceipt = (preExisting?: JsonValue) => ({
-      classification: 'worktree-only-change',
-      baseline: dirtyBaseline,
-      after: alteredAfter,
-      ...(preExisting === undefined ? {} : { preExisting }),
-    });
-
-    // An absorbed baseline entry proves the commit that carried it.
-    expect(
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({ absorbed: ['boss.txt'], altered: [], lost: [] }),
-          commitAfter,
-        ),
-      ).boundaries[0]!.physicalReceipt!.preExisting,
-    ).toEqual({ absorbed: ['boss.txt'], altered: [], lost: [] });
-    expect(
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({ absorbed: [], altered: ['boss.txt'], lost: [] }),
-          commitAfter,
-        ),
-      ).boundaries[0]!.physicalReceipt!.preExisting,
-    ).toEqual({ absorbed: [], altered: ['boss.txt'], lost: [] });
-    expect(
-      assertPlaybookEffectLedger(
-        ledger(
-          worktreeReceipt({ absorbed: [], altered: ['boss.txt'], lost: [] }),
-          alteredAfter,
-        ),
-      ).boundaries[0]!.physicalReceipt!.preExisting,
-    ).toEqual({ absorbed: [], altered: ['boss.txt'], lost: [] });
-    expect(
-      assertPlaybookEffectLedger(
-        ledger(
-          {
-            classification: 'observation-ambiguous',
-            baseline: dirtyBaseline,
-            after: alteredAfter,
-            preExisting: { absorbed: [], altered: [], lost: ['boss.txt'] },
-          },
-          alteredAfter,
-        ),
-      ).boundaries[0]!.physicalReceipt!.preExisting,
-    ).toEqual({ absorbed: [], altered: [], lost: ['boss.txt'] });
-
-    // A receipt stored before DR-062 carries no member and still validates.
-    const legacyAfter = effectObservation(
-      {
-        'boss.txt': { kind: 'untracked' },
-        'kept.txt': { kind: 'untracked' },
-        'new.txt': { kind: 'untracked' },
-      },
-      dirtyBaseline.head,
-    );
-    expect(
-      assertPlaybookEffectLedger(
-        ledger(
-          {
-            classification: 'worktree-only-change',
-            baseline: dirtyBaseline,
-            after: legacyAfter,
-          },
-          legacyAfter,
-        ),
-      ).boundaries[0]!.physicalReceipt,
-    ).not.toHaveProperty('preExisting');
-
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          {
-            classification: 'unchanged',
-            baseline: dirtyBaseline,
-            after: dirtyBaseline,
-            preExisting: { absorbed: [], altered: [], lost: ['boss.txt'] },
-          },
-          dirtyBaseline,
-        ),
-      ),
-    ).toThrow('preExisting is not permitted for unchanged');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({ absorbed: [], altered: [], lost: [] }),
-          commitAfter,
-        ),
-      ),
-    ).toThrow('must name at least one baseline path');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(commitReceipt({ absorbed: ['boss.txt'] }), commitAfter),
-      ),
-    ).toThrow('altered must be an array of baseline paths');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({
-            absorbed: ['boss.txt'],
-            altered: [],
-            lost: [],
-            carried: [],
-          }),
-          commitAfter,
-        ),
-      ),
-    ).toThrow('carried is not a declared property');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          worktreeReceipt({
-            absorbed: [],
-            altered: ['kept.txt', 'boss.txt'],
-            lost: [],
-          }),
-          alteredAfter,
-        ),
-      ),
-    ).toThrow('altered must be sorted and unique');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          worktreeReceipt({
-            absorbed: [],
-            altered: ['boss.txt', 'boss.txt'],
-            lost: [],
-          }),
-          alteredAfter,
-        ),
-      ),
-    ).toThrow('altered must be sorted and unique');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({
-            absorbed: ['boss.txt'],
-            altered: ['boss.txt'],
-            lost: [],
-          }),
-          commitAfter,
-        ),
-      ),
-    ).toThrow('lists "boss.txt" twice');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({ absorbed: ['absent.txt'], altered: [], lost: [] }),
-          commitAfter,
-        ),
-      ),
-    ).toThrow('names a path outside the baseline projection');
-
-    // The accounting and the two observations must agree exactly.
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({ absorbed: [], altered: [], lost: ['boss.txt'] }),
-          commitAfter,
-        ),
-      ),
-    ).toThrow('must change HEAD and account for its complete baseline projection');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          commitReceipt({ absorbed: ['kept.txt'], altered: [], lost: [] }),
-          commitAfter,
-        ),
-      ),
-    ).toThrow('must change HEAD and account for its complete baseline projection');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(commitReceipt(), commitAfter),
-      ),
-    ).toThrow('must change HEAD and account for its complete baseline projection');
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          worktreeReceipt({ absorbed: ['boss.txt'], altered: [], lost: [] }),
-          alteredAfter,
-        ),
-      ),
-    ).toThrow(
-      'must preserve HEAD, change the projection, and account for every altered baseline entry',
-    );
-    expect(() =>
-      assertPlaybookEffectLedger(
-        ledger(
-          worktreeReceipt({ absorbed: [], altered: ['kept.txt'], lost: [] }),
-          alteredAfter,
-        ),
-      ),
-    ).toThrow(
-      'must preserve HEAD, change the projection, and account for every altered baseline entry',
-    );
-  });
-
-  it('admits only append-and-evidence monotonic extensions', () => {
-    const baseline = {
-      schemaVersion: 1,
-      revision: 1,
-      boundaries: [EFFECT_BOUNDARY],
-      logicalOperations: [],
-    };
-    const operationId = '10000000-0000-4000-8000-000000000004';
-    const current = {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [
-        {
-          ...EFFECT_BOUNDARY,
-          finalText: 'Done.',
-          correctionBudget: { limit: 1, spent: true },
-          logicalOperationId: operationId,
-        },
-      ],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId,
-          playbookId: 'code',
-          runtimeSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-          boundaryIds: [EFFECT_BOUNDARY.boundaryId],
-          originalBaseline: EFFECT_BASELINE,
-          checkpointRestorationEligible: false,
-        },
-      ],
-    };
-
-    expect(isPlaybookEffectLedgerMonotonicExtension(baseline, current)).toBe(
-      true,
-    );
-    expect(isPlaybookEffectLedgerMonotonicExtension(current, baseline)).toBe(
-      false,
-    );
-    const bound = {
-      ...current,
-      revision: 3,
-      boundaries: [
-        {
-          ...current.boundaries[0],
-          after: EFFECT_BASELINE,
-          physicalReceipt: {
-            classification: 'unchanged',
-            baseline: EFFECT_BASELINE,
-            after: EFFECT_BASELINE,
-          },
-        },
-      ],
-      logicalOperations: [
-        {
-          ...current.logicalOperations[0],
-          checkpoint: EFFECT_BASELINE,
-          pendingQuestion: {
-            questionId: 'runFirstPhase',
-            asker: { kind: 'role', roleId: 'coder' },
-            question: 'Which target?',
-            sourceItem: 'CODE-1',
-          },
-          playerContinuation: { resumeToken: 'thread-1' },
-          checkpointRestorationEligible: true,
-        },
-      ],
-    };
-    const consumed = {
-      ...bound,
-      revision: 4,
-      logicalOperations: [current.logicalOperations[0]],
-    };
-    expect(isPlaybookEffectLedgerMonotonicExtension(current, bound)).toBe(true);
-    expect(isPlaybookEffectLedgerMonotonicExtension(bound, consumed)).toBe(
-      true,
-    );
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(current, {
-        ...current,
-        revision: 3,
-        boundaries: [
-          {
-            ...current.boundaries[0],
-            correctionBudget: { limit: 1, spent: false },
-          },
-        ],
-      }),
-    ).toBe(false);
-
-    const firstCandidate = { guard: 'complete' };
-    const correctedCandidate = { guard: 'complete', irNumber: '048' };
-    const spentCandidateLedger = {
-      ...baseline,
-      revision: 2,
-      boundaries: [
-        {
-          ...EFFECT_BOUNDARY,
-          semanticCandidate: firstCandidate,
-          correctionBudget: { limit: 1, spent: true },
-        },
-      ],
-    };
-    const unspentCandidateLedger = {
-      ...spentCandidateLedger,
-      boundaries: [
-        {
-          ...spentCandidateLedger.boundaries[0],
-          correctionBudget: { limit: 1, spent: false },
-        },
-      ],
-    };
-    const correctedCandidateLedger = {
-      ...spentCandidateLedger,
-      revision: 3,
-      boundaries: [
-        {
-          ...spentCandidateLedger.boundaries[0],
-          semanticCandidate: correctedCandidate,
-          initialSemanticCandidate: firstCandidate,
-        },
-      ],
-    };
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(
-        spentCandidateLedger,
-        correctedCandidateLedger,
-      ),
-    ).toBe(true);
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(
-        correctedCandidateLedger,
-        {
-          ...correctedCandidateLedger,
-          revision: 4,
-          boundaries: [
-            {
-              ...correctedCandidateLedger.boundaries[0],
-              semanticCandidate: { guard: 'complete', irNumber: '049' },
-            },
-          ],
-        },
-      ),
-    ).toBe(false);
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(spentCandidateLedger, {
-        ...correctedCandidateLedger,
-        boundaries: [
-          {
-            ...correctedCandidateLedger.boundaries[0],
-            initialSemanticCandidate: { guard: 'other' },
-          },
-        ],
-      }),
-    ).toBe(false);
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(baseline, {
-        ...baseline,
-        revision: 2,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            semanticCandidate: correctedCandidate,
-            initialSemanticCandidate: firstCandidate,
-            correctionBudget: { limit: 1, spent: true },
-          },
-        ],
-      }),
-    ).toBe(true);
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(
-        unspentCandidateLedger,
-        correctedCandidateLedger,
-      ),
-    ).toBe(true);
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(
-        {
-          ...baseline,
-          boundaries: [
-            {
-              ...EFFECT_BOUNDARY,
-              correctionBudget: { limit: 1, spent: true },
-            },
-          ],
-        },
-        correctedCandidateLedger,
-      ),
-    ).toBe(false);
-    expect(
-      isPlaybookEffectLedgerMonotonicExtension(spentCandidateLedger, {
-        ...spentCandidateLedger,
-        revision: 3,
-        boundaries: [
-          {
-            ...spentCandidateLedger.boundaries[0],
-            initialSemanticCandidate: { guard: 'other' },
-          },
-        ],
-      }),
-    ).toBe(false);
-    expect(() =>
-      assertPlaybookEffectLedger({
-        ...baseline,
-        revision: 2,
-        boundaries: [
-          {
-            ...EFFECT_BOUNDARY,
-            semanticCandidate: firstCandidate,
-            initialSemanticCandidate: { guard: 'other' },
-          },
-        ],
-      }),
-    ).toThrow('initialSemanticCandidate requires a spent budget');
-  });
-
-  // DR-115 / playbook-runtime-69: the members a completed boundary records
-  // and the bound group of a call that keeps a baseline without a question.
-  describe('check, call receipt, named commit, and call bindings', () => {
-    const operationId = '10000000-0000-4000-8000-000000000004';
-    const writable = ['deferred', 'one-descendant-commit'];
-    const draft = effectObservation({ 'draft.txt': { kind: 'untracked' } });
-    const more = effectObservation({
-      'draft.txt': { kind: 'untracked' },
-      'more.txt': { kind: 'untracked' },
-    });
-    const first = {
-      ...EFFECT_BOUNDARY,
-      dispositions: writable,
-      after: draft,
-      physicalReceipt: {
-        classification: 'worktree-only-change',
-        baseline: EFFECT_BASELINE,
-        after: draft,
-      },
-      check: 'passed',
-      logicalOperationId: operationId,
-    };
-    const second = {
-      ...EFFECT_BOUNDARY,
-      sequence: 2,
-      boundaryId: '10000000-0000-4000-8000-000000000005',
-      turnId: 2,
-      callId: 'player-2',
-      dispositions: writable,
-      baseline: draft,
-      after: more,
-      physicalReceipt: {
-        classification: 'worktree-only-change',
-        baseline: draft,
-        after: more,
-      },
-      check: 'passed',
-      callReceipt: {
-        classification: 'worktree-only-change',
-        baseline: EFFECT_BASELINE,
-        after: more,
-      },
-      logicalOperationId: operationId,
-    };
-    const operation = (extra: Record<string, JsonValue> = {}) => ({
-      sequence: 1,
-      operationId,
-      playbookId: 'code',
-      runtimeSessionId: EFFECT_BOUNDARY.runtimeSessionId,
-      boundaryIds: [first.boundaryId, second.boundaryId],
-      originalBaseline: EFFECT_BASELINE,
-      checkpointRestorationEligible: false,
-      ...extra,
-    });
-    const ledger = (
-      boundaries: readonly JsonValue[],
-      logicalOperations: readonly JsonValue[] = [],
-      revision = 1,
-    ) => ({ schemaVersion: 1, revision, boundaries, logicalOperations });
-    const question = {
-      questionId: 'code.coder',
-      asker: { kind: 'role', roleId: 'coder' },
-      question: 'May I continue?',
-    };
-    const committed = effectObservation({}, '2'.repeat(40));
-    const commitBoundary = (extra: Record<string, JsonValue> = {}) => ({
-      ...EFFECT_BOUNDARY,
-      dispositions: ['one-descendant-commit'],
-      after: committed,
-      physicalReceipt: {
-        classification: 'one-descendant-commit',
-        baseline: EFFECT_BASELINE,
-        after: committed,
-        commitOid: committed.head,
-      },
-      ...extra,
-    });
-
-    it('admits the check and the call receipt only with their physical receipt', () => {
-      expect(
-        assertPlaybookEffectLedger(ledger([first, second], [operation()]))
-          .boundaries[1]!.callReceipt,
-      ).toEqual(second.callReceipt);
-      expect(
-        assertPlaybookEffectLedger(
-          ledger([{ ...first, check: 'failed' }, second], [operation()]),
-        ).boundaries[0]!.check,
-      ).toBe('failed');
-      // Recovery and older releases complete a boundary without either.
-      const { check: _check, callReceipt: _callReceipt, ...bare } = second;
-      expect(() =>
-        assertPlaybookEffectLedger(ledger([first, bare], [operation()])),
-      ).not.toThrow();
-
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([{ ...first, check: 'maybe' }, second], [operation()]),
-        ),
-      ).toThrow('check must be passed or failed');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([{ ...EFFECT_BOUNDARY, check: 'passed' }]),
-        ),
-      ).toThrow('check requires an atomic physicalReceipt');
-      const {
-        after: _after,
-        physicalReceipt: _receipt,
-        check: _started,
-        ...startedSecond
-      } = second;
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([first, startedSecond], [operation()]),
-        ),
-      ).toThrow('callReceipt requires an atomic physicalReceipt');
-      const { logicalOperationId: _id, ...standalone } = second;
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([{ ...standalone, sequence: 1 }]),
-        ),
-      ).toThrow('callReceipt requires a logical operation');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [
-              {
-                ...first,
-                callReceipt: first.physicalReceipt,
-              },
-              second,
-            ],
-            [operation()],
-          ),
-        ),
-      ).toThrow("operation's first boundary and cannot carry a callReceipt");
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [
-              first,
-              { ...second, callReceipt: second.physicalReceipt },
-            ],
-            [operation()],
-          ),
-        ),
-      ).toThrow('callReceipt.baseline must equal the original baseline');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [
-              first,
-              {
-                ...second,
-                callReceipt: { ...second.callReceipt, after: draft },
-              },
-            ],
-            [operation()],
-          ),
-        ),
-      ).toThrow('callReceipt.after does not match');
-      // Without an after observation the call receipt is ambiguous and has
-      // none either.
-      const { after: _noAfter, ...ambiguousSecond } = second;
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [
-              first,
-              {
-                ...ambiguousSecond,
-                physicalReceipt: {
-                  classification: 'observation-ambiguous',
-                  baseline: draft,
-                },
-                check: 'failed',
-                callReceipt: {
-                  classification: 'observation-ambiguous',
-                  baseline: EFFECT_BASELINE,
-                },
-              },
-            ],
-            [operation()],
-          ),
-        ),
-      ).not.toThrow();
-    });
-
-    it('admits a named commit only at the after HEAD of a boundary that may only commit', () => {
-      expect(
-        assertPlaybookEffectLedger(
-          ledger([commitBoundary({ namedCommit: committed.head })]),
-        ).boundaries[0]!.namedCommit,
-      ).toBe(committed.head);
-      for (const malformed of [
-        commitBoundary({ namedCommit: '3'.repeat(40) }),
-        commitBoundary({ namedCommit: 'HEAD' }),
-        commitBoundary({
-          namedCommit: committed.head,
-          dispositions: ['one-descendant-commit', 'unchanged'],
-        }),
-        {
-          ...EFFECT_BOUNDARY,
-          dispositions: ['one-descendant-commit'],
-          namedCommit: committed.head,
-        },
-        {
-          ...EFFECT_BOUNDARY,
-          after: EFFECT_BASELINE,
-          physicalReceipt: {
-            classification: 'unchanged',
-            baseline: EFFECT_BASELINE,
-            after: EFFECT_BASELINE,
-          },
-          namedCommit: EFFECT_BASELINE.head,
-        },
-      ]) {
-        expect(() => assertPlaybookEffectLedger(ledger([malformed]))).toThrow(
-          'namedCommit must equal the after HEAD',
-        );
-      }
-    });
-
-    it('admits a bound call without a question and the relaxed group rules', () => {
-      expect(
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, second],
-            [operation({ checkpoint: more, playerContinuation: 'thread-2' })],
-          ),
-        ).logicalOperations[0],
-      ).not.toHaveProperty('pendingQuestion');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, second],
-            [
-              operation({
-                checkpoint: more,
-                playerContinuation: 'thread-2',
-                checkpointRestorationEligible: true,
-              }),
-            ],
-          ),
-        ),
-      ).not.toThrow();
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, second],
-            [
-              operation({
-                checkpoint: more,
-                pendingQuestion: question,
-                playerContinuation: 'thread-2',
-              }),
-            ],
-          ),
-        ),
-      ).not.toThrow();
-      // A held call keeps the baseline of an exchange whose end failed.
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, { ...second, check: 'failed' }],
-            [operation({ checkpoint: draft, playerContinuation: 'thread-2' })],
-          ),
-        ),
-      ).not.toThrow();
-
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, second],
-            [operation({ checkpoint: draft, playerContinuation: 'thread-2' })],
-          ),
-        ),
-      ).toThrow('checkpoint must equal its latest boundary after');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, second],
-            [operation({ pendingQuestion: question })],
-          ),
-        ),
-      ).toThrow('pendingQuestion requires checkpoint and playerContinuation');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, second],
-            [
-              operation({
-                checkpoint: more,
-                pendingQuestion: question,
-              }),
-            ],
-          ),
-        ),
-      ).toThrow('must be both present or both absent');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger(
-            [first, second],
-            [operation({ checkpointRestorationEligible: true })],
-          ),
-        ),
-      ).toThrow(
-        'checkpointRestorationEligible requires checkpoint and playerContinuation',
-      );
-    });
-
-    it('requires every cohort member to carry the identical check', () => {
-      const member = (
-        sequence: number,
-        roleId: string,
-        check?: string,
-      ) => ({
-        ...EFFECT_BOUNDARY,
-        sequence,
-        boundaryId: `10000000-0000-4000-8000-00000000001${sequence}`,
-        callId: `${roleId}-1`,
-        roleId,
-        cohortId: '10000000-0000-4000-8000-000000000020',
-        after: EFFECT_BASELINE,
-        physicalReceipt: {
-          classification: 'unchanged',
-          baseline: EFFECT_BASELINE,
-          after: EFFECT_BASELINE,
-        },
-        ...(check === undefined ? {} : { check }),
-      });
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([member(1, 'coder', 'passed'), member(2, 'reviewer', 'passed')]),
-        ),
-      ).not.toThrow();
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([member(1, 'coder'), member(2, 'reviewer')]),
-        ),
-      ).not.toThrow();
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([member(1, 'coder', 'passed'), member(2, 'reviewer')]),
-        ),
-      ).toThrow('is not one contiguous all-unchanged boundary group');
-      expect(() =>
-        assertPlaybookEffectLedger(
-          ledger([
-            member(1, 'coder', 'passed'),
-            member(2, 'reviewer', 'failed'),
-          ]),
-        ),
-      ).toThrow('is not one contiguous all-unchanged boundary group');
-    });
-
-    it('writes the check and call receipt with the receipt and the named commit once', () => {
-      const { after: _a, physicalReceipt: _p, check: _c, callReceipt: _r, ...started } =
-        second;
-      const startedLedger = ledger([first, started], [operation()], 1);
-      const completed = ledger([first, second], [operation()], 2);
-      expect(
-        isPlaybookEffectLedgerMonotonicExtension(startedLedger, completed),
-      ).toBe(true);
-      const { check: _c2, callReceipt: _r2, ...bare } = second;
-      const bareLedger = ledger([first, bare], [operation()], 2);
-      expect(
-        isPlaybookEffectLedgerMonotonicExtension(
-          bareLedger,
-          ledger([first, { ...bare, check: 'passed' }], [operation()], 3),
-        ),
-      ).toBe(false);
-      expect(
-        isPlaybookEffectLedgerMonotonicExtension(
-          bareLedger,
-          ledger(
-            [first, { ...bare, callReceipt: second.callReceipt }],
-            [operation()],
-            3,
-          ),
-        ),
-      ).toBe(false);
-      expect(
-        isPlaybookEffectLedgerMonotonicExtension(
-          completed,
-          ledger([first, { ...second, check: 'failed' }], [operation()], 3),
-        ),
-      ).toBe(false);
-      expect(
-        isPlaybookEffectLedgerMonotonicExtension(
-          completed,
-          ledger([first, bare], [operation()], 3),
-        ),
-      ).toBe(false);
-
-      const complete = ledger([commitBoundary()], [], 1);
-      const named = ledger(
-        [commitBoundary({ namedCommit: committed.head })],
-        [],
-        2,
-      );
-      expect(isPlaybookEffectLedgerMonotonicExtension(complete, named)).toBe(
-        true,
-      );
-      expect(isPlaybookEffectLedgerMonotonicExtension(named, complete)).toBe(
-        false,
-      );
-    });
   });
 });
 
@@ -2099,44 +588,22 @@ describe('semantic outcome reconciliation', () => {
       fields: {
         summary: 'presentation',
         irNumber: 'semantic',
-        settledBy: 'runtime',
       },
-      repositoryDisposition: 'unchanged',
     },
     committed: {
-      fields: { irTask: 'semantic', latestCommit: 'effect' },
-      repositoryDisposition: 'one-descendant-commit',
+      fields: { irTask: 'semantic' },
     },
     needsBossReply: {
       fields: { question: 'presentation' },
-      repositoryDisposition: 'deferred',
-    },
-  } as const;
-
-  const unchangedReceipt = {
-    classification: 'unchanged',
-    baseline: EFFECT_BASELINE,
-    after: EFFECT_BASELINE,
-  } as const;
-
-  // An exclusively `unchanged` boundary: the only shape a
-  // `concurrent-or-foreign-change` receipt is admissible against (DR-040 §2).
-  const unchangedOnlyOutcomes = {
-    reviewed: {
-      fields: { verdict: 'semantic' },
-      repositoryDisposition: 'unchanged',
     },
   } as const;
 
   it('assembles exact detached output without interpreting presentation prose', () => {
     const semanticCandidate = { guard: 'complete', irNumber: '048' };
-    const runtimeFields = { settledBy: 'runtime-transition' };
     const result = reconcilePlaybookSemanticEvidence({
       outcomes,
       semanticCandidate,
       finalText: `  Completed at ${'f'.repeat(40)}.  `,
-      receipt: unchangedReceipt,
-      runtimeFields,
     });
 
     expect(result).toEqual({
@@ -2145,609 +612,14 @@ describe('semantic outcome reconciliation', () => {
         guard: 'complete',
         summary: `Completed at ${'f'.repeat(40)}.`,
         irNumber: '048',
-        settledBy: 'runtime-transition',
-      },
-      evidence: {
-        finalText: `  Completed at ${'f'.repeat(40)}.  `,
-        semanticCandidate: { guard: 'complete', irNumber: '048' },
       },
     });
     expect(Object.isFrozen(result)).toBe(true);
-    if (result.status === 'unresolved') throw new Error('expected resolution');
+    if (result.status !== 'resolved') throw new Error('expected resolution');
     expect(Object.isFrozen(result.output)).toBe(true);
-    expect(Object.isFrozen(result.evidence.semanticCandidate)).toBe(true);
 
     semanticCandidate.irNumber = 'mutated';
-    runtimeFields.settledBy = 'mutated';
     expect(result.output.irNumber).toBe('048');
-    expect(result.output.settledBy).toBe('runtime-transition');
-  });
-
-  it('takes commit identity only from a matching one-descendant receipt', () => {
-    const commit = '2'.repeat(40);
-    const result = reconcilePlaybookSemanticEvidence({
-      outcomes,
-      semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-      finalText: `I claim ${'9'.repeat(40)}.`,
-      receipt: {
-        classification: 'one-descendant-commit',
-        baseline: EFFECT_BASELINE,
-        after: { ...EFFECT_BASELINE, head: commit },
-        commitOid: commit,
-      },
-    });
-
-    expect(result).toMatchObject({
-      status: 'resolved',
-      output: {
-        guard: 'committed',
-        irTask: 'task 9',
-        latestCommit: commit,
-      },
-    });
-  });
-
-  // DR-088 §1: a receipt listing several new commits proves a commit outcome
-  // with its last commit, and against an arm that must leave the repository
-  // unchanged it reads as more than one commit.
-  it('takes a receipt of several new commits as the commit outcome', () => {
-    const [first, second] = ['2'.repeat(40), '3'.repeat(40)];
-    const receipt = {
-      classification: 'one-descendant-commit',
-      baseline: EFFECT_BASELINE,
-      after: { ...EFFECT_BASELINE, head: second },
-      commitOid: second,
-      commits: [first, second],
-    } as const;
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        outcomes,
-        semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-        finalText: 'Committed twice.',
-        receipt,
-      }),
-    ).toMatchObject({
-      status: 'resolved',
-      output: { guard: 'committed', latestCommit: second },
-    });
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        outcomes,
-        semanticCandidate: { guard: 'complete', irNumber: '048' },
-        finalText: 'Complete.',
-        receipt,
-        runtimeFields: { settledBy: 'runtime-transition' },
-      }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'repository-disposition-mismatch',
-      cause: {
-        code: 'commits-more-than-one',
-        evidence: {
-          required: 'unchanged',
-          observed: 'multiple-commits',
-          baselineHead: '1'.repeat(40),
-          afterHead: second,
-        },
-      },
-    });
-  });
-
-  it.each([
-    ['a single commit', ['3'.repeat(40)]],
-    ['a list not ending at the commit OID', ['3'.repeat(40), '2'.repeat(40)]],
-    ['a repeated commit', ['2'.repeat(40), '2'.repeat(40), '3'.repeat(40)]],
-    ['the baseline HEAD', ['1'.repeat(40), '3'.repeat(40)]],
-    ['a malformed OID', ['2'.repeat(39), '3'.repeat(40)]],
-  ] as const)('rejects a commit list holding %s', (_label, commits) => {
-    const head = '3'.repeat(40);
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        outcomes,
-        semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-        finalText: 'Committed.',
-        receipt: {
-          classification: 'one-descendant-commit',
-          baseline: EFFECT_BASELINE,
-          after: { ...EFFECT_BASELINE, head },
-          commitOid: head,
-          commits,
-        },
-      }),
-    ).toMatchObject({ status: 'unresolved', reason: 'invalid-repository-receipt' });
-  });
-
-  it('rejects a commit list on any receipt but one-descendant-commit', () => {
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        outcomes,
-        semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-        finalText: `Kept ${'1'.repeat(40)}.`,
-        receipt: {
-          ...unchangedReceipt,
-          commits: ['2'.repeat(40), '1'.repeat(40)],
-        },
-      }),
-    ).toMatchObject({ status: 'unresolved', reason: 'invalid-repository-receipt' });
-  });
-
-  // DR-088 §2: over an unchanged receipt, a commit arm of a call that
-  // declares no unchanged outcome takes the commit already at HEAD exactly
-  // when the final text names it as a word.
-  describe('the commit already at HEAD', () => {
-    const head = `dfe4e73${'a'.repeat(33)}`;
-    const atHead = effectObservation({}, head);
-    const unchangedAtHead = {
-      classification: 'unchanged',
-      baseline: atHead,
-      after: atHead,
-    } as const;
-    const commitOrAsk = {
-      committed: outcomes.committed,
-      needsBossReply: outcomes.needsBossReply,
-    } as const;
-    const reconcileWith = (
-      finalText: string,
-      receipt: unknown = unchangedAtHead,
-      declared: typeof outcomes | typeof commitOrAsk = commitOrAsk,
-    ) =>
-      reconcilePlaybookSemanticEvidence({
-        outcomes: declared,
-        semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-        finalText,
-        receipt,
-      });
-
-    it.each([
-      ['its full OID', `The design was already committed as ${head}.`],
-      ['a seven-digit abbreviation', `Kept \`${head.slice(0, 7)}\` as committed.`],
-      ['an uppercase abbreviation', `Kept ${head.slice(0, 12).toUpperCase()}.`],
-    ])('resolves when the final text names %s', (_label, finalText) => {
-      expect(reconcileWith(finalText)).toMatchObject({
-        status: 'resolved',
-        output: { guard: 'committed', irTask: 'task 9', latestCommit: head },
-      });
-    });
-
-    it.each([
-      ['no commit', 'Kept the earlier commit as it is.'],
-      ['six digits', `Kept ${head.slice(0, 6)}.`],
-      ['digits inside a longer word', `Kept x${head.slice(0, 7)}.`],
-      ['another commit', `Kept ${'9'.repeat(40)}.`],
-    ])('keeps commit-missing when the final text names %s', (_label, finalText) => {
-      expect(reconcileWith(finalText)).toMatchObject({
-        status: 'unresolved',
-        reason: 'repository-disposition-mismatch',
-        cause: {
-          code: 'commit-missing',
-          evidence: { required: 'one-descendant-commit', observed: 'unchanged' },
-        },
-      });
-    });
-
-    it('keeps commit-missing where the call declares an unchanged outcome', () => {
-      expect(
-        reconcileWith(`Already committed as ${head}.`, unchangedAtHead, outcomes),
-      ).toMatchObject({ status: 'unresolved', cause: { code: 'commit-missing' } });
-    });
-
-    it('keeps commit-missing beside uncommitted changes', () => {
-      expect(
-        reconcileWith(`Already committed as ${head}.`, {
-          classification: 'worktree-only-change',
-          baseline: atHead,
-          after: effectObservation(
-            { 'draft.md': { kind: 'untracked', identity: 'sha256:draft' } },
-            head,
-          ),
-        }),
-      ).toMatchObject({
-        status: 'unresolved',
-        cause: {
-          code: 'commit-missing',
-          evidence: { paths: { uncommitted: ['draft.md'] } },
-        },
-      });
-    });
-
-    it('keeps commit-missing over an unborn HEAD', () => {
-      const unborn = effectObservation({}, '0'.repeat(40));
-      expect(
-        reconcileWith(`Nothing yet at ${'0'.repeat(7)}.`, {
-          classification: 'unchanged',
-          baseline: unborn,
-          after: unborn,
-        }),
-      ).toMatchObject({ status: 'unresolved', cause: { code: 'commit-missing' } });
-    });
-  });
-
-  it.each([
-    ['unchanged', unchangedReceipt],
-    [
-      'worktree-only-change',
-      {
-        classification: 'worktree-only-change',
-        baseline: EFFECT_BASELINE,
-        after: effectObservation({
-          'question.txt': { kind: 'untracked', identity: 'sha256:question' },
-        }),
-      },
-    ],
-  ] as const)(
-    'admits deferred output from a complete same-HEAD %s receipt',
-    (_classification, receipt) => {
-      const result = reconcilePlaybookSemanticEvidence({
-        outcomes,
-        semanticCandidate: { guard: 'needsBossReply' },
-        finalText: '  Which target should I update?  ',
-        receipt,
-      });
-
-      expect(result).toMatchObject({
-        status: 'deferred',
-        output: {
-          guard: 'needsBossReply',
-          question: 'Which target should I update?',
-        },
-      });
-    },
-  );
-
-  // call-continuation-2 / -6: a question after the call's own commit is
-  // admitted where the exchange passed its repository check, and refused
-  // where it failed or, without a recorded check, where HEAD moved.
-  it.each([
-    ['passed', 'deferred'],
-    ['failed', 'unresolved'],
-    [undefined, 'unresolved'],
-  ] as const)(
-    'reads a question over a commit with check %s as %s',
-    (check, status) => {
-      const committedHead = '2'.repeat(40);
-      const result = reconcilePlaybookSemanticEvidence({
-        outcomes,
-        semanticCandidate: { guard: 'needsBossReply' },
-        finalText: 'Which target should I update next?',
-        receipt: {
-          classification: 'one-descendant-commit',
-          baseline: EFFECT_BASELINE,
-          after: effectObservation({}, committedHead),
-          commitOid: committedHead,
-        },
-        ...(check === undefined ? {} : { check }),
-      });
-      expect(result.status).toBe(status);
-    },
-  );
-
-  // DR-063 §1: an unresolved reconciliation carries a structured cause read
-  // from the disposition the accepted arm required and the receipt the host
-  // proved. Nothing here infers a repository fact; the receipt states it.
-  it.each([
-    [
-      'commit-missing',
-      'committed',
-      {
-        classification: 'worktree-only-change',
-        baseline: EFFECT_BASELINE,
-        after: effectObservation({
-          'src/b.ts': { kind: 'modified', identity: 'sha256:b' },
-          'src/a.ts': { kind: 'untracked', identity: 'sha256:a' },
-        }),
-      },
-      {
-        code: 'commit-missing',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'worktree-only-change',
-          baselineHead: '1'.repeat(40),
-          afterHead: '1'.repeat(40),
-          paths: { uncommitted: ['src/a.ts', 'src/b.ts'] },
-        },
-      },
-    ],
-    [
-      'commit-residual',
-      'committed',
-      {
-        classification: 'observation-ambiguous',
-        baseline: effectObservation({
-          'notes.md': { kind: 'modified', identity: 'sha256:notes' },
-        }),
-        after: effectObservation(
-          { 'stray.txt': { kind: 'untracked', identity: 'sha256:stray' } },
-          '2'.repeat(40),
-        ),
-        preExisting: { absorbed: [], altered: ['notes.md'], lost: [] },
-      },
-      {
-        code: 'commit-residual',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'observation-ambiguous',
-          baselineHead: '1'.repeat(40),
-          afterHead: '2'.repeat(40),
-          paths: { uncommitted: ['stray.txt'], altered: ['notes.md'] },
-        },
-      },
-    ],
-    [
-      'pre-existing-lost',
-      'committed',
-      {
-        classification: 'observation-ambiguous',
-        baseline: effectObservation({
-          'notes.md': { kind: 'modified', identity: 'sha256:notes' },
-        }),
-        after: effectObservation({}, '2'.repeat(40)),
-        preExisting: { absorbed: [], altered: [], lost: ['notes.md'] },
-      },
-      {
-        code: 'pre-existing-lost',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'observation-ambiguous',
-          baselineHead: '1'.repeat(40),
-          afterHead: '2'.repeat(40),
-          paths: { lost: ['notes.md'] },
-        },
-      },
-    ],
-    [
-      'commits-more-than-one',
-      'committed',
-      {
-        classification: 'multiple-commits',
-        baseline: EFFECT_BASELINE,
-        after: effectObservation({}, '3'.repeat(40)),
-      },
-      {
-        code: 'commits-more-than-one',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'multiple-commits',
-          baselineHead: '1'.repeat(40),
-          afterHead: '3'.repeat(40),
-        },
-      },
-    ],
-    [
-      'history-rewritten',
-      'committed',
-      {
-        classification: 'rewritten-or-non-descendant',
-        baseline: EFFECT_BASELINE,
-        after: effectObservation({}, '4'.repeat(40)),
-      },
-      {
-        code: 'history-rewritten',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'rewritten-or-non-descendant',
-          baselineHead: '1'.repeat(40),
-          afterHead: '4'.repeat(40),
-        },
-      },
-    ],
-    [
-      'foreign-change',
-      'unchanged-only',
-      {
-        classification: 'concurrent-or-foreign-change',
-        baseline: effectObservation({
-          'kept.ts': { kind: 'modified', identity: 'sha256:kept' },
-          'gone.ts': { kind: 'modified', identity: 'sha256:gone' },
-        }),
-        after: effectObservation({
-          'kept.ts': { kind: 'modified', identity: 'sha256:kept' },
-          'new.ts': { kind: 'untracked', identity: 'sha256:new' },
-        }),
-      },
-      {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: '1'.repeat(40),
-          afterHead: '1'.repeat(40),
-          paths: { changed: ['gone.ts', 'new.ts'] },
-        },
-      },
-    ],
-    [
-      'observation-unstable',
-      'committed',
-      {
-        classification: 'observation-ambiguous',
-        baseline: EFFECT_BASELINE,
-      },
-      {
-        code: 'observation-unstable',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'observation-ambiguous',
-          baselineHead: '1'.repeat(40),
-        },
-      },
-    ],
-    [
-      'attribution-ambiguous',
-      'complete',
-      {
-        classification: 'observation-ambiguous',
-        baseline: EFFECT_BASELINE,
-        after: effectObservation({}, '5'.repeat(40)),
-      },
-      {
-        code: 'attribution-ambiguous',
-        evidence: {
-          required: 'unchanged',
-          observed: 'observation-ambiguous',
-          baselineHead: '1'.repeat(40),
-          afterHead: '5'.repeat(40),
-        },
-      },
-    ],
-  ] as const)(
-    'reads %s from the required disposition and the proved receipt',
-    (_code, guard, receipt, cause) => {
-      // A `concurrent-or-foreign-change` receipt is only admissible where every
-      // declared arm is `unchanged`, so that row carries its own outcome set.
-      const result = reconcilePlaybookSemanticEvidence({
-        outcomes: guard === 'unchanged-only' ? unchangedOnlyOutcomes : outcomes,
-        semanticCandidate:
-          guard === 'committed'
-            ? { guard: 'committed', irTask: 'task 9' }
-            : guard === 'unchanged-only'
-              ? { guard: 'reviewed', verdict: 'approved' }
-              : { guard: 'complete', irNumber: '048' },
-        finalText: 'Done.',
-        receipt,
-        ...(guard === 'complete'
-          ? { runtimeFields: { settledBy: 'runtime-transition' } }
-          : {}),
-      });
-      expect(result).toMatchObject({
-        status: 'unresolved',
-        reason: 'repository-disposition-mismatch',
-        cause,
-      });
-    },
-  );
-
-  it('bounds every cause path list to thirty-two and counts the rest', () => {
-    const projection = Object.fromEntries(
-      Array.from({ length: 40 }, (_, index) => [
-        `f${String(index).padStart(3, '0')}.ts`,
-        { kind: 'untracked', identity: `sha256:${index}` },
-      ]),
-    );
-    const result = reconcilePlaybookSemanticEvidence({
-      outcomes,
-      semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-      finalText: 'Done.',
-      receipt: {
-        classification: 'worktree-only-change',
-        baseline: EFFECT_BASELINE,
-        after: effectObservation(projection),
-      },
-    });
-    if (result.status !== 'unresolved') throw new Error('expected unresolved');
-    expect(result.cause.code).toBe('commit-missing');
-    expect(result.cause.evidence.paths?.uncommitted).toHaveLength(32);
-    expect(result.cause.evidence.paths?.truncated).toBe(8);
-  });
-
-  // DR-063 §1: every other unresolved reason is a runtime defect carrying that
-  // reason, so a host never reads an unexplained failure.
-  it('names every non-repository reason a runtime defect', () => {
-    const base = {
-      outcomes,
-      semanticCandidate: { guard: 'complete', irNumber: '048' } as const,
-      finalText: 'Complete.',
-      receipt: unchangedReceipt,
-      runtimeFields: { settledBy: 'runtime-transition' },
-    };
-    for (const [input, reason] of [
-      [{ ...base, finalText: undefined }, 'missing-presentation-evidence'],
-      [{ ...base, receipt: undefined }, 'missing-repository-receipt'],
-      [
-        { ...base, receipt: { classification: 'unchanged' } },
-        'invalid-repository-receipt',
-      ],
-      [{ ...base, runtimeFields: undefined }, 'missing-runtime-evidence'],
-      [
-        {
-          ...base,
-          runtimeFields: {
-            settledBy: 'runtime-transition',
-            latestCommit: 'not effect evidence',
-          },
-        },
-        'inconsistent-runtime-evidence',
-      ],
-    ] as const) {
-      expect(reconcilePlaybookSemanticEvidence(input)).toMatchObject({
-        status: 'unresolved',
-        reason,
-        cause: { code: 'runtime-defect', evidence: { reason } },
-      });
-    }
-  });
-
-  it('parks missing, malformed, or disposition-inconsistent evidence', () => {
-    const candidate = { guard: 'complete', irNumber: '048' };
-    const base = {
-      outcomes,
-      semanticCandidate: candidate,
-      finalText: 'Complete.',
-      receipt: unchangedReceipt,
-      runtimeFields: { settledBy: 'runtime-transition' },
-    };
-    expect(
-      reconcilePlaybookSemanticEvidence({ ...base, finalText: undefined }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'missing-presentation-evidence',
-    });
-    expect(
-      reconcilePlaybookSemanticEvidence({ ...base, receipt: undefined }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'missing-repository-receipt',
-    });
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        ...base,
-        receipt: { classification: 'unchanged' },
-      }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'invalid-repository-receipt',
-    });
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        ...base,
-        semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-      }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'repository-disposition-mismatch',
-    });
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        ...base,
-        semanticCandidate: { guard: 'needsBossReply' },
-        receipt: {
-          classification: 'one-descendant-commit',
-          baseline: EFFECT_BASELINE,
-          after: { ...EFFECT_BASELINE, head: '2'.repeat(40) },
-          commitOid: '2'.repeat(40),
-        },
-      }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'repository-disposition-mismatch',
-    });
-    expect(
-      reconcilePlaybookSemanticEvidence({ ...base, runtimeFields: undefined }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'missing-runtime-evidence',
-    });
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        ...base,
-        runtimeFields: {
-          settledBy: 'runtime-transition',
-          latestCommit: 'not effect evidence',
-        },
-      }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'inconsistent-runtime-evidence',
-    });
   });
 
   it.each([
@@ -2759,20 +631,8 @@ describe('semantic outcome reconciliation', () => {
       { guard: 'needsBossReply', question: 'Injected by the judge.' },
     ],
     [
-      'an effect-owned field',
-      {
-        guard: 'committed',
-        irTask: 'task 9',
-        latestCommit: '2'.repeat(40),
-      },
-    ],
-    [
-      'a runtime-owned field',
-      {
-        guard: 'complete',
-        irNumber: '048',
-        settledBy: 'candidate',
-      },
+      'an undeclared field',
+      { guard: 'committed', irTask: 'task 9', latestCommit: '2'.repeat(40) },
     ],
     [
       'a semantic field off its recorded string shape',
@@ -2784,7 +644,6 @@ describe('semantic outcome reconciliation', () => {
         outcomes,
         semanticCandidate: candidate,
         finalText: 'Complete.',
-        receipt: unchangedReceipt,
         semanticValueShapes: { complete: { irNumber: 'string' } },
       }),
     ).toThrow(PlaybookSemanticCandidateStructureError);
@@ -2802,8 +661,6 @@ describe('semantic outcome reconciliation', () => {
           outcomes,
           semanticCandidate: { guard: 'complete', irNumber: ['IR-048', 49] },
           finalText: 'Complete.',
-          receipt: unchangedReceipt,
-          runtimeFields: { settledBy: 'runtime-transition' },
           ...(semanticValueShapes === undefined ? {} : { semanticValueShapes }),
         }),
       ).toMatchObject({
@@ -2813,8 +670,8 @@ describe('semantic outcome reconciliation', () => {
     }
   });
 
-  // PBRT-10 / call-continuation-6: a governed judge may read a reply as no
-  // declared outcome; the reading is retained and never needs a receipt.
+  // PBRT-10 / call-continuation-6: a judge may read a reply as no declared
+  // outcome.
   it.each([
     [
       'not yet an outcome with a follow-up',
@@ -2840,7 +697,6 @@ describe('semantic outcome reconciliation', () => {
     expect(result).toEqual({
       status: 'reading',
       reading,
-      evidence: { finalText: 'Still working.', semanticCandidate: candidate },
     });
     expect(Object.isFrozen(result)).toBe(true);
     if (result.status !== 'reading') throw new Error('expected a reading');
@@ -2863,49 +719,8 @@ describe('semantic outcome reconciliation', () => {
         outcomes,
         semanticCandidate: candidate,
         finalText: 'Still working.',
-        receipt: unchangedReceipt,
       }),
     ).toThrow(PlaybookSemanticCandidateStructureError);
-  });
-
-  // call-continuation-6: a contradicted outcome carries what was required
-  // and what the receipt shows, worded by the one shared table.
-  it('carries the contradiction of a declared outcome by its receipt', () => {
-    const result = reconcilePlaybookSemanticEvidence({
-      outcomes,
-      semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-      finalText: 'Committed.',
-      receipt: unchangedReceipt,
-    });
-    expect(result).toMatchObject({
-      status: 'unresolved',
-      reason: 'repository-disposition-mismatch',
-      cause: { code: 'commit-missing' },
-      contradiction: {
-        required: 'one-descendant-commit',
-        observed: 'unchanged',
-        afterHead: EFFECT_BASELINE.head,
-      },
-    });
-    if (result.status !== 'unresolved') throw new Error('expected unresolved');
-    expect(
-      playerContradictionFinding(
-        result.contradiction!.required,
-        result.contradiction!.observed,
-        result.contradiction!.afterHead,
-      ),
-    ).toBe(
-      'The repository does not bear out your reply: the step should have left one new commit and the repository shows no change.',
-    );
-    expect(playbookRequiredDispositionLabel('deferred')).toBe(
-      'a change deferred to a later step',
-    );
-    expect(playbookObservedReceiptLabel('observation-ambiguous', undefined)).toBe(
-      'a state that could not be read',
-    );
-    expect(playbookObservedReceiptLabel('observation-ambiguous', 'a'.repeat(40))).toBe(
-      'a change that could not be attributed',
-    );
   });
 
   it('rejects accessor-backed semantic evidence before reading its value', () => {
@@ -2921,42 +736,15 @@ describe('semantic outcome reconciliation', () => {
         outcomes,
         semanticCandidate: candidate,
         finalText: 'Complete.',
-        receipt: unchangedReceipt,
       }),
     ).toThrow(PlaybookSemanticCandidateStructureError);
     expect(getter).not.toHaveBeenCalled();
   });
-
-  it('rejects accessor-backed effect evidence before reading its value', () => {
-    const getter = vi.fn(() => '2'.repeat(40));
-    const receipt: Record<string, unknown> = {
-      classification: 'one-descendant-commit',
-      baseline: EFFECT_BASELINE,
-      after: { ...EFFECT_BASELINE, head: '2'.repeat(40) },
-    };
-    Object.defineProperty(receipt, 'commitOid', {
-      enumerable: true,
-      get: getter,
-    });
-
-    expect(
-      reconcilePlaybookSemanticEvidence({
-        outcomes,
-        semanticCandidate: { guard: 'committed', irTask: 'task 9' },
-        finalText: 'Committed.',
-        receipt,
-      }),
-    ).toMatchObject({
-      status: 'unresolved',
-      reason: 'invalid-repository-receipt',
-    });
-    expect(getter).not.toHaveBeenCalled();
-  });
 });
 
-describe('DR-032 schema-4 runtime boundaries', () => {
-  const schema4Snapshot = () => ({
-    schemaVersion: 4,
+describe('DR-032 runtime boundaries', () => {
+  const boundSnapshot = () => ({
+    schemaVersion: 5,
     playbookId: 'parent',
     machine: { status: 'active', value: 'await-boss' },
     roleResumeTokens: { coder: 'thread-1' },
@@ -2983,14 +771,13 @@ describe('DR-032 schema-4 runtime boundaries', () => {
         sourceItem: 'CODE-1',
       },
     ],
-    effectLedger: emptyPlaybookEffectLedger(),
   });
 
-  it('accepts only detached schema 4 with role tokens and discriminated askers', () => {
-    const source = schema4Snapshot();
+  it('accepts only detached schema 5 with role tokens and discriminated askers', () => {
+    const source = boundSnapshot();
     const snapshot = assertPlaybookRuntimeSnapshot(source, 'parent');
     expect(snapshot).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       roleResumeTokens: { coder: 'thread-1' },
       pendingBossQuestions: [
         { asker: { kind: 'role', roleId: 'coder' } },
@@ -3006,18 +793,18 @@ describe('DR-032 schema-4 runtime boundaries', () => {
     expect(Object.isFrozen(snapshot)).toBe(true);
     expect(Object.isFrozen(snapshot.pendingBossQuestions[0].asker)).toBe(true);
 
-    for (const schemaVersion of [1, 2, 3]) {
+    for (const schemaVersion of [1, 2, 3, 4]) {
       expect(() =>
         assertPlaybookRuntimeSnapshot(
-          { ...schema4Snapshot(), schemaVersion },
+          { ...boundSnapshot(), schemaVersion },
           'parent',
         ),
-      ).toThrow('expected 4');
+      ).toThrow('expected 5');
     }
     expect(() =>
       assertPlaybookRuntimeSnapshot(
         {
-          ...schema4Snapshot(),
+          ...boundSnapshot(),
           pendingBossQuestions: [
             {
               questionId: 'question-1',

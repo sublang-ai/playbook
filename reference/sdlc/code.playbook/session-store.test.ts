@@ -3,7 +3,7 @@
 
 import { writeFileSync, type StatOptions } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { manifestFromRecovery, contextFromRecovery, attachSessionHints, attachRetainedHints } from './bin/portable-codec.js';
+import { manifestFromRecovery, recoveryFromManifest, contextFromRecovery, attachSessionHints, attachRetainedHints } from './bin/portable-codec.js';
 import { readFixtureManifest, decodeFixtureManifest, readFixtureReplay, writeFixtureReplay, writeFixtureFile } from './test-support/session-persistence.js';
 import {
   chmod,
@@ -33,6 +33,7 @@ import {
   captainSessionSelectedMembers,
   createCaptainSessionStore,
   defaultCaptainSessionsDir,
+  isUncertainTurnDiscardable,
   projectCaptainSessionStructure,
   sanitizeReplayRecord,
   validateCaptainSessionExecutionProjection,
@@ -56,10 +57,6 @@ const captainRuntimeId = '80000000-0000-4000-8000-000000000001';
 const frameRuntimeId = '80000000-0000-4000-8000-000000000002';
 const childFrameRuntimeId = '80000000-0000-4000-8000-000000000003';
 const reviewRootRuntimeId = '80000000-0000-4000-8000-000000000004';
-const effectBoundaryId = '70000000-0000-4000-8000-000000000001';
-const effectOperationId = '70000000-0000-4000-8000-000000000002';
-const effectQuestionId = '70000000-0000-4000-8000-000000000003';
-const secondEffectBoundaryId = '70000000-0000-4000-8000-000000000004';
 const replayFixtureSessionId = '93000000-0000-4000-8000-000000000001';
 const replayFixtureUrl = new URL(
   `./fixtures/${replayFixtureSessionId}.records.jsonl`,
@@ -352,7 +349,7 @@ function executionProjection(
         manifestCommand: 'code',
         command: 'code',
         intent: 'Implement a requested change.',
-        artifactSchema: 3,
+        artifactSchema: 4,
         requiredRoleIds: ['coder'],
         concurrentRoleSets: [],
         roles: {
@@ -369,12 +366,6 @@ function executionProjection(
       },
     },
   };
-}
-
-function schema3ExecutionProjection() {
-  const execution: any = structuredClone(executionProjection());
-  execution.catalog.code.artifactSchema = 3;
-  return execution;
 }
 
 function parkedState(stateId = 'routing') {
@@ -399,97 +390,10 @@ function suspendedState(stateId = 'waitingForReview') {
   };
 }
 
-function effectLedger() {
-  return {
-    schemaVersion: 1,
-    revision: 0,
-    boundaries: [],
-    logicalOperations: [],
-  };
-}
-
-function effectWorktree() {
-  return {
-    worktree: process.cwd(),
-    gitDir: join(process.cwd(), '.git'),
-  };
-}
-
-function effectObservation(head = 'a'.repeat(40)) {
-  return {
-    ...effectWorktree(),
-    head,
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-}
-
-function unresolvedWorktreeEffect() {
-  return {
-    classification: 'worktree-only-change',
-    baselineHead: 'a'.repeat(40),
-    afterHead: 'b'.repeat(40),
-  };
-}
-
-function effectAuthority(
-  execution = schema3ExecutionProjection(),
-  ownerToken = tokenO,
-) {
-  const item = execution.catalog.code;
-  return {
-    playbookId: 'code',
-    artifactSchema: 3,
-    cwd: process.cwd(),
-    sessionId,
-    leaseOwnerToken: ownerToken,
-    canonicalWorktree: effectWorktree(),
-    requiredRoleIds: item.requiredRoleIds,
-    concurrentRoleSets: item.concurrentRoleSets,
-  };
-}
-
-function effectBoundaryStart(options: {
-  boundaryId?: string;
-  logicalOperationId?: string;
-} = {}) {
-  const boundaryId = options.boundaryId ?? effectBoundaryId;
-  const logicalOperationId = Object.hasOwn(options, 'logicalOperationId')
-    ? options.logicalOperationId
-    : effectOperationId;
-  return {
-    boundaryId,
-    playbookId: 'code',
-    runtimeSessionId: frameRuntimeId,
-    turnId: 1,
-    callId: `code:coder:${boundaryId}`,
-    roleId: 'coder',
-    sourceStateId: 'implementing',
-    sourceOutcomeSchema: { type: 'object' },
-    dispositions: ['one-descendant-commit'],
-    canonicalWorktree: effectWorktree(),
-    baseline: effectObservation(),
-    correctionBudget: { limit: 1, spent: false },
-    ...(logicalOperationId === undefined ? {} : { logicalOperationId }),
-  };
-}
-
-function effectLogicalOperationStart() {
-  return {
-    operationId: effectOperationId,
-    playbookId: 'code',
-    runtimeSessionId: frameRuntimeId,
-    boundaryIds: [effectBoundaryId],
-    originalBaseline: effectObservation(),
-    checkpointRestorationEligible: false,
-  };
-}
-
 function runtimeSnapshot(playbookId = 'captain', turn = 0) {
   const state = parkedState();
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId,
     machine: { value: state.value, status: state.status },
     roleResumeTokens: {},
@@ -503,7 +407,6 @@ function runtimeSnapshot(playbookId = 'captain', turn = 0) {
     },
     state,
     pendingBossQuestions: [],
-    effectLedger: effectLedger(),
   };
 }
 
@@ -520,7 +423,7 @@ function shellSnapshot(
     payload: `turn-${index + 1}`,
   }));
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     captain: {
       sessionId: captainRuntimeId,
       runtime: runtimeSnapshot('captain', turn),
@@ -536,23 +439,10 @@ function shellSnapshot(
     issuedSessionIds: [captainRuntimeId],
     sequences: { turn, journal: journal.length },
     journal,
-    effectLedger: effectLedger(),
     ...(turn === 0
       ? {}
       : { lastAction: 'respond', lastSettlementStatus: 'ok' }),
     mode: 'chat',
-  };
-}
-
-function abandonmentSnapshot(
-  execution = executionProjection(),
-  turn = 1,
-  token = `captain-token-${turn}`,
-) {
-  return {
-    ...shellSnapshot(execution, turn, token),
-    lastAction: 'runtime',
-    lastSettlementStatus: 'ok',
   };
 }
 
@@ -599,7 +489,7 @@ function retentionExecutionProjection(
         manifestCommand: 'review',
         command: 'review',
         intent: 'Review completed work.',
-        artifactSchema: 3,
+        artifactSchema: 4,
         requiredRoleIds: ['coder'],
         concurrentRoleSets: [],
         roles: {
@@ -611,53 +501,10 @@ function retentionExecutionProjection(
   };
 }
 
-function retentionSchema3ExecutionProjection() {
-  const execution: any = structuredClone(retentionExecutionProjection());
-  execution.catalog.code.artifactSchema = 3;
-  return execution;
-}
-
-function startedEffectLedger() {
-  return {
-    schemaVersion: 1,
-    revision: 1,
-    boundaries: [
-      {
-        sequence: 1,
-        ...effectBoundaryStart({ logicalOperationId: undefined }),
-        attemptId: attempt1,
-        attemptNumber: 1,
-      },
-    ],
-    logicalOperations: [],
-  };
-}
-
-function completedUnchangedEffectLedger() {
-  const started = startedEffectLedger();
-  const boundary = started.boundaries[0]!;
-  return {
-    ...started,
-    revision: 2,
-    boundaries: [
-      {
-        ...boundary,
-        after: boundary.baseline,
-        physicalReceipt: {
-          classification: 'unchanged',
-          baseline: boundary.baseline,
-          after: boundary.baseline,
-        },
-      },
-    ],
-  };
-}
-
 function retainedCodeGeneration(childStateId = 'reviewing') {
   const rootState = suspendedState();
   const childState = parkedState(childStateId);
   return {
-    effectLedger: effectLedger(),
     frames: [
       {
         playbookId: 'code',
@@ -704,26 +551,9 @@ function retainedCodeGeneration(childStateId = 'reviewing') {
   };
 }
 
-function fencedRetainedCodeGeneration(authoritativeLedger: any) {
-  const generation: any = structuredClone(retainedCodeGeneration());
-  generation.retainedEffectReconciliation = {
-    sourceGenerationId: frameRuntimeId,
-  };
-  for (const frame of generation.frames) {
-    frame.runtime.effectLedger = authoritativeLedger;
-    frame.runtime.retainedEffectSourceSessionId = frame.sessionId;
-    frame.runtime.retainedEffectReconciliation = {
-      sourceSessionId: frame.sessionId,
-      checkpoint: generation.effectLedger,
-    };
-  }
-  return generation;
-}
-
 function retainedReviewGeneration(stateId = 'reviewing') {
   const state = parkedState(stateId);
   return {
-    effectLedger: effectLedger(),
     frames: [
       {
         playbookId: 'review',
@@ -806,14 +636,12 @@ function retainedSettledRecord({
     code: retainedCodeGeneration(),
     review: retainedReviewGeneration(),
   },
-  ledger = effectLedger(),
   cwd = process.cwd(),
   updatedAt = '2026-08-11T21:00:00.020Z',
 }: {
   id: string;
   execution?: ReturnType<typeof retentionExecutionProjection>;
   retainedGenerations?: Record<string, unknown>;
-  ledger?: Record<string, unknown>;
   cwd?: string;
   updatedAt?: string;
 }) {
@@ -824,11 +652,7 @@ function retainedSettledRecord({
     cwd,
     structuralProjection: projectCaptainSessionStructure(execution),
     lastAppliedExecutionProjection: execution,
-    snapshot: {
-      ...shellSnapshot(execution, 1, `source-${id}`),
-      effectLedger: ledger,
-    },
-    effectLedger: ledger,
+    snapshot: shellSnapshot(execution, 1, `source-${id}`),
     retainedGenerations,
   });
 }
@@ -883,9 +707,8 @@ function freshAdoptionTargetRecord({
 }) {
   const structuralProjection = projectCaptainSessionStructure(execution);
   if (state === 'uncertain') {
-    return freshUncertainRecord({
+    return uncertainRecord({
       sessionId: id,
-      createdAt: timestamp,
       updatedAt: timestamp,
       cwd,
       structuralProjection,
@@ -893,10 +716,9 @@ function freshAdoptionTargetRecord({
       snapshot: shellSnapshot(execution),
       retainedGenerations: {},
       uncertain: {
-        baseUpdatedAt: null,
+        baseUpdatedAt: '2026-08-11T21:00:00.001Z',
         input: 'adopt retained work',
         attemptId: attempt1,
-        attemptNumber: 1,
         markedAt: timestamp,
         attemptedExecutionProjection: execution,
       },
@@ -961,7 +783,7 @@ function processError(code: string) {
 function settledRecord(overrides: Record<string, unknown> = {}) {
   const execution = executionProjection();
   return {
-    schemaVersion: 6,
+    schemaVersion: 8,
     kind: 'captain-session',
     state: 'settled',
     sessionId,
@@ -971,143 +793,48 @@ function settledRecord(overrides: Record<string, unknown> = {}) {
     structuralProjection: projectCaptainSessionStructure(execution),
     lastAppliedExecutionProjection: execution,
     snapshot: shellSnapshot(execution),
-    effectLedger: effectLedger(),
-    unresolvedEffects: [],
     retainedGenerations: {},
     ...overrides,
   };
 }
 
-function releasedSchema2Record(overrides: Record<string, unknown> = {}) {
+// DR-111, DR-128: a record in an earlier format is refused by the number and
+// the summary it states; nothing else in it is read.
+function earlierRecord(
+  schemaVersion: number,
+  overrides: Record<string, unknown> = {},
+) {
   return {
-    schemaVersion: 2,
+    schemaVersion,
     kind: 'captain-session',
     state: 'settled',
     sessionId,
     createdAt: '2026-08-11T21:00:00.000Z',
     updatedAt: '2026-08-11T21:00:00.001Z',
     cwd: process.cwd(),
-    config: {},
-    snapshot: {},
     ...overrides,
   };
 }
 
-function legacyRuntimeSnapshot(value: Record<string, any>) {
-  const { effectLedger: _effectLedger, ...snapshot } = value;
-  return { ...snapshot, schemaVersion: 3 };
-}
-
-function legacyShellSnapshot(value: Record<string, any>) {
-  const { effectLedger: _effectLedger, ...snapshot } = value;
-  return {
-    ...snapshot,
-    schemaVersion: 3,
-    captain: {
-      ...snapshot.captain,
-      runtime: legacyRuntimeSnapshot(snapshot.captain.runtime),
-    },
-    ...(snapshot.frames === undefined
-      ? {}
-      : {
-          frames: snapshot.frames.map((frame: Record<string, any>) => ({
-            ...frame,
-            runtime: legacyRuntimeSnapshot(frame.runtime),
-          })),
-        }),
-  };
-}
-
-function legacyRetainedGenerations(value: Record<string, any>) {
-  return Object.fromEntries(
-    Object.entries(value).map(([rootId, generation]: [string, any]) => {
-      const { effectLedger: _effectLedger, ...legacyGeneration } = generation;
-      return [
-        rootId,
-        {
-          ...legacyGeneration,
-          frames: generation.frames.map((frame: Record<string, any>) => ({
-            ...frame,
-            runtime: legacyRuntimeSnapshot(frame.runtime),
-          })),
-        },
-      ];
-    }),
-  );
-}
-
-function legacyRecord(
-  value: Record<string, any>,
-  schemaVersion: 3 | 4 = 3,
-) {
-  const {
-    effectLedger: _effectLedger,
-    unresolvedEffects: _unresolvedEffects,
-    replay: _replay,
-    contextSeq: _contextSeq,
-    ...record
-  } = value;
-  return {
-    ...record,
-    schemaVersion,
-    snapshot: legacyShellSnapshot(record.snapshot),
-    ...(record.retainedGenerations === undefined
-      ? {}
-      : {
-          retainedGenerations: legacyRetainedGenerations(
-            record.retainedGenerations,
-          ),
-        }),
-  };
-}
-
-function preUnresolvedEffectsRecord(value: Record<string, any>) {
-  const record = structuredClone(value);
-  record.schemaVersion = 5;
-  delete record.replay;
-  delete record.contextSeq;
-  delete record.unresolvedEffects;
-  for (const projection of [
-    record.structuralProjection,
-    record.lastAppliedExecutionProjection,
-    record.uncertain?.attemptedExecutionProjection,
-  ]) {
-    for (const item of Object.values(projection?.catalog ?? {}) as any[]) {
-      item.artifactSchema = 2;
-    }
-  }
-  return record;
-}
-
-function memberlessSchema3Record(overrides: Record<string, unknown> = {}) {
-  const canonical = { ...settledRecord(), ...overrides };
-  const { retainedGenerations: _retainedGenerations, ...record } =
-    legacyRecord(canonical);
-  return record;
-}
-
-function freshUncertainRecord(overrides: Record<string, unknown> = {}) {
+function uncertainRecord(overrides: Record<string, unknown> = {}) {
   const execution = executionProjection();
   return {
-    schemaVersion: 6,
+    schemaVersion: 8,
     kind: 'captain-session',
     state: 'uncertain',
     sessionId,
     createdAt: '2026-08-11T21:00:00.000Z',
-    updatedAt: '2026-08-11T21:00:00.000Z',
+    updatedAt: '2026-08-11T21:00:00.002Z',
     cwd: process.cwd(),
     structuralProjection: projectCaptainSessionStructure(execution),
     lastAppliedExecutionProjection: execution,
     snapshot: shellSnapshot(execution),
-    effectLedger: effectLedger(),
-    unresolvedEffects: [],
     retainedGenerations: {},
     uncertain: {
-      baseUpdatedAt: null,
-      input: 'fresh input',
+      baseUpdatedAt: '2026-08-11T21:00:00.001Z',
+      input: 'next input',
       attemptId: attempt1,
-      attemptNumber: 1,
-      markedAt: '2026-08-11T21:00:00.000Z',
+      markedAt: '2026-08-11T21:00:00.002Z',
       attemptedExecutionProjection: execution,
     },
     ...overrides,
@@ -1130,7 +857,7 @@ function leaseOwner(
   };
 }
 
-describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () => {
+describe('durable Captain session records (PBCLI-23/24/51/52/53/54)', () => {
   it('atomically initializes one validated turn-zero settled record without replacement', async () => {
     const { sessionsDir } = await fixtureDir();
     const store = fixedStore(sessionsDir, tokenO);
@@ -1157,14 +884,13 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       snapshot: shellSnapshot(execution),
     });
     expect(settled).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 8,
       state: 'settled',
       createdAt: '2026-08-11T21:00:00.000Z',
       updatedAt: '2026-08-11T21:00:00.001Z',
       structuralProjection: { schemaVersion: 1 },
       lastAppliedExecutionProjection: { schemaVersion: 2 },
-      snapshot: { schemaVersion: 4 },
-      effectLedger: effectLedger(),
+      snapshot: { schemaVersion: 5 },
       retainedGenerations: {},
     });
     const recordPath = join(sessionsDir, `${sessionId}.json`);
@@ -1183,1371 +909,22 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.release();
   });
 
-  it.each([3, 4] as const)(
-    'rejects a valid pre-effect schema %s record before continuation',
+  it.each([3, 4, 5, 6] as const)(
+    'refuses a record of storage schema %s before any lease and leaves it unchanged (DR-111)',
     async (schemaVersion) => {
       const { sessionsDir } = await fixtureDir();
-      const execution = executionProjection();
-      const firstLease = await fixedStore(sessionsDir, tokenO).acquire(
-        sessionId,
-      );
-      await firstLease.initializeSettledWithPredecessor({
-        cwd: process.cwd(),
-        structuralProjection: projectCaptainSessionStructure(execution),
-        executionProjection: execution,
-        snapshot: shellSnapshot(execution),
-      });
-      await firstLease.release();
-
+      await mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+      await chmod(sessionsDir, 0o700);
       const recordPath = join(sessionsDir, `${sessionId}.json`);
-      const persisted = await readFixtureManifest(recordPath);
-      const legacyBytes = `${JSON.stringify(
-        legacyRecord(persisted, schemaVersion),
-      )}\n`;
-      await writeFile(recordPath, legacyBytes, 'utf8');
-
-      // DR-111: an earlier record format is unsupported storage, refused
-      // before any lease and left unchanged.
+      const bytes = `${JSON.stringify(earlierRecord(schemaVersion))}\n`;
+      await writeFile(recordPath, bytes, { mode: 0o600 });
       await expect(fixedStore(sessionsDir, tokenN).acquire(sessionId)).rejects.toThrow(
         new RegExp(`storage schema ${schemaVersion} is unsupported`),
       );
-      expect(await readFile(recordPath, 'utf8')).toBe(legacyBytes);
+      expect(await readFile(recordPath, 'utf8')).toBe(bytes);
+      expect((await readdir(sessionsDir)).filter((name) => name.includes('.lock'))).toEqual([]);
     },
   );
-
-  it('rejects pre-effect records and gives malformed legacy data precedence', () => {
-    const execution = schema3ExecutionProjection();
-    const legacy = legacyRecord(
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: shellSnapshot(execution),
-      }),
-    );
-    expect(() => validateCaptainSessionRecord(legacy)).toThrow(
-      /predates the artifact-schema-3 effect-authority cutover/,
-    );
-
-    const pollutedShell = legacyRecord(settledRecord());
-    pollutedShell.snapshot.effectLedger = effectLedger();
-    expect(() => validateCaptainSessionRecord(pollutedShell)).toThrow(
-      /legacy Captain shell snapshot must not contain an effect ledger/,
-    );
-
-    const pollutedRuntime = legacyRecord(settledRecord());
-    pollutedRuntime.snapshot.captain.runtime.effectLedger = effectLedger();
-    expect(() => validateCaptainSessionRecord(pollutedRuntime)).toThrow(
-      /runtime must not contain an effect ledger/,
-    );
-
-    const preUnresolvedEffects = preUnresolvedEffectsRecord(settledRecord());
-    expect(() => validateCaptainSessionRecord(preUnresolvedEffects)).toThrow(
-      /schema 5 predates the canonical schema-6 unresolved-effect settlement boundary/,
-    );
-    const malformedPreUnresolvedEffects = structuredClone(
-      preUnresolvedEffects,
-    );
-    delete malformedPreUnresolvedEffects.effectLedger;
-    expect(() =>
-      validateCaptainSessionRecord(malformedPreUnresolvedEffects),
-    ).toThrow(/missing field "effectLedger"/);
-
-    const completeSchema5 = { ...settledRecord(), schemaVersion: 5 };
-    expect(() => validateCaptainSessionRecord(completeSchema5)).toThrow(
-      /schema 5 predates the canonical schema-6 unresolved-effect settlement boundary/,
-    );
-    const malformedCompleteSchema5 = structuredClone(completeSchema5);
-    delete malformedCompleteSchema5.effectLedger;
-    expect(() =>
-      validateCaptainSessionRecord(malformedCompleteSchema5),
-    ).toThrow(/missing field "effectLedger"/);
-  });
-
-  it('writes exact effect-ledger batches atomically and preserves their authoritative mirror', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const recordPath = join(sessionsDir, `${sessionId}.json`);
-    const execution = schema3ExecutionProjection();
-    const store = fixedStore(sessionsDir, tokenO);
-    const lease = await store.acquire(sessionId);
-    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
-    const authority = effectAuthority(execution);
-    await expect(
-      lease.writeEffectLedger(authority, [
-        { kind: 'start-boundaries', boundaries: [effectBoundaryStart()] },
-      ]),
-    ).rejects.toThrow(/requires an uncertain turn or a settled chat recovery/);
-    const uncertain = await lease.beginTurn({
-      input: 'perform one repository effect',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-    await expect(
-      lease.writeEffectLedger(
-        { ...authority, leaseOwnerToken: tokenN },
-        [{ kind: 'start-boundaries', boundaries: [effectBoundaryStart()] }],
-      ),
-    ).rejects.toThrow(/does not match the current Captain session lease/);
-    await expect(lease.writeEffectLedger(authority, [])).rejects.toThrow(
-      /must be a nonempty array/,
-    );
-    const initialCommands = [
-      {
-        kind: 'start-boundaries',
-        boundaries: [
-          effectBoundaryStart(),
-          effectBoundaryStart({
-            boundaryId: secondEffectBoundaryId,
-            logicalOperationId: undefined,
-          }),
-        ],
-      },
-      {
-        kind: 'append-logical-operations',
-        operations: [effectLogicalOperationStart()],
-      },
-    ];
-    const started = await lease.writeEffectLedger(
-      authority,
-      initialCommands,
-    );
-    expect(Object.isFrozen(started)).toBe(true);
-    expect(Object.isFrozen(started.boundaries[0])).toBe(true);
-    expect(started).toMatchObject({
-      revision: 1,
-      boundaries: [
-        {
-          sequence: 1,
-          attemptId: uncertain.uncertain.attemptId,
-          attemptNumber: uncertain.uncertain.attemptNumber,
-          boundaryId: effectBoundaryId,
-          logicalOperationId: effectOperationId,
-        },
-        {
-          sequence: 2,
-          attemptId: uncertain.uncertain.attemptId,
-          attemptNumber: uncertain.uncertain.attemptNumber,
-          boundaryId: secondEffectBoundaryId,
-        },
-      ],
-      logicalOperations: [
-        { sequence: 1, operationId: effectOperationId },
-      ],
-    });
-    const startedBytes = await readFile(recordPath, 'utf8');
-    expect(
-      await lease.writeEffectLedger(authority, initialCommands),
-    ).toEqual(started);
-    expect(await readFile(recordPath, 'utf8')).toBe(startedBytes);
-    const reorderedStart: any = structuredClone(initialCommands);
-    reorderedStart[0].boundaries.reverse();
-    await expect(
-      lease.writeEffectLedger(authority, reorderedStart),
-    ).rejects.toThrow(/reuses an existing boundary id with different data/);
-    const conflictingStart: any = structuredClone(initialCommands);
-    conflictingStart[0].boundaries[0].callId = 'code:coder:conflict';
-    await expect(
-      lease.writeEffectLedger(authority, conflictingStart),
-    ).rejects.toThrow(/reuses an existing boundary id with different data/);
-    const conflictingOperation: any = structuredClone(initialCommands[1]);
-    conflictingOperation.operations[0].checkpointRestorationEligible = true;
-    await expect(
-      lease.writeEffectLedger(authority, [conflictingOperation]),
-    ).rejects.toThrow(
-      /reuses an existing operation id with different data/,
-    );
-    expect(await readFile(recordPath, 'utf8')).toBe(startedBytes);
-    const retried = await lease.beginRetry({
-      expectedAttemptId: attempt1,
-      nextAttemptId: attempt2,
-    });
-    expect(retried.effectLedger).toEqual(started);
-    const retriedBytes = await readFile(recordPath, 'utf8');
-    expect(
-      await lease.writeEffectLedger(authority, initialCommands),
-    ).toEqual(started);
-    expect(await readFile(recordPath, 'utf8')).toBe(retriedBytes);
-
-    const futureAttempt = structuredClone(await lease.read());
-    futureAttempt.effectLedger.boundaries[0].attemptNumber = 3;
-    expect(() => validateCaptainSessionRecord(futureAttempt)).toThrow(
-      /names a future uncertain attempt/,
-    );
-    const mismatchedCurrent = structuredClone(await lease.read());
-    mismatchedCurrent.effectLedger.boundaries[0].attemptNumber = 2;
-    expect(() => validateCaptainSessionRecord(mismatchedCurrent)).toThrow(
-      /attempt identity conflicts with the current uncertain marker/,
-    );
-    const inconsistentPrior = structuredClone(await lease.read());
-    inconsistentPrior.effectLedger.boundaries[1].attemptId = attempt3;
-    expect(() => validateCaptainSessionRecord(inconsistentPrior)).toThrow(
-      /use inconsistent ids for one attempt number/,
-    );
-    const reusedPriorId = structuredClone(await lease.read());
-    reusedPriorId.uncertain.attemptId = attempt3;
-    reusedPriorId.uncertain.attemptNumber = 3;
-    reusedPriorId.effectLedger.boundaries[1].attemptNumber = 2;
-    expect(() => validateCaptainSessionRecord(reusedPriorId)).toThrow(
-      /reuse one id across attempt numbers/,
-    );
-
-    const after = effectObservation('b'.repeat(40));
-    const receipt = {
-      classification: 'one-descendant-commit',
-      baseline: effectObservation(),
-      after,
-      commitOid: 'b'.repeat(40),
-    };
-    const completedBoundary = {
-      ...started.boundaries[0],
-      after,
-      physicalReceipt: receipt,
-      finalText: 'Implemented and verified.',
-      semanticCandidate: { status: 'ok' },
-      correctionBudget: { limit: 1, spent: true },
-    };
-    const suspendedOperation = {
-      ...started.logicalOperations[0],
-      checkpoint: after,
-      pendingQuestion: {
-        questionId: effectQuestionId,
-        asker: { kind: 'role', roleId: 'coder' },
-        question: 'May I continue?',
-      },
-      playerContinuation: { v: 1, playerId: 'dev.coder' },
-      checkpointRestorationEligible: true,
-      logicalReceipt: receipt,
-    };
-    const completionCommands = [
-      {
-        kind: 'replace-boundaries',
-        replacements: [
-          { expected: started.boundaries[0], next: completedBoundary },
-        ],
-      },
-      {
-        kind: 'replace-logical-operations',
-        replacements: [
-          {
-            expected: started.logicalOperations[0],
-            next: suspendedOperation,
-          },
-        ],
-      },
-    ];
-    const completed = await lease.writeEffectLedger(
-      authority,
-      completionCommands,
-    );
-    expect(completed).toMatchObject({
-      revision: 2,
-      logicalOperations: [
-        {
-          checkpointRestorationEligible: true,
-          pendingQuestion: { questionId: effectQuestionId },
-          logicalReceipt: { classification: 'one-descendant-commit' },
-        },
-      ],
-    });
-    expect(completed.boundaries[0]).toMatchObject({
-      correctionBudget: { limit: 1, spent: true },
-    });
-    const completedBytes = await readFile(recordPath, 'utf8');
-    await expect(
-      lease.writeEffectLedger(authority, completionCommands),
-    ).rejects.toThrow(/expected does not match the durable boundary/);
-    expect(await readFile(recordPath, 'utf8')).toBe(completedBytes);
-    await expect(
-      lease.writeEffectLedger(authority, [
-        {
-          kind: 'replace-boundaries',
-          replacements: [
-            {
-              expected: started.boundaries[0],
-              next: {
-                ...completedBoundary,
-                finalText: 'Conflicting stale replacement.',
-              },
-            },
-          ],
-        },
-      ]),
-    ).rejects.toThrow(/expected does not match the durable boundary/);
-    expect(await readFile(recordPath, 'utf8')).toBe(completedBytes);
-
-    const correctedBoundary = {
-      ...completed.boundaries[0],
-      semanticCandidate: { status: 'corrected' },
-      initialSemanticCandidate: { status: 'ok' },
-    };
-    const corrected = await lease.writeEffectLedger(authority, [
-      {
-        kind: 'replace-boundaries',
-        replacements: [
-          { expected: completed.boundaries[0], next: correctedBoundary },
-        ],
-      },
-    ]);
-    expect(corrected.boundaries[0]).toMatchObject({
-      semanticCandidate: { status: 'corrected' },
-      initialSemanticCandidate: { status: 'ok' },
-      correctionBudget: { limit: 1, spent: true },
-    });
-    await expect(
-      lease.writeEffectLedger(authority, [
-        {
-          kind: 'replace-boundaries',
-          replacements: [
-            {
-              expected: corrected.boundaries[0],
-              next: {
-                ...corrected.boundaries[0],
-                semanticCandidate: { status: 'rewritten-again' },
-              },
-            },
-          ],
-        },
-      ]),
-    ).rejects.toThrow(/one-way correction provenance/);
-
-    const consumedOperation = {
-      ...completed.logicalOperations[0],
-      checkpointRestorationEligible: false,
-    };
-    const consumed = await lease.writeEffectLedger(authority, [
-      {
-        kind: 'replace-logical-operations',
-        replacements: [
-          {
-            expected: completed.logicalOperations[0],
-            next: consumedOperation,
-          },
-        ],
-      },
-    ]);
-    expect(consumed).toMatchObject({
-      revision: 4,
-      logicalOperations: [
-        {
-          checkpointRestorationEligible: false,
-          logicalReceipt: { classification: 'one-descendant-commit' },
-        },
-      ],
-    });
-    expect(consumed.logicalOperations[0]).toMatchObject({
-      checkpoint: after,
-      pendingQuestion: { questionId: effectQuestionId },
-      playerContinuation: { v: 1, playerId: 'dev.coder' },
-    });
-
-    const rebound = {
-      ...consumed.logicalOperations[0],
-      checkpointRestorationEligible: true,
-    };
-    const repeatedQuestion = {
-      ...rebound,
-      pendingQuestion: {
-        ...rebound.pendingQuestion,
-        question: 'May I continue now?',
-      },
-    };
-    const orderedReplacementBatch = [
-      {
-        kind: 'replace-logical-operations',
-        replacements: [
-          {
-            expected: consumed.logicalOperations[0],
-            next: rebound,
-          },
-        ],
-      },
-      {
-        kind: 'replace-logical-operations',
-        replacements: [
-          {
-            expected: rebound,
-            next: repeatedQuestion,
-          },
-        ],
-      },
-    ];
-    const repeated = await lease.writeEffectLedger(
-      authority,
-      orderedReplacementBatch,
-    );
-    expect(repeated).toMatchObject({
-      revision: 5,
-      logicalOperations: [
-        {
-          checkpointRestorationEligible: true,
-          pendingQuestion: { question: 'May I continue now?' },
-        },
-      ],
-    });
-    const repeatedBytes = await readFile(recordPath, 'utf8');
-    await expect(
-      lease.writeEffectLedger(authority, orderedReplacementBatch),
-    ).rejects.toThrow(/expected does not match the durable logical operation/);
-    expect(await readFile(recordPath, 'utf8')).toBe(repeatedBytes);
-
-    const recordText = await readFile(recordPath, 'utf8');
-    expect(recordText).not.toContain(tokenO);
-    await expect(lease.discard({ attemptId: attempt2 })).rejects.toThrow(
-      /cannot be discarded/,
-    );
-    await expect(
-      lease.settle({
-        attemptId: attempt2,
-        snapshot: engagedSnapshot(execution),
-        unresolvedEffects: [],
-      }),
-    ).rejects.toThrow(/snapshot effect ledger differs from its durable ledger/);
-
-    const mirrored: any = engagedSnapshot(execution);
-    mirrored.effectLedger = repeated;
-    mirrored.frames[0].runtime.effectLedger = repeated;
-    const settled = await lease.settle({
-      attemptId: attempt2,
-      snapshot: mirrored,
-      unresolvedEffects: [],
-    });
-    expect(settled.effectLedger).toEqual(repeated);
-    expect(settled.snapshot.effectLedger).toEqual(repeated);
-    expect(settled.snapshot.frames[0].runtime.effectLedger).toEqual(repeated);
-
-    const schema2Execution = executionProjection();
-    schema2Execution.catalog.code.artifactSchema = 2;
-    expect(() =>
-      validateCaptainSessionRecord(
-        settledRecord({
-          lastAppliedExecutionProjection: schema2Execution,
-        }),
-      ),
-    ).toThrow(/artifactSchema must be 3/);
-    await lease.release();
-  });
-
-  it('writes the check and call receipt with their receipt and a named commit once (DR-115)', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = schema3ExecutionProjection();
-    const store = fixedStore(sessionsDir, tokenO);
-    const lease = await store.acquire(sessionId);
-    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
-    const authority = effectAuthority(execution);
-    await lease.beginTurn({
-      input: 'continue one call across exchanges',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-    const laterBoundaryId = '70000000-0000-4000-8000-000000000005';
-    const standaloneBoundaryId = secondEffectBoundaryId;
-    const firstAfter = effectObservation('b'.repeat(40));
-    const laterAfter = effectObservation('c'.repeat(40));
-    const commitReceipt = (
-      baseline: ReturnType<typeof effectObservation>,
-      after: ReturnType<typeof effectObservation>,
-    ) => ({
-      classification: 'one-descendant-commit',
-      baseline,
-      after,
-      commitOid: after.head,
-    });
-    const started = await lease.writeEffectLedger(authority, [
-      {
-        kind: 'start-boundaries',
-        boundaries: [
-          effectBoundaryStart(),
-          effectBoundaryStart({
-            boundaryId: standaloneBoundaryId,
-            logicalOperationId: undefined,
-          }),
-        ],
-      },
-      {
-        kind: 'append-logical-operations',
-        operations: [effectLogicalOperationStart()],
-      },
-    ]);
-    // A boundary start carries none of the completion members.
-    await expect(
-      lease.writeEffectLedger(authority, [
-        {
-          kind: 'start-boundaries',
-          boundaries: [
-            {
-              ...effectBoundaryStart({
-                boundaryId: laterBoundaryId,
-                logicalOperationId: undefined,
-              }),
-              check: 'passed',
-            },
-          ],
-        },
-      ]),
-    ).rejects.toThrow(/check/);
-
-    const firstCompleted = {
-      ...started.boundaries[0],
-      after: firstAfter,
-      physicalReceipt: commitReceipt(effectObservation(), firstAfter),
-      check: 'passed',
-      namedCommit: firstAfter.head,
-    };
-    const standaloneCompleted = {
-      ...started.boundaries[1],
-      after: firstAfter,
-      physicalReceipt: commitReceipt(effectObservation(), firstAfter),
-    };
-    const completed = await lease.writeEffectLedger(authority, [
-      {
-        kind: 'replace-boundaries',
-        replacements: [
-          { expected: started.boundaries[0], next: firstCompleted },
-          { expected: started.boundaries[1], next: standaloneCompleted },
-        ],
-      },
-    ]);
-    expect(completed.boundaries[0]).toMatchObject({
-      check: 'passed',
-      namedCommit: firstAfter.head,
-    });
-
-    const laterStart = {
-      ...effectBoundaryStart({ boundaryId: laterBoundaryId }),
-      baseline: firstAfter,
-    };
-    const chained = await lease.writeEffectLedger(authority, [
-      { kind: 'start-boundaries', boundaries: [laterStart] },
-      {
-        kind: 'replace-logical-operations',
-        replacements: [
-          {
-            expected: completed.logicalOperations[0],
-            next: {
-              ...completed.logicalOperations[0],
-              boundaryIds: [effectBoundaryId, laterBoundaryId],
-            },
-          },
-        ],
-      },
-    ]);
-    const laterCompleted = {
-      ...chained.boundaries[2],
-      after: laterAfter,
-      physicalReceipt: commitReceipt(firstAfter, laterAfter),
-      check: 'passed',
-      callReceipt: commitReceipt(effectObservation(), laterAfter),
-    };
-    const continued = await lease.writeEffectLedger(authority, [
-      {
-        kind: 'replace-boundaries',
-        replacements: [
-          { expected: chained.boundaries[2], next: laterCompleted },
-        ],
-      },
-    ]);
-    expect(continued.boundaries[2]).toMatchObject({
-      check: 'passed',
-      callReceipt: { baseline: effectObservation(), after: laterAfter },
-    });
-
-    const replaceBoundary = (expected: any, next: any) =>
-      lease.writeEffectLedger(authority, [
-        { kind: 'replace-boundaries', replacements: [{ expected, next }] },
-      ]);
-    const [first, standalone, later] = continued.boundaries as any[];
-    const { check: _check, ...firstWithoutCheck } = first;
-    const { callReceipt: _callReceipt, ...laterWithoutCallReceipt } = later;
-    await expect(
-      replaceBoundary(first, { ...first, check: 'failed' }),
-    ).rejects.toThrow(/cannot remove or replace boundary field check/);
-    await expect(replaceBoundary(first, firstWithoutCheck)).rejects.toThrow(
-      /cannot remove or replace boundary field check/,
-    );
-    await expect(
-      replaceBoundary(later, laterWithoutCallReceipt),
-    ).rejects.toThrow(/cannot remove or replace boundary field callReceipt/);
-    await expect(
-      replaceBoundary(later, {
-        ...later,
-        callReceipt: {
-          classification: 'observation-ambiguous',
-          baseline: effectObservation(),
-          after: laterAfter,
-        },
-      }),
-    ).rejects.toThrow(/cannot remove or replace boundary field callReceipt/);
-    await expect(
-      replaceBoundary(standalone, { ...standalone, check: 'passed' }),
-    ).rejects.toThrow(/cannot add boundary field check to a complete boundary/);
-    await expect(
-      replaceBoundary(standalone, {
-        ...standalone,
-        callReceipt: standalone.physicalReceipt,
-      }),
-    ).rejects.toThrow(
-      /cannot add boundary field callReceipt to a complete boundary/,
-    );
-    await expect(
-      replaceBoundary(first, { ...first, namedCommit: 'd'.repeat(40) }),
-    ).rejects.toThrow(/cannot remove or replace boundary field namedCommit/);
-
-    // A named commit may follow the receipt once, and then never change.
-    const named = await replaceBoundary(standalone, {
-      ...standalone,
-      namedCommit: firstAfter.head,
-    });
-    expect(named.boundaries[1]).toMatchObject({ namedCommit: firstAfter.head });
-    const { namedCommit: _named, ...unnamed } = named.boundaries[1] as any;
-    await expect(
-      replaceBoundary(named.boundaries[1], unnamed),
-    ).rejects.toThrow(/cannot remove or replace boundary field namedCommit/);
-    await lease.release();
-  });
-
-  it('persists abandonment disposal and crash-recovers its exact settlement (PBCLI-71/72)', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = retentionSchema3ExecutionProjection();
-    const unresolvedEffects = [unresolvedWorktreeEffect()];
-    const parked = engagedSnapshot(execution);
-    const retainedGenerations = {
-      code: {
-        effectLedger: effectLedger(),
-        frames: parked.frames,
-      },
-    };
-    const abandonment = { rootPlaybookId: 'code', unresolvedEffects };
-
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: parked,
-        unresolvedEffects,
-        retainedGenerations,
-      }),
-    );
-    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
-    await lease.beginTurn({
-      input: 'abandon unresolved effects',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-    const started = await lease.beginUnresolvedEffectAbandonment(abandonment);
-    expect(started).toMatchObject({
-      state: 'uncertain',
-      retainedGenerations,
-      uncertain: {
-        abandonment: {
-          phase: 'started',
-          rootPlaybookId: 'code',
-          unresolvedEffects,
-        },
-      },
-    });
-    await expect(
-      lease.beginRetry({
-        expectedAttemptId: attempt1,
-        nextAttemptId: attempt2,
-      }),
-    ).rejects.toThrow(/abandonment must recover before retry/);
-    const startedBytes = await readFile(
-      join(sessionsDir, `${sessionId}.json`),
-      'utf8',
-    );
-    await expect(
-      lease.discard({ attemptId: attempt1 }),
-    ).rejects.toThrow(/abandonment must recover before discard/);
-    expect(
-      await readFile(join(sessionsDir, `${sessionId}.json`), 'utf8'),
-    ).toBe(startedBytes);
-    await expect(
-      lease.settle({
-        attemptId: attempt1,
-        snapshot: abandonmentSnapshot(execution, 1),
-        unresolvedEffects,
-        retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-      }),
-    ).rejects.toThrow(/has not completed disposal/);
-
-    const disposed = await lease.completeUnresolvedEffectAbandonment(
-      abandonment,
-    );
-    expect(disposed).toMatchObject({
-      unresolvedEffects,
-      retainedGenerations: {},
-      uncertain: { abandonment: { phase: 'disposed' } },
-    });
-    const settled = await lease.settle({
-      attemptId: attempt1,
-      snapshot: abandonmentSnapshot(execution, 1),
-      unresolvedEffects,
-      retentionUpdates: [
-        { kind: 'clear', rootPlaybookId: 'code' },
-        { kind: 'clear', rootPlaybookId: 'review' },
-      ],
-    });
-    expect(settled).toMatchObject({
-      state: 'settled',
-      snapshot: { mode: 'chat' },
-      unresolvedEffects,
-      retainedGenerations: {},
-      settledAbandonment: {
-        phase: 'final',
-        attemptId: attempt1,
-        rootPlaybookId: 'code',
-        unresolvedEffects,
-      },
-    });
-    const nextTurn = await lease.beginTurn({
-      input: 'preserve prior abandonment provenance',
-      attemptId: attempt3,
-      attemptedExecutionProjection: execution,
-    });
-    expect(nextTurn).toMatchObject({
-      state: 'uncertain',
-      settledAbandonment: settled.settledAbandonment,
-    });
-    expect(await lease.discard({ attemptId: attempt3 })).toEqual(settled);
-    await lease.release();
-
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        sessionId: secondSessionId,
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: parked,
-        unresolvedEffects,
-        retainedGenerations,
-      }),
-    );
-    const crashed = await fixedStore(
-      sessionsDir,
-      tokenN,
-    ).acquire(secondSessionId);
-    await crashed.beginTurn({
-      input: 'crash during abandonment',
-      attemptId: attempt2,
-      attemptedExecutionProjection: execution,
-    });
-    await crashed.beginUnresolvedEffectAbandonment(abandonment);
-    await crashed.release();
-
-    const recoveredLease = await fixedStore(
-      sessionsDir,
-      tokenR,
-    ).acquire(secondSessionId);
-    const recovered = await recoveredLease.recoverUnresolvedEffectAbandonment();
-    expect(recovered).toMatchObject({
-      state: 'settled',
-      snapshot: {
-        mode: 'chat',
-        lastAction: 'runtime',
-        lastSettlementStatus: 'ok',
-      },
-      unresolvedEffects,
-      retainedGenerations: {},
-      settledAbandonment: {
-        phase: 'recovered',
-        attemptId: attempt2,
-        rootPlaybookId: 'code',
-        unresolvedEffects,
-      },
-    });
-    expect(
-      await recoveredLease.recoverUnresolvedEffectAbandonment(),
-    ).toEqual(recovered);
-
-    const exactLateSettlement = await recoveredLease.settle({
-      attemptId: attempt2,
-      snapshot: abandonmentSnapshot(execution, 1),
-      unresolvedEffects,
-      retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-    });
-    expect(exactLateSettlement).toMatchObject({
-      state: 'settled',
-      snapshot: { mode: 'chat', sequences: { turn: 1 } },
-      unresolvedEffects,
-      retainedGenerations: {},
-    });
-    expect(exactLateSettlement).toMatchObject({
-      settledAbandonment: {
-        phase: 'final',
-        attemptId: attempt2,
-        rootPlaybookId: 'code',
-        unresolvedEffects,
-      },
-    });
-    expect(
-      await recoveredLease.settle({
-        attemptId: attempt2,
-        snapshot: abandonmentSnapshot(execution, 1),
-        unresolvedEffects,
-        retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-      }),
-    ).toEqual(exactLateSettlement);
-    await expect(
-      recoveredLease.settle({
-        attemptId: attempt3,
-        snapshot: abandonmentSnapshot(execution, 1),
-        unresolvedEffects,
-        retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-      }),
-    ).rejects.toThrow(/attempt differs from its durable marker/);
-    await expect(
-      recoveredLease.settle({
-        attemptId: attempt2,
-        snapshot: abandonmentSnapshot(execution, 1),
-        unresolvedEffects,
-        retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'review' }],
-      }),
-    ).rejects.toThrow(/must clear its durable root/);
-    await expect(
-      recoveredLease.settle({
-        attemptId: attempt2,
-        snapshot: abandonmentSnapshot(execution, 2),
-        unresolvedEffects,
-        retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-      }),
-    ).rejects.toThrow(/differs from its finalized durable record/);
-    await recoveredLease.release();
-  });
-
-  it('re-synchronizes every published abandonment phase before acknowledging replay', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = schema3ExecutionProjection();
-    const unresolvedEffects = [unresolvedWorktreeEffect()];
-    const parked = engagedSnapshot(execution);
-    const retainedGenerations = {
-      code: {
-        effectLedger: effectLedger(),
-        frames: parked.frames,
-      },
-    };
-    const abandonment = { rootPlaybookId: 'code', unresolvedEffects };
-    let directorySyncFailures = 0;
-    const storeOptions = {
-      createTempId: () => tempId,
-      fsOps: {
-        async open(path: string, flags: string | number, mode?: number) {
-          const handle = await open(path, flags as any, mode);
-          if (path !== sessionsDir || flags !== 'r') return handle;
-          return {
-            async sync() {
-              if (directorySyncFailures > 0) {
-                directorySyncFailures -= 1;
-                throw new Error('synthetic abandonment directory sync failure');
-              }
-              await handle.sync();
-            },
-            close: () => handle.close(),
-          };
-        },
-      },
-    };
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: parked,
-        unresolvedEffects,
-        retainedGenerations,
-      }),
-    );
-    const lease = await fixedStore(
-      sessionsDir,
-      tokenO,
-      storeOptions,
-    ).acquire(sessionId);
-    await lease.beginTurn({
-      input: 'publish every abandonment phase',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-
-    directorySyncFailures = 1;
-    await expect(
-      lease.beginUnresolvedEffectAbandonment(abandonment),
-    ).rejects.toThrow(/synthetic abandonment directory sync failure/);
-    expect(await lease.read()).toMatchObject({
-      state: 'uncertain',
-      uncertain: { abandonment: { phase: 'started' } },
-    });
-    await lease.beginUnresolvedEffectAbandonment(abandonment);
-
-    directorySyncFailures = 1;
-    await expect(
-      lease.completeUnresolvedEffectAbandonment(abandonment),
-    ).rejects.toThrow(/synthetic abandonment directory sync failure/);
-    expect(await lease.read()).toMatchObject({
-      state: 'uncertain',
-      unresolvedEffects,
-      retainedGenerations: {},
-      uncertain: { abandonment: { phase: 'disposed' } },
-    });
-    await expect(
-      lease.settle({
-        attemptId: attempt1,
-        snapshot: {
-          ...abandonmentSnapshot(execution, 1),
-          lastSettlementStatus: 'failed',
-        },
-        unresolvedEffects,
-        retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-      }),
-    ).rejects.toThrow(/successful host-disposal snapshot/);
-    expect((await lease.read()).state).toBe('uncertain');
-    await lease.completeUnresolvedEffectAbandonment(abandonment);
-
-    const finalInput = {
-      attemptId: attempt1,
-      snapshot: abandonmentSnapshot(execution, 1),
-      unresolvedEffects,
-      retentionUpdates: [{ kind: 'clear' as const, rootPlaybookId: 'code' }],
-    };
-    directorySyncFailures = 1;
-    await expect(lease.settle(finalInput)).rejects.toThrow(
-      /synthetic abandonment directory sync failure/,
-    );
-    const publishedFinal = await lease.read();
-    expect(publishedFinal).toMatchObject({
-      state: 'settled',
-      settledAbandonment: { phase: 'final', attemptId: attempt1 },
-    });
-    expect(await lease.settle(finalInput)).toEqual(publishedFinal);
-    await lease.release();
-
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        sessionId: secondSessionId,
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: parked,
-        unresolvedEffects,
-        retainedGenerations,
-      }),
-    );
-    const crashed = await fixedStore(
-      sessionsDir,
-      tokenN,
-      storeOptions,
-    ).acquire(secondSessionId);
-    await crashed.beginTurn({
-      input: 'crash before host disposal',
-      attemptId: attempt2,
-      attemptedExecutionProjection: execution,
-    });
-    await crashed.beginUnresolvedEffectAbandonment(abandonment);
-    await crashed.release();
-
-    const successor = await fixedStore(
-      sessionsDir,
-      tokenR,
-      storeOptions,
-    ).acquire(secondSessionId);
-    directorySyncFailures = 1;
-    await expect(
-      successor.recoverUnresolvedEffectAbandonment(),
-    ).rejects.toThrow(/synthetic abandonment directory sync failure/);
-    const publishedRecovery = await successor.read();
-    expect(publishedRecovery).toMatchObject({
-      state: 'settled',
-      settledAbandonment: { phase: 'recovered', attemptId: attempt2 },
-    });
-    expect(
-      await successor.recoverUnresolvedEffectAbandonment(),
-    ).toEqual(publishedRecovery);
-    await successor.release();
-  });
-
-  it('keeps the uncertain boundary when abandonment begin cannot publish', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = schema3ExecutionProjection();
-    const unresolvedEffects = [unresolvedWorktreeEffect()];
-    const parked = engagedSnapshot(execution);
-    const recordPath = join(sessionsDir, `${sessionId}.json`);
-    let failAbandonmentBegin = false;
-    const store = fixedStore(sessionsDir, tokenO, {
-      fsOps: {
-        async rename(from: string, to: string) {
-          if (failAbandonmentBegin && to === recordPath) {
-            throw new Error('synthetic abandonment begin publication failure');
-          }
-          return rename(from, to);
-        },
-      },
-    });
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: parked,
-        unresolvedEffects,
-        retainedGenerations: {
-          code: { effectLedger: effectLedger(), frames: parked.frames },
-        },
-      }),
-    );
-    const lease = await store.acquire(sessionId);
-    await lease.beginTurn({
-      input: 'fail abandonment begin publication',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-    const uncertainBytes = await readFile(recordPath, 'utf8');
-    failAbandonmentBegin = true;
-    await expect(
-      lease.beginUnresolvedEffectAbandonment({
-        rootPlaybookId: 'code',
-        unresolvedEffects,
-      }),
-    ).rejects.toThrow(/synthetic abandonment begin publication failure/);
-    expect(await readFile(recordPath, 'utf8')).toBe(uncertainBytes);
-    expect(await lease.read()).toMatchObject({
-      state: 'uncertain',
-      unresolvedEffects,
-    });
-    expect((await lease.read()).uncertain).not.toHaveProperty('abandonment');
-    failAbandonmentBegin = false;
-    await lease.release();
-  });
-
-  it('completes retained-launch recovery in a settled chat record', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = retentionSchema3ExecutionProjection();
-    const started = startedEffectLedger();
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: { ...shellSnapshot(execution), effectLedger: started },
-        effectLedger: started,
-        retainedGenerations: { code: retainedCodeGeneration() },
-      }),
-    );
-    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
-    const expected = started.boundaries[0];
-    const after = effectObservation();
-    const next = {
-      ...expected,
-      after,
-      physicalReceipt: {
-        classification: 'unchanged',
-        baseline: expected.baseline,
-        after,
-      },
-    };
-
-    const before = await lease.read();
-    await expect(
-      lease.writeEffectLedger(effectAuthority(execution), [
-        { kind: 'replace-logical-operations', replacements: [{}] },
-      ]),
-    ).rejects.toThrow(/only complete existing physical boundaries/);
-    await expect(
-      lease.writeEffectLedger(effectAuthority(execution), [
-        {
-          kind: 'replace-boundaries',
-          replacements: [
-            { expected, next: { ...next, finalText: 'not recovery evidence' } },
-          ],
-        },
-      ]),
-    ).rejects.toThrow(/cannot change boundary semantics or identity/);
-    expect(await lease.read()).toEqual(before);
-
-    const completed = await lease.writeEffectLedger(
-      effectAuthority(execution),
-      [
-        {
-          kind: 'replace-boundaries',
-          replacements: [{ expected, next }],
-        },
-      ],
-    );
-
-    expect(completed.boundaries[0]).toEqual(next);
-    expect(await lease.read()).toMatchObject({
-      state: 'settled',
-      effectLedger: completed,
-      snapshot: { mode: 'chat', effectLedger: completed },
-    });
-    await expect(
-      lease.writeEffectLedger(effectAuthority(execution), [
-        {
-          kind: 'replace-boundaries',
-          replacements: [{ expected: next, next }],
-        },
-      ]),
-    ).rejects.toThrow(/requires one new physical receipt/);
-    await lease.release();
-  });
-
-  it('gives a legacy record\'s recovery batch reported evidence omitting the boundary it completes (playbook-cli-51)', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = retentionSchema3ExecutionProjection();
-    const started = startedEffectLedger();
-    const { reportedEvidence: _omitted, ...legacy } = shellSnapshot(
-      execution,
-    ) as Record<string, unknown>;
-    // An earlier release's prefix passed the boundary while it was incomplete.
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: { ...legacy, effectLedger: started, presentedEffectPrefix: 1 },
-        effectLedger: started,
-        retainedGenerations: { code: retainedCodeGeneration() },
-      }),
-    );
-    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
-    const expected = started.boundaries[0];
-    const after = effectObservation();
-    const next = {
-      ...expected,
-      after,
-      physicalReceipt: { classification: 'unchanged', baseline: expected.baseline, after },
-    };
-    const completed = await lease.writeEffectLedger(effectAuthority(execution), [
-      { kind: 'replace-boundaries', replacements: [{ expected, next }] },
-    ]);
-    const record = await lease.read();
-    expect(record.snapshot.effectLedger).toEqual(completed);
-    expect(record.snapshot.reportedEvidence).toEqual({
-      boundaries: [],
-      operations: [],
-      named: [],
-    });
-    expect(record.snapshot).not.toHaveProperty('presentedEffectPrefix');
-    await lease.release();
-  });
-
-  it('recovers a settled abandoned boundary without changing its frozen list', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = schema3ExecutionProjection();
-    const started = startedEffectLedger();
-    const unresolvedEffects = [
-      {
-        classification: 'incomplete',
-        baselineHead: 'a'.repeat(40),
-      },
-    ];
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: { ...shellSnapshot(execution), effectLedger: started },
-        effectLedger: started,
-        unresolvedEffects,
-      }),
-    );
-    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
-    const expected = started.boundaries[0];
-    const after = effectObservation();
-
-    const completed = await lease.writeEffectLedger(
-      effectAuthority(execution),
-      [
-        {
-          kind: 'replace-boundaries',
-          replacements: [
-            {
-              expected,
-              next: {
-                ...expected,
-                after,
-                physicalReceipt: {
-                  classification: 'unchanged',
-                  baseline: expected.baseline,
-                  after,
-                },
-              },
-            },
-          ],
-        },
-      ],
-    );
-    expect(completed.boundaries[0]).toHaveProperty(
-      'physicalReceipt.classification',
-      'unchanged',
-    );
-    expect(await lease.read()).toMatchObject({
-      state: 'settled',
-      unresolvedEffects,
-      retainedGenerations: {},
-      effectLedger: completed,
-      snapshot: { effectLedger: completed },
-    });
-    await lease.release();
-  });
-
-  it('rejects settled effect recovery without retained or unresolved work', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = schema3ExecutionProjection();
-    const started = startedEffectLedger();
-    await writeRecordFixture(
-      sessionsDir,
-      settledRecord({
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: { ...shellSnapshot(execution), effectLedger: started },
-        effectLedger: started,
-      }),
-    );
-    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
-    const expected = started.boundaries[0];
-    const after = effectObservation();
-
-    await expect(
-      lease.writeEffectLedger(effectAuthority(execution), [
-        {
-          kind: 'replace-boundaries',
-          replacements: [
-            {
-              expected,
-              next: {
-                ...expected,
-                after,
-                physicalReceipt: {
-                  classification: 'unchanged',
-                  baseline: expected.baseline,
-                  after,
-                },
-              },
-            },
-          ],
-        },
-      ]),
-    ).rejects.toThrow(/requires an uncertain turn or a settled chat recovery/);
-    await lease.release();
-  });
-
-  it('keeps the prior effect ledger authoritative when batch publication fails', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const recordPath = join(sessionsDir, `${sessionId}.json`);
-    let failRecordRename = false;
-    const store = fixedStore(sessionsDir, tokenO, {
-      fsOps: {
-        async rename(source: string, destination: string) {
-          if (failRecordRename && destination === recordPath) {
-            throw new Error('synthetic ledger publication failure');
-          }
-          return rename(source, destination);
-        },
-      },
-    });
-    const execution = schema3ExecutionProjection();
-    const lease = await store.acquire(sessionId);
-    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
-    await lease.beginTurn({
-      input: 'attempt an atomic repository effect',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-    const {
-      logicalOperationId: _logicalOperationId,
-      ...standaloneBoundary
-    } = effectBoundaryStart();
-    failRecordRename = true;
-    await expect(
-      lease.writeEffectLedger(effectAuthority(execution), [
-        { kind: 'start-boundaries', boundaries: [standaloneBoundary] },
-      ]),
-    ).rejects.toThrow(/synthetic ledger publication failure/);
-    failRecordRename = false;
-    expect((await lease.read()).effectLedger).toEqual(effectLedger());
-    expect((await readdir(sessionsDir)).some((name) => name.endsWith('.tmp')))
-      .toBe(false);
-    await lease.release();
-  });
-
-  it('retries directory durability before acknowledging an indeterminate ledger write', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const recordPath = join(sessionsDir, `${sessionId}.json`);
-    let directorySyncFailures = 0;
-    let recordPublished = false;
-    const store = fixedStore(sessionsDir, tokenO, {
-      fsOps: {
-        async rename(from: string, to: string) {
-          await rename(from, to);
-          if (to === recordPath && directorySyncFailures > 0) recordPublished = true;
-        },
-        async open(path: string, flags: string, mode?: number) {
-          const handle = await open(path, flags, mode);
-          if (path !== sessionsDir) return handle;
-          return new Proxy(handle, { get(target, property) {
-            if (property === 'sync') return async () => {
-              if (recordPublished && directorySyncFailures > 0) {
-                directorySyncFailures -= 1;
-                throw new Error('synthetic record directory sync failure');
-              }
-              await target.sync();
-            };
-            const value = Reflect.get(target, property, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          } });
-        },
-      },
-    });
-    const execution = schema3ExecutionProjection();
-    const authority = effectAuthority(execution);
-    const lease = await store.acquire(sessionId);
-    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
-    await lease.beginTurn({
-      input: 'attempt a durable repository effect',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-    const {
-      logicalOperationId: _logicalOperationId,
-      ...standaloneBoundary
-    } = effectBoundaryStart();
-    const started = await lease.writeEffectLedger(authority, [
-      { kind: 'start-boundaries', boundaries: [standaloneBoundary] },
-    ]);
-    const boundary = started.boundaries[0]!;
-    const completedBoundary = {
-      ...boundary,
-      after: boundary.baseline,
-      physicalReceipt: {
-        classification: 'unchanged',
-        baseline: boundary.baseline,
-        after: boundary.baseline,
-      },
-    };
-    const completionCommands = [
-      {
-        kind: 'replace-boundaries',
-        replacements: [{ expected: boundary, next: completedBoundary }],
-      },
-    ];
-
-    directorySyncFailures = 2;
-    await expect(
-      lease.writeEffectLedger(authority, completionCommands),
-    ).rejects.toThrow(/synthetic record directory sync failure/);
-    const publishedBytes = await readFile(recordPath, 'utf8');
-    expect((await lease.read()).effectLedger).toMatchObject({ revision: 2 });
-    await expect(
-      lease.writeEffectLedger(authority, completionCommands),
-    ).rejects.toThrow(/synthetic record directory sync failure/);
-    expect(await readFile(recordPath, 'utf8')).toBe(publishedBytes);
-
-    const acknowledged = await lease.writeEffectLedger(
-      authority,
-      completionCommands,
-    );
-    expect(acknowledged).toMatchObject({ revision: 2 });
-    expect(await readFile(recordPath, 'utf8')).toBe(publishedBytes);
-    await lease.release();
-  });
 
   it('validates closed execution and structural projections before effects', () => {
     const execution = executionProjection({
@@ -2574,26 +951,8 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
         }),
       ),
     ).toMatchObject({ captain: { model: { value: 'next-captain' } } });
-    const schema3Execution = structuredClone(execution);
-    schema3Execution.catalog.code.artifactSchema = 3;
-    expect(
-      validateCaptainSessionExecutionProjection(schema3Execution).catalog.code
-        .artifactSchema,
-    ).toBe(3);
-    expect(
-      validateCaptainSessionStructuralProjection(
-        projectCaptainSessionStructure(schema3Execution),
-      ).catalog.code.artifactSchema,
-    ).toBe(3);
-    const structuralWithCapabilities = structuredClone(structural);
-    structuralWithCapabilities.catalog.code.options = {
-      hostCapabilities: {},
-    };
-    expect(() =>
-      validateCaptainSessionStructuralProjection(structuralWithCapabilities),
-    ).toThrow(
-      /options\.hostCapabilities is host-owned and cannot be persisted/,
-    );
+    expect(validated.catalog.code.artifactSchema).toBe(4);
+    expect(structural.catalog.code.artifactSchema).toBe(4);
     const retunedEffort = {
       ...execution,
       captain: {
@@ -2947,33 +1306,20 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
         {
           ...execution,
           catalog: {
-            code: { ...execution.catalog.code, artifactSchema: 1 },
+            code: { ...execution.catalog.code, artifactSchema: 3 },
           },
         },
-        /artifactSchema must be 3/,
+        /artifactSchema must be 4/,
       ],
       [
         'future artifact schema',
         {
           ...execution,
           catalog: {
-            code: { ...execution.catalog.code, artifactSchema: 4 },
+            code: { ...execution.catalog.code, artifactSchema: 5 },
           },
         },
-        /artifactSchema must be 3/,
-      ],
-      [
-        'persisted host capabilities',
-        {
-          ...execution,
-          catalog: {
-            code: {
-              ...execution.catalog.code,
-              options: { hostCapabilities: {} },
-            },
-          },
-        },
-        /options\.hostCapabilities is host-owned and cannot be persisted/,
+        /artifactSchema must be 4/,
       ],
       [
         'extra roster member',
@@ -3004,40 +1350,29 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       }),
     ).toThrow(/does not reproduce/);
     expect(() =>
-      validateCaptainSessionRecord(releasedSchema2Record()),
-    ).toThrow(/incompatible root-owned player identity/);
+      validateCaptainSessionRecord({ ...settledRecord(), schemaVersion: 7 }),
+    ).toThrow(/schemaVersion must be 8/);
   });
 
-  it('rejects an internally inconsistent fresh uncertain boundary', () => {
-    const retuned = executionProjection({ captainModel: 'different' });
+  it('rejects an uncertain boundary with no settled turn before it', () => {
     expect(() =>
       validateCaptainSessionRecord(
-        freshUncertainRecord({
-          uncertain: {
-            ...freshUncertainRecord().uncertain,
-            attemptedExecutionProjection: retuned,
-          },
+        uncertainRecord({
+          uncertain: { ...uncertainRecord().uncertain, baseUpdatedAt: null },
         }),
       ),
-    ).toThrow(/baseline and attempted execution projections must match/);
-
-    const execution = executionProjection();
-    expect(() =>
-      validateCaptainSessionRecord(
-        freshUncertainRecord({ snapshot: shellSnapshot(execution, 1) }),
-      ),
-    ).toThrow(/initialized turn-zero shell snapshot/);
+    ).toThrow(/baseUpdatedAt/);
   });
 
   it('rejects a continued marker whose baseline is not after creation', () => {
     const execution = executionProjection();
     expect(() =>
       validateCaptainSessionRecord({
-        ...freshUncertainRecord(),
+        ...uncertainRecord(),
         updatedAt: '2026-08-11T21:00:00.002Z',
         snapshot: shellSnapshot(execution, 1),
         uncertain: {
-          ...freshUncertainRecord().uncertain,
+          ...uncertainRecord().uncertain,
           baseUpdatedAt: '2026-08-11T21:00:00.000Z',
           markedAt: '2026-08-11T21:00:00.002Z',
         },
@@ -3108,7 +1443,7 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       attemptedExecutionProjection: initialExecution,
     });
     expect(uncertain).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 8,
       kind: 'captain-session',
       state: 'uncertain',
       sessionId,
@@ -3117,7 +1452,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
         baseUpdatedAt: initialized.updatedAt,
         input: '  exact input\n',
         attemptId: attempt1,
-        attemptNumber: 1,
         attemptedExecutionProjection: { schemaVersion: 2 },
       },
     });
@@ -3125,7 +1459,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     const firstSettled = await firstLease.settle({
       attemptId: attempt1,
       snapshot: shellSnapshot(initialExecution, 1),
-      unresolvedEffects: [],
       retentionUpdates: [
         {
           kind: 'retain',
@@ -3175,7 +1508,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     );
     expect(continued.uncertain).toMatchObject({
       baseUpdatedAt: firstSettled.updatedAt,
-      attemptNumber: 1,
       attemptedExecutionProjection: {
         captain: { model: { kind: 'value', value: 'captain-current' } },
         players: [
@@ -3190,7 +1522,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     expect(retried.uncertain).toMatchObject({
       input: 'continued',
       attemptId: attempt3,
-      attemptNumber: 2,
       baseUpdatedAt: firstSettled.updatedAt,
     });
     expect(retried.retainedGenerations).toEqual(
@@ -3218,40 +1549,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await collisionLease.release();
   });
 
-  it('retries and settles a historical never-settled uncertain record', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = executionProjection();
-    await writeRecordFixture(sessionsDir, freshUncertainRecord());
-    const store = fixedStore(sessionsDir, tokenO);
-    const lease = await store.acquire(sessionId);
-
-    const retried = await lease.beginRetry({
-      expectedAttemptId: attempt1,
-      nextAttemptId: attempt2,
-    });
-    expect(retried.uncertain).toMatchObject({
-      baseUpdatedAt: null,
-      input: 'fresh input',
-      attemptId: attempt2,
-      attemptNumber: 2,
-    });
-    const settled = await lease.settle({
-      attemptId: attempt2,
-      snapshot: shellSnapshot(execution, 1),
-      unresolvedEffects: [],
-      retentionUpdates: [],
-    });
-    expect(settled).toMatchObject({
-      schemaVersion: 6,
-      state: 'settled',
-      sessionId,
-      createdAt: '2026-08-11T21:00:00.000Z',
-      retainedGenerations: {},
-    });
-    expect(settled).not.toHaveProperty('uncertain');
-    await lease.release();
-  });
-
   it('replaces and clears one retained generation without disturbing another root', async () => {
     const { sessionsDir } = await fixtureDir();
     const store = fixedStore(sessionsDir, tokenO);
@@ -3266,7 +1563,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     const first = await lease.settle({
       attemptId: attempt1,
       snapshot: shellSnapshot(execution, 1),
-      unresolvedEffects: [],
       retentionUpdates: [
         {
           kind: 'retain',
@@ -3297,7 +1593,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     const replaced = await lease.settle({
       attemptId: attempt2,
       snapshot: shellSnapshot(execution, 2),
-      unresolvedEffects: [],
       retentionUpdates: [
         {
           kind: 'retain',
@@ -3319,7 +1614,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     const cleared = await lease.settle({
       attemptId: attempt3,
       snapshot: shellSnapshot(execution, 3),
-      unresolvedEffects: [],
       retentionUpdates: [
         { kind: 'clear', rootPlaybookId: 'code' },
       ],
@@ -3330,9 +1624,9 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.release();
   });
 
-  it.each(['member-less schema 6', 'explicitly empty'] as const)(
-    'selects the newest settled same-cwd %s predecessor without older fallback',
-    async (shape) => {
+  it(
+    'selects the newest settled same-cwd predecessor, empty as it is, without older fallback',
+    async () => {
       const { sessionsDir } = await fixtureDir();
       const olderId = adoptionSessionId(1);
       const emptyId = adoptionSessionId(2);
@@ -3348,9 +1642,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
         retainedGenerations: {},
         updatedAt: '2026-08-11T21:00:00.040Z',
       });
-      if (shape === 'member-less schema 6') {
-        delete empty.retainedGenerations;
-      }
       const uncertain = freshAdoptionTargetRecord({
         id: uncertainId,
         state: 'uncertain',
@@ -3646,7 +1937,7 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await writeFile(
       join(sessionsDir, `${legacyId}.json`),
       `${JSON.stringify(
-        releasedSchema2Record({ sessionId: legacyId }),
+        earlierRecord(2, { sessionId: legacyId }),
       )}\n`,
       { mode: 0o600 },
     );
@@ -3851,7 +2142,7 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     const legacyPath = await writeRecordFixture(sessionsDir, retainedSettledRecord({
       id: legacyId, updatedAt: '2026-08-11T21:00:00.060Z',
     }));
-    const manifest = await readFixtureManifest(legacyPath);
+    const manifest = { ...await readFixtureManifest(legacyPath), schemaVersion: 7 };
     const replay = await readFixtureReplay(join(sessionsDir, `${legacyId}.replay.json`));
     await writeFile(legacyPath, JSON.stringify(manifest), { mode: 0o600 });
     await writeFile(join(sessionsDir, `${legacyId}.records.jsonl`), replay, { mode: 0o600 });
@@ -3883,6 +2174,35 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       expect(await readFile(olderPath)).toEqual(olderBytes);
     } finally { await lease.release(); }
   });
+
+  it.each(['settled', 'uncertain'] as const)(
+    'declines older adoption past a newer %s session an earlier Playbook saved (DR-128)',
+    async (state) => {
+      const { sessionsDir } = await fixtureDir();
+      const olderId = adoptionSessionId(73);
+      const earlierId = adoptionSessionId(74);
+      const targetId = adoptionSessionId(75);
+      const olderPath = await writeRecordFixture(sessionsDir, retainedSettledRecord({
+        id: olderId, updatedAt: '2026-08-11T21:00:00.020Z',
+      }));
+      const earlierPath = await writeRecordFixture(sessionsDir, state === 'settled'
+        ? retainedSettledRecord({ id: earlierId, updatedAt: '2026-08-11T21:00:00.060Z' })
+        : freshAdoptionTargetRecord({ id: earlierId, state, timestamp: '2026-08-11T21:00:00.060Z' }));
+      await writeFixtureFile(earlierPath, `${JSON.stringify({ ...await readFixtureManifest(earlierPath), schemaVersion: 7 })}\n`, { mode: 0o600 });
+      const before = await Promise.all([olderPath, earlierPath].map((path) => readFile(path)));
+      const store = sequencedStore(sessionsDir, 73);
+      const target = freshAdoptionTargetRecord({ id: targetId });
+      const lease = await store.acquire(targetId);
+      const initialized = await lease.initializeSettledWithPredecessor({
+        cwd: target.cwd, structuralProjection: target.structuralProjection,
+        executionProjection: target.lastAppliedExecutionProjection, snapshot: target.snapshot,
+      });
+      expect(initialized.retainedGenerations).toEqual({});
+      expect(Date.parse(initialized.updatedAt)).toBeGreaterThan(Date.parse('2026-08-11T21:00:00.060Z'));
+      await lease.release();
+      expect(await Promise.all([olderPath, earlierPath].map((path) => readFile(path)))).toEqual(before);
+    },
+  );
 
   it.each(['malformed', 'unknown schema', 'unsafe'] as const)(
     'reports a %s canonical record and declines older adoption during fresh discovery',
@@ -3968,14 +2288,11 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       id: sourceId,
       updatedAt: '2026-08-11T21:00:00.060Z',
     });
-    const olderLegacy = legacyRecord(
-      retainedSettledRecord({
-        id: olderLegacyId,
-        updatedAt: '2026-08-11T21:00:00.040Z',
-      }),
-      3,
-    );
-    const foreignLegacy = releasedSchema2Record({
+    const olderLegacy = earlierRecord(3, {
+      sessionId: olderLegacyId,
+      updatedAt: '2026-08-11T21:00:00.040Z',
+    });
+    const foreignLegacy = earlierRecord(2, {
       sessionId: foreignLegacyId,
       cwd: join(process.cwd(), 'other-working-directory'),
       updatedAt: '2026-08-11T21:00:00.080Z',
@@ -4028,272 +2345,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
         },
       ]),
     );
-    await lease.release();
-  });
-
-  it('does not adopt retained generations from a pre-effect schema-4 record', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const sourceId = adoptionSessionId(10);
-    const targetId = adoptionSessionId(11);
-    const olderId = adoptionSessionId(12);
-    const sourceExecution = retentionExecutionProjection();
-    const targetExecution = retentionExecutionProjection({
-      playerId: 'replacement.coder',
-    });
-    const retainedGenerations = {
-      code: retainedCodeGeneration(),
-      review: retainedReviewGeneration(),
-    };
-    const source = legacyRecord(
-      retainedSettledRecord({
-        id: sourceId,
-        execution: sourceExecution,
-        retainedGenerations,
-        updatedAt: '2026-08-11T21:00:00.040Z',
-      }),
-      4,
-    );
-    const target = freshAdoptionTargetRecord({
-      id: targetId,
-      execution: targetExecution,
-    });
-    await mkdir(sessionsDir, { recursive: true, mode: 0o700 });
-    await chmod(sessionsDir, 0o700);
-    const sourcePath = join(sessionsDir, `${sourceId}.json`);
-    await writeFile(sourcePath, `${JSON.stringify(source)}\n`, { mode: 0o600 });
-    await chmod(sourcePath, 0o600);
-    const sourceBytes = await readFile(sourcePath, 'utf8');
-    const olderPath = await writeRecordFixture(
-      sessionsDir,
-      retainedSettledRecord({
-        id: olderId,
-        updatedAt: '2026-08-11T21:00:00.005Z',
-      }),
-    );
-    const olderBytes = await readFile(olderPath, 'utf8');
-
-    const store = sequencedStore(sessionsDir, 10);
-    const lease = await store.acquire(targetId);
-    const legacyRecords: unknown[] = [];
-    const targetAfter = await lease.initializeSettledWithPredecessor({
-      cwd: target.cwd,
-      structuralProjection: target.structuralProjection,
-      executionProjection: target.lastAppliedExecutionProjection,
-      snapshot: target.snapshot,
-      onLegacyRecord: (record: unknown) => legacyRecords.push(record),
-    });
-    expect(Object.isFrozen(targetAfter)).toBe(true);
-    expect(targetAfter.retainedGenerations).toEqual({});
-    expect(Date.parse(targetAfter.updatedAt)).toBeGreaterThan(
-      Date.parse(source.updatedAt),
-    );
-    // DR-111: an earlier record is unsupported storage that keeps its stated
-    // place in the predecessor order, so adoption declines past it.
-    expect(legacyRecords).toEqual([
-      {
-        sessionId: sourceId,
-        path: sourcePath,
-        schemaVersion: 4,
-        reason: expect.stringMatching(/storage schema 4 is unsupported/),
-      },
-    ]);
-    expect(await readFile(sourcePath, 'utf8')).toBe(sourceBytes);
-    expect(await readFile(olderPath, 'utf8')).toBe(olderBytes);
-    expect((await store.read(olderId)).retainedGenerations).not.toEqual({});
-    await expect(store.read(sourceId)).rejects.toThrow(
-      /storage schema 4 is unsupported/,
-    );
-    await lease.release();
-    expect((await sequencedStore(sessionsDir, 20).latest()).sessionId).toBe(
-      targetId,
-    );
-  });
-
-  it('moves retained ledger checkpoints without moving settlement evidence', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const sourceId = adoptionSessionId(70);
-    const targetId = adoptionSessionId(71);
-    const execution = retentionSchema3ExecutionProjection();
-    const authoritativeLedger = startedEffectLedger();
-    const unresolvedEffects = [
-      {
-        classification: 'incomplete',
-        baselineHead: 'a'.repeat(40),
-      },
-    ];
-    const generation = retainedCodeGeneration();
-    const generationBytes = JSON.stringify(generation);
-    const sourceSnapshot = {
-      ...shellSnapshot(execution, 1, 'source-with-ledger'),
-      effectLedger: authoritativeLedger,
-      lastAction: 'runtime',
-    };
-    const settledAbandonment = {
-      phase: 'final',
-      attemptId: attempt3,
-      rootPlaybookId: 'review',
-      unresolvedEffects,
-    };
-    const source = settledRecord({
-      sessionId: sourceId,
-      createdAt: '2026-08-11T21:00:00.000Z',
-      updatedAt: '2026-08-11T21:00:00.040Z',
-      structuralProjection: projectCaptainSessionStructure(execution),
-      lastAppliedExecutionProjection: execution,
-      snapshot: sourceSnapshot,
-      effectLedger: authoritativeLedger,
-      unresolvedEffects,
-      retainedGenerations: { code: generation },
-      settledAbandonment,
-    });
-    const target = freshAdoptionTargetRecord({
-      id: targetId,
-      execution,
-    });
-    await writeRecordFixture(sessionsDir, source);
-
-    const store = sequencedStore(sessionsDir, 70);
-    const lease = await store.acquire(targetId);
-    const targetAfter = await lease.initializeSettledWithPredecessor({
-      cwd: target.cwd,
-      structuralProjection: target.structuralProjection,
-      executionProjection: target.lastAppliedExecutionProjection,
-      snapshot: target.snapshot,
-    });
-    const sourceAfter = await store.read(sourceId);
-
-    expect(sourceAfter).toMatchObject({
-      sessionId: sourceId,
-      effectLedger: authoritativeLedger,
-      snapshot: { effectLedger: authoritativeLedger },
-      unresolvedEffects,
-      retainedGenerations: {},
-      settledAbandonment,
-    });
-    expect(targetAfter).toMatchObject({
-      sessionId: targetId,
-      effectLedger: authoritativeLedger,
-      snapshot: { effectLedger: authoritativeLedger },
-      unresolvedEffects: [],
-      retainedGenerations: { code: generation },
-    });
-    expect(targetAfter).not.toHaveProperty('settledAbandonment');
-    expect(JSON.stringify(targetAfter.retainedGenerations.code)).toBe(
-      generationBytes,
-    );
-    expect(targetAfter.retainedGenerations.code.effectLedger).toEqual(
-      effectLedger(),
-    );
-    expect(
-      targetAfter.retainedGenerations.code.frames[0].runtime.effectLedger,
-    ).toEqual(effectLedger());
-    expect(validateCaptainSessionRecord(targetAfter)).toEqual(targetAfter);
-    await lease.release();
-  });
-
-  it.each([
-    ['names', true],
-    ['reads by the legacy rule', false],
-  ] as const)(
-    'transfers the reported evidence the source snapshot %s to the target turn-zero mirror (playbook-cli-53)',
-    async (_label, explicit) => {
-      const { sessionsDir } = await fixtureDir();
-      const sourceId = adoptionSessionId(80 + (explicit ? 0 : 2));
-      const targetId = adoptionSessionId(81 + (explicit ? 0 : 2));
-      const execution = retentionSchema3ExecutionProjection();
-      const authoritativeLedger = completedUnchangedEffectLedger();
-      const boundaryId = authoritativeLedger.boundaries[0]!.boundaryId;
-      const reported = { boundaries: [boundaryId], operations: [], named: [] };
-      const { reportedEvidence: _omitted, ...base } = shellSnapshot(
-        execution,
-        1,
-        'source-reported',
-      ) as Record<string, unknown>;
-      const sourceSnapshot = {
-        ...base,
-        effectLedger: authoritativeLedger,
-        lastAction: 'runtime',
-        ...(explicit ? { reportedEvidence: reported } : {}),
-      };
-      const source = settledRecord({
-        sessionId: sourceId,
-        createdAt: '2026-08-11T21:00:00.000Z',
-        updatedAt: '2026-08-11T21:00:00.040Z',
-        structuralProjection: projectCaptainSessionStructure(execution),
-        lastAppliedExecutionProjection: execution,
-        snapshot: sourceSnapshot,
-        effectLedger: authoritativeLedger,
-        retainedGenerations: { code: retainedCodeGeneration() },
-      });
-      const target = freshAdoptionTargetRecord({ id: targetId, execution });
-      await writeRecordFixture(sessionsDir, source);
-
-      const store = sequencedStore(sessionsDir, 80);
-      const lease = await store.acquire(targetId);
-      const targetAfter = await lease.initializeSettledWithPredecessor({
-        cwd: target.cwd,
-        structuralProjection: target.structuralProjection,
-        executionProjection: target.lastAppliedExecutionProjection,
-        snapshot: target.snapshot,
-      });
-
-      // Both forms read as the one complete boundary reported: the legacy
-      // omitted prefix stands for every boundary of the ledger.
-      expect(targetAfter.snapshot.effectLedger).toEqual(authoritativeLedger);
-      expect(targetAfter.snapshot.reportedEvidence).toEqual(reported);
-      expect((await store.read(sourceId)).snapshot.reportedEvidence).toEqual(reported);
-      expect(validateCaptainSessionRecord(targetAfter)).toEqual(targetAfter);
-      await lease.release();
-    },
-  );
-
-  it('preserves a marked generation capture mirror while record authority advances', async () => {
-    const { sessionsDir } = await fixtureDir();
-    const execution = retentionSchema3ExecutionProjection();
-    const captureLedger = startedEffectLedger();
-    const generation = fencedRetainedCodeGeneration(captureLedger);
-    const generationBytes = JSON.stringify(generation);
-    const record = retainedSettledRecord({
-      id: sessionId,
-      execution,
-      retainedGenerations: { code: generation },
-      ledger: captureLedger,
-    });
-    await writeRecordFixture(sessionsDir, record);
-
-    const store = fixedStore(sessionsDir, tokenO);
-    const lease = await store.acquire(sessionId);
-    await lease.beginTurn({
-      input: 'advance authority without selecting the retained generation',
-      attemptId: attempt1,
-      attemptedExecutionProjection: execution,
-    });
-    const boundary = captureLedger.boundaries[0]!;
-    const completedBoundary = {
-      ...boundary,
-      after: boundary.baseline,
-      physicalReceipt: {
-        classification: 'unchanged',
-        baseline: boundary.baseline,
-        after: boundary.baseline,
-      },
-    };
-    const advanced = await lease.writeEffectLedger(effectAuthority(execution), [
-      {
-        kind: 'replace-boundaries',
-        replacements: [{ expected: boundary, next: completedBoundary }],
-      },
-    ]);
-
-    expect(advanced).toEqual(completedUnchangedEffectLedger());
-    const persisted = await lease.read();
-    expect(persisted.effectLedger).toEqual(advanced);
-    expect(JSON.stringify(persisted.retainedGenerations.code)).toBe(
-      generationBytes,
-    );
-    expect(
-      persisted.retainedGenerations.code.frames[0].runtime.effectLedger,
-    ).toEqual(captureLedger);
     await lease.release();
   });
 
@@ -4557,14 +2608,14 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       ).rejects.toThrow(/cannot (?:clear|install) Captain session adoption/);
 
       const sourceAfterBytes = await readFile(sourcePath, 'utf8');
-      const sourceAfter = validateCaptainSessionRecord(
+      const sourceAfter = recoveryFromManifest(
         await decodeFixtureManifest(sourceAfterBytes, sourcePath),
       );
       let targetAfter;
       let targetAfterBytes;
       try {
         targetAfterBytes = await readFile(targetPath, 'utf8');
-        targetAfter = validateCaptainSessionRecord(
+        targetAfter = recoveryFromManifest(
           await decodeFixtureManifest(targetAfterBytes, targetPath),
         );
       } catch (error: any) {
@@ -4607,16 +2658,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       retainedGenerations: { code: retainedCodeGeneration() },
     });
     const mutations: Array<[string, (value: any) => void]> = [
-      ['missing generation ledger checkpoint', (value) => {
-        delete value.retainedGenerations.code.effectLedger;
-      }],
-      ['generation ledger ahead of record authority', (value) => {
-        value.retainedGenerations.code.effectLedger.revision = 1;
-      }],
-      ['frame with a divergent generation ledger mirror', (value) => {
-        value.retainedGenerations.code.frames[0].runtime.effectLedger.revision =
-          1;
-      }],
       ['unknown root', (value) => {
         value.retainedGenerations.unknown = value.retainedGenerations.code;
         delete value.retainedGenerations.code;
@@ -4669,174 +2710,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       ).toThrow();
     }
 
-    const schema3Execution = retentionSchema3ExecutionProjection();
-    const authoritativeLedger = startedEffectLedger();
-    const schema3Base = settledRecord({
-      structuralProjection: projectCaptainSessionStructure(schema3Execution),
-      lastAppliedExecutionProjection: schema3Execution,
-      snapshot: {
-        ...shellSnapshot(schema3Execution, 1),
-        effectLedger: authoritativeLedger,
-      },
-      effectLedger: authoritativeLedger,
-      retainedGenerations: { code: retainedCodeGeneration() },
-    });
-    expect(validateCaptainSessionRecord(schema3Base)).toMatchObject({
-      retainedGenerations: {
-        code: { effectLedger: effectLedger() },
-      },
-    });
-    const divergentSchema3Mirror = structuredClone(schema3Base);
-    divergentSchema3Mirror.retainedGenerations.code.frames[0].runtime.effectLedger =
-      authoritativeLedger;
-    expect(() =>
-      validateCaptainSessionRecord(divergentSchema3Mirror),
-    ).toThrow(/retained-generation checkpoint/);
-    const incompleteCheckpoint = structuredClone(schema3Base);
-    incompleteCheckpoint.retainedGenerations.code.effectLedger =
-      authoritativeLedger;
-    incompleteCheckpoint.retainedGenerations.code.frames[0].runtime.effectLedger =
-      authoritativeLedger;
-    expect(() =>
-      validateCaptainSessionRecord(incompleteCheckpoint),
-    ).toThrow(/contains an incomplete physical boundary/);
-
-    const fencedBase = settledRecord({
-      structuralProjection: projectCaptainSessionStructure(schema3Execution),
-      lastAppliedExecutionProjection: schema3Execution,
-      snapshot: {
-        ...shellSnapshot(schema3Execution, 1),
-        effectLedger: authoritativeLedger,
-      },
-      effectLedger: authoritativeLedger,
-      retainedGenerations: {
-        code: fencedRetainedCodeGeneration(authoritativeLedger),
-      },
-    });
-    const validatedFenced = validateCaptainSessionRecord(fencedBase);
-    expect(validatedFenced.retainedGenerations.code).toMatchObject({
-      effectLedger: effectLedger(),
-      retainedEffectReconciliation: {
-        sourceGenerationId: frameRuntimeId,
-      },
-    });
-    expect(
-      validatedFenced.retainedGenerations.code.frames[0].runtime,
-    ).toMatchObject({
-      effectLedger: authoritativeLedger,
-      retainedEffectSourceSessionId: frameRuntimeId,
-      retainedEffectReconciliation: {
-        sourceSessionId: frameRuntimeId,
-        checkpoint: effectLedger(),
-      },
-    });
-    const laterAuthoritativeLedger = completedUnchangedEffectLedger();
-    const advancedFencedBase = structuredClone(fencedBase);
-    advancedFencedBase.effectLedger = laterAuthoritativeLedger;
-    advancedFencedBase.snapshot.effectLedger = laterAuthoritativeLedger;
-    const advancedFencedBytes = JSON.stringify(advancedFencedBase);
-    const validatedAdvancedFence = validateCaptainSessionRecord(
-      advancedFencedBase,
-    );
-    expect(JSON.stringify(advancedFencedBase)).toBe(advancedFencedBytes);
-    expect(validatedAdvancedFence.effectLedger).toEqual(
-      laterAuthoritativeLedger,
-    );
-    expect(
-      validatedAdvancedFence.retainedGenerations.code.frames[0].runtime
-        .effectLedger,
-    ).toEqual(authoritativeLedger);
-
-    const allSchema3Execution: any = structuredClone(schema3Execution);
-    allSchema3Execution.catalog.review.artifactSchema = 3;
-    const commonMirrorGeneration: any =
-      fencedRetainedCodeGeneration(authoritativeLedger);
-    commonMirrorGeneration.frames[1].runtime.effectLedger =
-      authoritativeLedger;
-    commonMirrorGeneration.frames[1].runtime.retainedEffectSourceSessionId =
-      childFrameRuntimeId;
-    commonMirrorGeneration.frames[1].runtime.retainedEffectReconciliation = {
-      sourceSessionId: childFrameRuntimeId,
-      checkpoint: effectLedger(),
-    };
-    const commonMirrorBase = settledRecord({
-      structuralProjection: projectCaptainSessionStructure(
-        allSchema3Execution,
-      ),
-      lastAppliedExecutionProjection: allSchema3Execution,
-      snapshot: {
-        ...shellSnapshot(allSchema3Execution, 1),
-        effectLedger: laterAuthoritativeLedger,
-      },
-      effectLedger: laterAuthoritativeLedger,
-      retainedGenerations: { code: commonMirrorGeneration },
-    });
-    expect(validateCaptainSessionRecord(commonMirrorBase)).toMatchObject({
-      retainedGenerations: {
-        code: {
-          frames: [
-            { runtime: { effectLedger: authoritativeLedger } },
-            { runtime: { effectLedger: authoritativeLedger } },
-          ],
-        },
-      },
-    });
-    const divergentMarkedMirrors = structuredClone(commonMirrorBase);
-    divergentMarkedMirrors.retainedGenerations.code.frames[1].runtime.effectLedger =
-      laterAuthoritativeLedger;
-    expect(() =>
-      validateCaptainSessionRecord(divergentMarkedMirrors),
-    ).toThrow(/marked generation capture mirror/);
-
-    const unmarkedGeneration: any = retainedReviewGeneration();
-    unmarkedGeneration.retainedEffectReconciliation = {
-      sourceGenerationId: reviewRootRuntimeId,
-    };
-    const unmarkedFence = settledRecord({
-      structuralProjection: projectCaptainSessionStructure(schema3Execution),
-      lastAppliedExecutionProjection: schema3Execution,
-      snapshot: {
-        ...shellSnapshot(schema3Execution, 1),
-        effectLedger: authoritativeLedger,
-      },
-      effectLedger: authoritativeLedger,
-      retainedGenerations: { review: unmarkedGeneration },
-    });
-    expect(() => validateCaptainSessionRecord(unmarkedFence)).toThrow(
-      /inconsistent with its schema-3 frame markers/,
-    );
-
-    const fencedMutations: Array<[string, (value: any) => void]> = [
-      ['mismatched source generation', (value) => {
-        value.retainedGenerations.code.retainedEffectReconciliation
-          .sourceGenerationId = childFrameRuntimeId;
-      }],
-      ['mismatched runtime checkpoint', (value) => {
-        value.retainedGenerations.code.frames[0].runtime
-          .retainedEffectReconciliation.checkpoint = authoritativeLedger;
-      }],
-      ['missing schema-3 frame marker', (value) => {
-        delete value.retainedGenerations.code.frames[0].runtime
-          .retainedEffectReconciliation;
-      }],
-      ['stale marked schema-3 mirror', (value) => {
-        value.retainedGenerations.code.frames[0].runtime.effectLedger =
-          effectLedger();
-      }],
-      ['extra frame marker', (value) => {
-        value.retainedGenerations.code.frames[1].runtime
-          .retainedEffectReconciliation.sourceSessionId = frameRuntimeId;
-      }],
-    ];
-    for (const [label, mutate] of fencedMutations) {
-      const candidate = structuredClone(fencedBase);
-      mutate(candidate);
-      expect(
-        () => validateCaptainSessionRecord(candidate),
-        label,
-      ).toThrow();
-    }
-
     const { sessionsDir } = await fixtureDir();
     const store = fixedStore(sessionsDir, tokenO);
     const lease = await store.acquire(sessionId);
@@ -4850,7 +2723,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       lease.settle({
         attemptId: attempt1,
         snapshot: shellSnapshot(execution, 1),
-        unresolvedEffects: [],
         retentionUpdates: [
           { kind: 'clear', rootPlaybookId: 'unknown' },
         ],
@@ -4879,7 +2751,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
         lease.settle({
           attemptId: attempt1,
           snapshot: shellSnapshot(execution, 1),
-          unresolvedEffects: [],
           retentionUpdates,
         }),
       ).rejects.toThrow();
@@ -4890,17 +2761,79 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.release();
   });
 
-  it('deletes a never-settled fresh marker and validates the exact union', async () => {
+  it('discards a turn only while it recorded no step (recovery-32)', async () => {
     const { sessionsDir } = await fixtureDir();
-    const store = fixedStore(sessionsDir, tokenO);
-    const lease = await store.acquire(sessionId);
-    await writeRecordFixture(sessionsDir, freshUncertainRecord());
-    const uncertain = await lease.read();
-    expect(validateCaptainSessionRecord(uncertain)).toEqual(uncertain);
-    await lease.discard({ attemptId: attempt1 });
-    await expect(store.read(sessionId)).rejects.toThrow(/does not exist/);
-    await lease.release();
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const execution = executionProjection();
+    const settled = await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    const step = {
+      id: '60000000-0000-4000-8000-0000000000c1', kind: 'script',
+      stateId: 'validate', runtimeSessionId: frameRuntimeId, playbookId: 'code',
+    };
 
+    // A position alone is no recorded work: the turn may still be discarded.
+    await lease.beginTurn({ input: 'nothing ran', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null });
+    expect(isUncertainTurnDiscardable(await lease.read())).toBe(true);
+    const discarded = await lease.discard({ attemptId: attempt1 });
+    expect(discarded).toMatchObject({ state: 'settled', updatedAt: settled.updatedAt, snapshot: settled.snapshot });
+
+    // A step's start is recorded before its work, and is enough to refuse.
+    await lease.beginTurn({ input: 'a script ran', attemptId: attempt2, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null, step });
+    const recorded = await lease.read();
+    expect(isUncertainTurnDiscardable(recorded)).toBe(false);
+    await expect(lease.discard({ attemptId: attempt2 })).rejects.toThrow(/Recorded work must be restored/);
+    expect(await lease.read()).toEqual(recorded);
+    await lease.release();
+  });
+
+  it('settles a turn, its retained roots and the end of its journal in one manifest write', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const recordPath = join(sessionsDir, `${sessionId}.json`);
+    let published = 0;
+    const store = fixedStore(sessionsDir, tokenO, {
+      fsOps: {
+        async rename(from: string, to: string) {
+          if (to === recordPath) published += 1;
+          await rename(from, to);
+        },
+      },
+    });
+    const lease = await store.acquire(sessionId);
+    const execution = retentionExecutionProjection();
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    await lease.beginTurn({ input: 'work', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null, step: {
+      id: '60000000-0000-4000-8000-0000000000c2', kind: 'script',
+      stateId: 'validate', runtimeSessionId: frameRuntimeId, playbookId: 'code',
+    } });
+    published = 0;
+    const settled = await lease.settle({
+      attemptId: attempt1,
+      snapshot: shellSnapshot(execution, 1),
+      retentionUpdates: [
+        { kind: 'retain', rootPlaybookId: 'code', generation: retainedCodeGeneration() },
+      ],
+    });
+    expect(published).toBe(1);
+    expect(settled).not.toHaveProperty('uncertain');
+    expect(await store.read(sessionId)).toEqual(settled);
+    await lease.release();
+  });
+
+  it('validates the exact union of settled and uncertain records', () => {
+    expect(validateCaptainSessionRecord(uncertainRecord())).toMatchObject({ state: 'uncertain' });
+    for (const field of ['effectLedger', 'unresolvedEffects', 'settledAbandonment']) {
+      expect(() =>
+        validateCaptainSessionRecord({ ...settledRecord(), [field]: [] }),
+      ).toThrow(/unknown field/);
+    }
+    expect(() =>
+      validateCaptainSessionRecord(uncertainRecord({
+        uncertain: { ...uncertainRecord().uncertain, attemptNumber: 1 },
+      })),
+    ).toThrow(/unknown field/);
     expect(() =>
       validateCaptainSessionRecord(settledRecord({ state: 'unknown' })),
     ).toThrow(/state.*not supported/);
@@ -4917,7 +2850,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
           baseUpdatedAt: '2026-08-11T21:00:00.001Z',
           input: 'work',
           attemptId: attempt1,
-          attemptNumber: 1,
           markedAt: '2026-08-11T21:00:00.009Z',
           attemptedExecutionProjection: executionProjection(),
         },
@@ -4975,7 +2907,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       lease.settle({
         attemptId: attempt2,
         snapshot: { marker: 'wrong' },
-        unresolvedEffects: [],
       }),
     ).rejects.toThrow(/attempt id changed/);
     expect((await store.read(sessionId)).state).toBe('uncertain');
@@ -4992,7 +2923,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       lease.settle({
         attemptId: attempt1,
         snapshot: { marker: 'blocked' },
-        unresolvedEffects: [],
       }),
     ).rejects.toThrow(/different token/);
     await expect(lease.release()).rejects.toThrow(/different token/);
@@ -5068,7 +2998,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await firstLease.settle({
       attemptId: attempt1,
       snapshot: shellSnapshot(execution, 1, 'settled'),
-      unresolvedEffects: [],
       retentionUpdates: [
         {
           kind: 'retain',
@@ -5104,7 +3033,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       lease.settle({
         attemptId: attempt2,
         snapshot: shellSnapshot(execution, 2, 'replacement'),
-        unresolvedEffects: [],
         retentionUpdates: [
           {
             kind: 'retain',
@@ -5201,7 +3129,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.settle({
       attemptId: attempt1,
       snapshot: shellSnapshot(execution, 1, 'first settled'),
-      unresolvedEffects: [],
       retentionUpdates: [
         {
           kind: 'retain',
@@ -5220,7 +3147,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       lease.settle({
         attemptId: attempt2,
         snapshot: shellSnapshot(execution, 2, 'replacement settled'),
-        unresolvedEffects: [],
         retentionUpdates: [
           {
             kind: 'retain',
@@ -5265,7 +3191,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
       await lease.settle({
         attemptId: attempt,
         snapshot: shellSnapshot(executionProjection(), 1, id),
-        unresolvedEffects: [],
       });
       await lease.release();
     }
@@ -5281,177 +3206,29 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await expect(store.read(secondSessionId)).rejects.toThrow(
       /contains record/,
     );
-    const releasedRecord = releasedSchema2Record({
-      sessionId: secondSessionId,
-      createdAt: wrongEmbeddedId.createdAt,
-      updatedAt: wrongEmbeddedId.updatedAt,
-      cwd: wrongEmbeddedId.cwd,
-    });
-    await writeFile(secondPath, `${JSON.stringify(releasedRecord)}\n`, 'utf8');
-    const legacyRecords: unknown[] = [];
-    expect(
-      (
-        await store.latest({
-          onLegacyRecord: (record: unknown) => legacyRecords.push(record),
-        })
-      ).sessionId,
-    ).toBe(sessionId);
-    expect(legacyRecords).toEqual([
-      {
-        sessionId: secondSessionId,
-        path: secondPath,
-        schemaVersion: 2,
-        reason: expect.stringMatching(/storage schema 2 is unsupported/),
-      },
-    ]);
-    await expect(store.read(secondSessionId)).rejects.toThrow(
-      new RegExp(`${secondSessionId}.*${secondSessionId}\\.json.*schema 2`),
-    );
-
-    const memberlessSchema3 = memberlessSchema3Record({
-      sessionId: secondSessionId,
-      createdAt: wrongEmbeddedId.createdAt,
-      updatedAt: wrongEmbeddedId.updatedAt,
-      cwd: wrongEmbeddedId.cwd,
-      structuralProjection: wrongEmbeddedId.structuralProjection,
-      lastAppliedExecutionProjection:
-        wrongEmbeddedId.lastAppliedExecutionProjection,
-      snapshot: wrongEmbeddedId.snapshot,
-    });
-    await writeFile(
-      secondPath,
-      `${JSON.stringify(memberlessSchema3)}\n`,
-      'utf8',
-    );
-    legacyRecords.length = 0;
-    expect(
-      (
-        await store.latest({
-          onLegacyRecord: (record: unknown) => legacyRecords.push(record),
-        })
-      ).sessionId,
-    ).toBe(sessionId);
-    expect(legacyRecords).toEqual([
-      {
-        sessionId: secondSessionId,
-        path: secondPath,
-        schemaVersion: 3,
-        reason: expect.stringMatching(/storage schema 3 is unsupported/),
-      },
-    ]);
-    await expect(store.read(secondSessionId)).rejects.toThrow(
-      /storage schema 3 is unsupported/,
-    );
-
-    const schema3Execution = schema3ExecutionProjection();
-    const preEffectSchema3Artifact = settledRecord({
-      sessionId: secondSessionId,
-      createdAt: wrongEmbeddedId.createdAt,
-      updatedAt: wrongEmbeddedId.updatedAt,
-      cwd: wrongEmbeddedId.cwd,
-      structuralProjection: projectCaptainSessionStructure(schema3Execution),
-      lastAppliedExecutionProjection: schema3Execution,
-      snapshot: shellSnapshot(schema3Execution, 1, secondSessionId),
-    });
-    for (const schemaVersion of [3, 4] as const) {
-      const unmigratable = legacyRecord(
-        preEffectSchema3Artifact,
-        schemaVersion,
-      );
-      await writeFile(
-        secondPath,
-        `${JSON.stringify(unmigratable)}\n`,
-        'utf8',
-      );
-      legacyRecords.length = 0;
-      expect(
-        (
-          await store.latest({
-            onLegacyRecord: (record: unknown) =>
-              legacyRecords.push(record),
-          })
-        ).sessionId,
-      ).toBe(sessionId);
-      expect(legacyRecords).toEqual([
-        {
-          sessionId: secondSessionId,
-          path: secondPath,
-          schemaVersion,
-          reason: expect.stringMatching(new RegExp(`storage schema ${schemaVersion} is unsupported`)),
-        },
-      ]);
-      await expect(store.read(secondSessionId)).rejects.toThrow(
-        new RegExp(`storage schema ${schemaVersion} is unsupported`),
-      );
-    }
-
-    const preUnresolvedEffects = preUnresolvedEffectsRecord(wrongEmbeddedId);
-    await writeFile(
-      secondPath,
-      `${JSON.stringify(preUnresolvedEffects)}\n`,
-      'utf8',
-    );
-    legacyRecords.length = 0;
-    expect(
-      (
-        await store.latest({
-          onLegacyRecord: (record: unknown) => legacyRecords.push(record),
-        })
-      ).sessionId,
-    ).toBe(sessionId);
-    expect(legacyRecords).toEqual([
-      {
-        sessionId: secondSessionId,
-        path: secondPath,
-        schemaVersion: 5,
-        reason: expect.stringMatching(/storage schema 5 is unsupported/),
-      },
-    ]);
-    await expect(store.read(secondSessionId)).rejects.toThrow(
-      /storage schema 5 is unsupported/,
-    );
-
-    await writeFile(
-      secondPath,
-      `${JSON.stringify({ ...validateCaptainSessionRecord(wrongEmbeddedId), schemaVersion: 5 })}\n`,
-      'utf8',
-    );
-    legacyRecords.length = 0;
-    expect(
-      (
-        await store.latest({
-          onLegacyRecord: (record: unknown) => legacyRecords.push(record),
-        })
-      ).sessionId,
-    ).toBe(sessionId);
-    expect(legacyRecords).toEqual([
-      {
-        sessionId: secondSessionId,
-        path: secondPath,
-        schemaVersion: 5,
-        reason: expect.stringMatching(/storage schema 5 is unsupported/),
-      },
-    ]);
-    await expect(store.read(secondSessionId)).rejects.toThrow(
-      /storage schema 5 is unsupported/,
-    );
-
-    const malformedUnmigratable = legacyRecord(
-      preEffectSchema3Artifact,
-    );
-    malformedUnmigratable.snapshot.captain.runtime.schemaVersion = 2;
-    await writeFile(
-      secondPath,
-      `${JSON.stringify(malformedUnmigratable)}\n`,
-      'utf8',
-    );
-    legacyRecords.length = 0;
     // DR-111: an earlier format is not validated; its stated summary alone
     // reports it, and one without a summary fails closed.
-    expect((await store.latest({
-      onLegacyRecord: (record: unknown) => legacyRecords.push(record),
-    })).sessionId).toBe(sessionId);
-    expect(legacyRecords).toHaveLength(1);
+    for (const schemaVersion of [2, 3, 4, 5, 6]) {
+      await writeFile(secondPath, `${JSON.stringify(earlierRecord(schemaVersion, {
+        sessionId: secondSessionId,
+        createdAt: wrongEmbeddedId.createdAt,
+        updatedAt: wrongEmbeddedId.updatedAt,
+        cwd: wrongEmbeddedId.cwd,
+      }))}\n`, 'utf8');
+      const legacyRecords: unknown[] = [];
+      expect((await store.latest({
+        onLegacyRecord: (record: unknown) => legacyRecords.push(record),
+      })).sessionId).toBe(sessionId);
+      expect(legacyRecords).toEqual([{
+        sessionId: secondSessionId,
+        path: secondPath,
+        schemaVersion,
+        reason: expect.stringMatching(new RegExp(`storage schema ${schemaVersion} is unsupported`)),
+      }]);
+      await expect(store.read(secondSessionId)).rejects.toThrow(
+        new RegExp(`${secondSessionId}.*${secondSessionId}\\.json.*schema ${schemaVersion}`),
+      );
+    }
 
     await writeFile(secondPath, '{"schemaVersion":2}\n', 'utf8');
     await expect(store.latest()).rejects.toThrow(
@@ -5500,7 +3277,6 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.settle({
       attemptId: attempt1,
       snapshot: shellSnapshot(executionProjection(), 1, 'settled'),
-      unresolvedEffects: [],
     });
     await lease.release();
     const recordPath = join(second.sessionsDir, `${sessionId}.json`);
@@ -6179,7 +3955,6 @@ describe('lease-bound replay mutation (PBCLI-73/75/76/79/80/83)', () => {
       lease.settle({
         attemptId: attempt1,
         snapshot: shellSnapshot(execution, 1),
-        unresolvedEffects: [],
       }),
     ).resolves.toMatchObject({ state: 'settled' });
     expect(lease.streamStatus()).toEqual({
@@ -6532,7 +4307,6 @@ describe('lease-bound replay mutation (PBCLI-73/75/76/79/80/83)', () => {
       checkpointLease.settle({
         attemptId: attempt1,
         snapshot: shellSnapshot(execution, 1),
-        unresolvedEffects: [],
       }),
     ).resolves.toMatchObject({ state: 'settled' });
     expect(checkpointLease.streamStatus()).toEqual({
@@ -6700,7 +4474,7 @@ describe('writer-verified checkpoints (SP-9, SP-14)', () => {
     const readable = lease.streamStatus().lastReadableSeq;
     expect(await lease.recordContext(contextFromRecovery(await lease.read()))).toBe(secondContextSeq);
     expect(lease.streamStatus().lastReadableSeq).toBe(readable);
-    await lease.settle({ attemptId: attempt1, snapshot: shellSnapshot(second, 1), unresolvedEffects: [] });
+    await lease.settle({ attemptId: attempt1, snapshot: shellSnapshot(second, 1) });
     await expectDerived(second);
     await lease.beginTurn({ input: 'first configuration again', attemptId: attempt2, attemptedExecutionProjection: first });
     expect((await expectDerived(first)).contextSeq).toBe(firstContextSeq);
@@ -6717,18 +4491,6 @@ describe('writer-verified checkpoints (SP-9, SP-14)', () => {
     await lease.recordProgress({ snapshot: null });
     await expectDerived(first, true);
     await lease.release();
-  });
-
-  it('refuses a lease on an earlier monolithic record and leaves it unchanged (DR-111)', async () => {
-    const { sessionsDir } = await fixtureDir();
-    await mkdir(sessionsDir, { recursive: true, mode: 0o700 });
-    await chmod(sessionsDir, 0o700);
-    const recordBytes = JSON.stringify(freshUncertainRecord());
-    await writeFile(recordPathOf(sessionsDir), recordBytes, { mode: 0o600 });
-    await chmod(recordPathOf(sessionsDir), 0o600);
-    await expect(fixedStore(sessionsDir, tokenO).acquire(sessionId)).rejects.toThrow(/storage schema 6 is unsupported/);
-    expect(await readFile(recordPathOf(sessionsDir), 'utf8')).toBe(recordBytes);
-    expect((await readdir(sessionsDir)).filter((name) => name.includes('.lock'))).toEqual([]);
   });
 
   it('keeps the digest of the written bytes when a segment is corrupted during the lease, and the next open refuses (SP-9)', async () => {
@@ -7098,137 +4860,6 @@ describe('exclusive Captain session leases (PBCLI-23/24)', () => {
   });
 });
 
-describe('prior delivery in the progress journal (recovery-18, recovery-27)', () => {
-  const ownerSessionId = '80000000-0000-4000-8000-0000000000d1';
-  const rootScopeId = '80000000-0000-4000-8000-0000000000d2';
-  const childScopeId = '80000000-0000-4000-8000-0000000000d3';
-  const newScopeId = '80000000-0000-4000-8000-0000000000d4';
-  const priorDelivery = {
-    ownerSessionId,
-    path: [{ scopeId: rootScopeId, relay: true }, { scopeId: childScopeId }],
-  } as const;
-
-  async function beginLossTurn() {
-    const { sessionsDir } = await fixtureDir();
-    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
-    const execution = retentionExecutionProjection();
-    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
-    await lease.beginTurn({ input: 'start work', attemptId: attempt1, attemptedExecutionProjection: execution });
-    const [root, child] = retainedCodeGeneration().frames;
-    const snapshot = {
-      ...shellSnapshot(execution, 1),
-      mode: 'engaged.parked',
-      issuedSessionIds: [captainRuntimeId, frameRuntimeId, childFrameRuntimeId],
-      frames: [root, {
-        ...child,
-        runtime: {
-          ...child.runtime,
-          delivery: {
-            scopeId: childScopeId,
-            milestones: [{
-              key: 'review/accepted', meaning: 'Review accepted', complete: true,
-              identifiers: [{ name: 'revision', value: 'abcd' }],
-            }],
-            boundaryIds: [],
-          },
-        },
-      }],
-    };
-    await lease.settle({ attemptId: attempt1, snapshot, unresolvedEffects: [] });
-    const baseline = await lease.beginTurn({ input: 'continue work', attemptId: attempt2, attemptedExecutionProjection: execution });
-    return { sessionsDir, lease, baseline };
-  }
-
-  it('preserves a relayed witness across a result save and reopen, and replaces or clears it on snapshot writes', async () => {
-    const { sessionsDir, lease, baseline } = await beginLossTurn();
-    expect(baseline.snapshot.frames[0].runtime).not.toHaveProperty('delivery');
-    expect(baseline.snapshot.issuedSessionIds).not.toContain(ownerSessionId);
-    await lease.recordProgress({ snapshot: null, priorDelivery });
-    expect((await lease.read()).uncertain.progress).toMatchObject({ steps: [], priorDelivery });
-
-    const step = {
-      id: '60000000-0000-4000-8000-0000000000d1', kind: 'script',
-      stateId: 'validate', runtimeSessionId: ownerSessionId, playbookId: 'review',
-    };
-    await lease.recordProgress({ snapshot: null, step, priorDelivery });
-    const result = { ...step, result: { exitCode: 0 } };
-    await lease.recordProgress({ step: result });
-    await lease.release();
-
-    const store = fixedStore(sessionsDir, tokenN);
-    expect((await store.read(sessionId)).uncertain.progress).toEqual({
-      snapshot: null, positionStepId: null, steps: [result], priorDelivery,
-    });
-    const reopened = await store.acquire(sessionId);
-    const prefix = { ownerSessionId: frameRuntimeId, path: [{ scopeId: rootScopeId }] };
-    await reopened.recordProgress({ snapshot: null, priorDelivery: prefix });
-    expect((await reopened.read()).uncertain.progress.priorDelivery).toEqual(prefix);
-    await reopened.recordProgress({ snapshot: null });
-    expect((await reopened.read()).uncertain.progress).not.toHaveProperty('priorDelivery');
-    await reopened.recordProgress({ snapshot: null, priorDelivery });
-    await reopened.recordProgress({ snapshot: baseline.snapshot });
-    expect((await reopened.read()).uncertain.progress).toEqual({
-      snapshot: baseline.snapshot, positionStepId: null, steps: [result],
-    });
-    await reopened.release();
-  });
-
-  it('rejects malformed, stale and misplaced witnesses without changing progress', async () => {
-    const { lease, baseline } = await beginLossTurn();
-    const snapshot = structuredClone(baseline.snapshot);
-    snapshot.frames[1].runtime.delivery.scopeId = newScopeId;
-    await lease.recordProgress({ snapshot });
-    const saved = await lease.read();
-    const [root, child] = priorDelivery.path;
-    for (const invalid of [
-      null,
-      { path: [root, child] },
-      { ...priorDelivery, ownerSessionId: 'invalid' },
-      { ...priorDelivery, resumeToken: 'extra field' },
-      { ...priorDelivery, path: {} },
-      { ...priorDelivery, path: [] },
-      { ...priorDelivery, path: [root, child, child] },
-      { ...priorDelivery, path: [root, {}] },
-      { ...priorDelivery, path: [root, { scopeId: 'invalid' }] },
-      { ...priorDelivery, path: [root, { ...child, extra: true }] },
-      { ...priorDelivery, path: [{ scopeId: childScopeId }, { scopeId: rootScopeId }] },
-      { ...priorDelivery, path: [root, { scopeId: newScopeId }] },
-      { ...priorDelivery, path: [{ ...root, relay: false }, child] },
-      { ...priorDelivery, path: [{ ...root, relay: null }, child] },
-      { ...priorDelivery, path: [{ ...root, relay: 'true' }, child] },
-      { ...priorDelivery, path: [root] },
-      { ...priorDelivery, path: [root, { ...child, relay: true }] },
-    ]) {
-      await expect(lease.recordProgress({ snapshot: null, priorDelivery: invalid })).rejects.toThrow(/priorDelivery/);
-    }
-    await expect(lease.recordProgress({ priorDelivery })).rejects.toThrow(/priorDelivery requires snapshot: null/);
-    await expect(lease.recordProgress({ snapshot, priorDelivery })).rejects.toThrow(/priorDelivery requires snapshot: null/);
-    expect(await lease.read()).toEqual(saved);
-    await lease.recordProgress({ snapshot: null, priorDelivery });
-    expect((await lease.read()).snapshot).toEqual(baseline.snapshot);
-    await lease.release();
-  });
-
-  it('rejects malformed, stale and misplaced witnesses in a stored record on reopen', async () => {
-    const { sessionsDir, lease, baseline } = await beginLossTurn();
-    await lease.recordProgress({ snapshot: null, priorDelivery });
-    await lease.release();
-    const path = join(sessionsDir, `${sessionId}.json`);
-    const manifest = await readFixtureManifest(path);
-    const store = fixedStore(sessionsDir, tokenN);
-    for (const change of [
-      { priorDelivery: { ...priorDelivery, extra: true } },
-      { priorDelivery: { ...priorDelivery, path: [priorDelivery.path[0], { scopeId: newScopeId }] } },
-      { snapshot: baseline.snapshot },
-    ]) {
-      const invalid = structuredClone(manifest);
-      Object.assign(invalid.uncertain.progress, change);
-      await writeFixtureFile(path, `${JSON.stringify(invalid)}\n`, 'utf8');
-      await expect(store.read(sessionId)).rejects.toThrow(/priorDelivery/);
-    }
-  });
-});
-
 describe('player exchanges in the progress journal (recovery-18, call-continuation-16)', () => {
   const operationId = '70000000-0000-4000-8000-0000000000e1';
   const step = (id: string, ordinal: number, allowance: boolean) => ({
@@ -7343,10 +4974,10 @@ describe('checkpoint-bound job hints (DR-119)', () => {
     snapshot.sequences.turn = 2;
     snapshot.sequences.journal = 2;
     snapshot.journal.push({ seq: 2, turnId: 2, kind: 'boss', payload: 'try again' });
-    await lease.settle({ attemptId: attempt1, snapshot, unresolvedEffects: [] });
+    await lease.settle({ attemptId: attempt1, snapshot });
     expect(await lease.readHints()).toEqual({ jobs: hints.jobs });
     await lease.beginTurn({ input: 'no Captain call', attemptId: attempt2, attemptedExecutionProjection: execution });
-    await lease.settle({ attemptId: attempt2, snapshot, unresolvedEffects: [] });
+    await lease.settle({ attemptId: attempt2, snapshot });
     await lease.release();
     const reopened = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
     expect(await reopened.readHints()).toEqual({ jobs: hints.jobs });
@@ -7370,11 +5001,11 @@ describe('checkpoint-bound job hints (DR-119)', () => {
     await lease.beginTurn({ input: 'acknowledged result', attemptId: attempt1, attemptedExecutionProjection: execution });
     lease.acknowledgeHint('dev.coder', 'new-acknowledged-secret', frameRuntimeId);
     failHints = true;
-    await lease.settle({ attemptId: attempt1, snapshot: stale.snapshot, unresolvedEffects: [] });
+    await lease.settle({ attemptId: attempt1, snapshot: stale.snapshot });
     expect(await lease.readHints()).toEqual({ jobs: {} });
     failHints = false;
     await lease.beginTurn({ input: 'capture again', attemptId: attempt2, attemptedExecutionProjection: execution });
-    await lease.settle({ attemptId: attempt2, snapshot: stale.snapshot, unresolvedEffects: [], retentionUpdates: [
+    await lease.settle({ attemptId: attempt2, snapshot: stale.snapshot, retentionUpdates: [
       { kind: 'retain', rootPlaybookId: 'code', generation: stale.retainedGenerations.code },
     ] });
     expect(await lease.readHints()).toEqual({ jobs: {} });
@@ -7435,7 +5066,7 @@ describe('checkpoint-bound job hints (DR-119)', () => {
     await lease.clearHint('review.only', reviewRootRuntimeId);
     await lease.beginTurn({ input: 'capture stale in-memory work', attemptId: attempt1, attemptedExecutionProjection: execution });
     await lease.settle({
-      attemptId: attempt1, snapshot: stale.snapshot, unresolvedEffects: [],
+      attemptId: attempt1, snapshot: stale.snapshot,
       retentionUpdates: [{ kind: 'retain', rootPlaybookId: 'code', generation: stale.retainedGenerations.code }],
     });
     expect((await lease.readHints()).jobs[frameRuntimeId]).toEqual({ 'review.only': 'returned-child-secret' });
@@ -7458,7 +5089,7 @@ describe('checkpoint-bound job hints (DR-119)', () => {
     snapshot.playerSessions['review.only'].resumeToken = 'review-player-secret';
     snapshot.frames[0].runtime.roleResumeTokens = { coder: 'review-player-secret' };
     await lease.beginTurn({ input: 'adopt review', attemptId: attempt3, attemptedExecutionProjection: execution });
-    await lease.settle({ attemptId: attempt3, snapshot, unresolvedEffects: [], retentionUpdates: [{ kind: 'retain', rootPlaybookId: 'review', generation: adopted }] });
+    await lease.settle({ attemptId: attempt3, snapshot, retentionUpdates: [{ kind: 'retain', rootPlaybookId: 'review', generation: adopted }] });
     const moved = await lease.readHints();
     expect(moved.jobs).not.toHaveProperty(reviewRootRuntimeId);
     expect(moved.jobs[adoptedRoot]).toEqual({ 'dev.coder': 'other-job-secret' });
@@ -7468,20 +5099,18 @@ describe('checkpoint-bound job hints (DR-119)', () => {
     expect(JSON.parse(await readFile(hintPath, 'utf8')).jobs).toEqual(moved.jobs);
 
     await lease.beginTurn({ input: 'clear review', attemptId: adoptionSessionId(99), attemptedExecutionProjection: execution });
-    await lease.settle({ attemptId: adoptionSessionId(99), snapshot: shellSnapshot(execution, 2), unresolvedEffects: [], retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'review' }] });
+    await lease.settle({ attemptId: adoptionSessionId(99), snapshot: shellSnapshot(execution, 2), retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'review' }] });
     expect((await lease.readHints()).jobs).toEqual({ [frameRuntimeId]: { 'review.only': 'returned-child-secret' } });
     await lease.release();
   });
 
-  it.each(['matching v1', 'matching v1 catch-up', 'wrong checkpoint', 'wrong session', 'unknown job', 'unknown player', 'unknown field', 'blank Captain token', 'empty token'])(
+  it.each(['earlier version', 'wrong checkpoint', 'wrong session', 'unknown job', 'unknown player', 'unknown field', 'blank Captain token', 'empty token'])(
     'opens token-free work with %s hints without damaging history', async (shape) => {
       const { sessionsDir } = await fixtureDir();
       const { hintPath, hints } = await jobHintFixture(sessionsDir);
       const sidecar: any = structuredClone(hints);
-      const legacy = shape.startsWith('matching v1');
-      if (legacy) {
+      if (shape === 'earlier version') {
         sidecar.v = 1; sidecar.players = { 'dev.coder': 'unscoped-secret' }; delete sidecar.jobs;
-        if (shape === 'matching v1 catch-up') sidecar.captain = { kind: 'needsCatchUp', resume: false, afterJournalSeq: 0 };
       } else if (shape === 'wrong checkpoint') sidecar.checkpointSha256 = '0'.repeat(64);
       else if (shape === 'wrong session') sidecar.sessionId = secondSessionId;
       else if (shape === 'unknown job') sidecar.jobs[secondSessionId] = { 'dev.coder': 'unknown-root-secret' };
@@ -7492,12 +5121,12 @@ describe('checkpoint-bound job hints (DR-119)', () => {
       await writeFile(hintPath, `${JSON.stringify(sidecar)}\n`, { mode: 0o600 });
       const store = fixedStore(sessionsDir, tokenO);
       const lease = await store.acquire(sessionId);
-      expect(await lease.readHints()).toEqual({ jobs: {}, ...(legacy ? { captain: sidecar.captain } : {}) });
+      expect(await lease.readHints()).toEqual({ jobs: {} });
       const restored = await hintedLeaseRecord(lease);
       expect(restored.snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
       expect(restored.snapshot.frames[0].runtime.roleResumeTokens).toEqual({});
       expect(restored.retainedGenerations.code.playerResumeTokens ?? {}).toEqual({});
-      expect(restored.snapshot.captain.conversation).toEqual(legacy ? sidecar.captain : { kind: 'needsSeeding' });
+      expect(restored.snapshot.captain.conversation).toEqual({ kind: 'needsSeeding' });
       expect((await store.readHistory(sessionId)).damage).toBeUndefined();
       expect((await store.validate(sessionId)).resumable).toBe(true);
       await lease.release();

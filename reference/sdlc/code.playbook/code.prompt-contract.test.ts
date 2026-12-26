@@ -31,8 +31,9 @@ const ACTUAL_CONTEXT: CodeContext = {
   runResults: 'tests passed',
   callerInput: 'Implement the intent.',
   coderOutput: 'Completed the preceding phase.',
-  codeCommit: 'abc123',
-  codeCommits: ['abc123'],
+  before: `${'a'.repeat(40)} ${'b'.repeat(40)}`,
+  correctionSent: false,
+  checkResult: 'Left uncommitted: notes.txt\nCommit the work.',
   irNumber: '048',
   irTask: 'Implement task 14.',
 };
@@ -41,7 +42,7 @@ function firstInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
   return {
     stateId: 'firstPhase',
     role: 'coder',
-    sourceItem: 'CODE-1',
+    sourceItem: 'code-1',
     prompt: [
       '> Original request: <caller-input>',
       '> Run results: <run-results>',
@@ -49,14 +50,21 @@ function firstInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
       'Implement the phase.',
       'Credit every AI that contributed to this commit: Coder <coder-llm>.',
     ].join('\n'),
-    result: { directCommit: 'done' },
+    result: { directImplementation: 'done' },
     callerInput: 'line one\nline two',
     runResults: 'test one\ntest two',
     ...overrides,
   } as PlayerInput;
 }
 
+// The two phases that commit; the third Coder state is the correction.
+const PHASES = enumeratePlayerStates(codeMachine).filter(({ sourceItem }) => sourceItem !== 'code-41');
+
 describe('CODE player prompt composition', () => {
+  it('has two phases and a correction', () => {
+    expect(PHASES.map(({ sourceItem }) => sourceItem)).toEqual(['code-1', 'code-2']);
+  });
+
   it('omits the retired Commit-line response format from every phase', () => {
     for (const state of enumeratePlayerStates(codeMachine)) {
       const input = state.getInput(ACTUAL_CONTEXT);
@@ -91,12 +99,7 @@ describe('CODE player prompt composition', () => {
       ...ACTUAL_CONTEXT,
       callerInput: `${intent}\n${irRequirement}`,
     };
-    const states = enumeratePlayerStates(codeMachine);
-    expect(states.map(({ sourceItem }) => sourceItem)).toEqual([
-      'CODE-1',
-      'CODE-2',
-    ]);
-    for (const state of states) {
+    for (const state of PHASES) {
       // A state cites its item ignoring ASCII letter case (DR-108 §4).
       const body = gearsItemFor(gearsItems, state.sourceItem)?.prompt.join('\n');
       expect(body).toBeDefined();
@@ -115,23 +118,27 @@ describe('CODE player prompt composition', () => {
   });
 
   it('preserves the requested one-task IR path and standalone direct path', () => {
-    const firstPhase = enumeratePlayerStates(codeMachine).find(
-      ({ sourceItem }) => sourceItem === 'CODE-1',
-    );
-    expect(firstPhase).toBeDefined();
-    const prompt = composePlayerPrompt(firstPhase!.getInput(ACTUAL_CONTEXT), promptIdentity);
+    const prompt = composePlayerPrompt(PHASES[0]!.getInput(ACTUAL_CONTEXT), promptIdentity);
     expect(prompt).toContain('For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.');
     expect(prompt).toContain('use the fewest tasks the request needs, size each to one commit');
     expect(prompt).toContain('Name the required checks in Verification as runnable commands or reproducible procedures.');
   });
 
+  it('sends Coder back with the reason of the refused check and nothing else', () => {
+    const correction = enumeratePlayerStates(codeMachine).find(({ sourceItem }) => sourceItem === 'code-41')!;
+    expect(composePlayerPrompt(correction.getInput(ACTUAL_CONTEXT), promptIdentity)).toBe(
+      gearsItemFor(gearsItems, 'code-41')!.prompt.join('\n')
+        .replace('<check-result>', 'Left uncommitted: notes.txt\n> Commit the work.'),
+    );
+  });
+
   it('delivers scope, simplicity, verification and pre-existing change instructions in both phases', () => {
-    for (const state of enumeratePlayerStates(codeMachine)) {
+    for (const state of PHASES) {
       const prompt = composePlayerPrompt(state.getInput(ACTUAL_CONTEXT), promptIdentity);
       for (const requirement of [
         'The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.',
         'Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.',
-        "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them",
+        'What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted.',
         'ask one question naming the affected paths and the alternatives before acting on them',
         'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions.',
         'In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.',
@@ -156,9 +163,9 @@ describe('CODE player prompt composition', () => {
 
   it('substitutes caller input, IR number, and Coder identity once', () => {
     const input: PlayerInput = {
-      stateId: 'irTaskPhase',
+      stateId: 'taskPhase',
       role: 'coder',
-      sourceItem: 'CODE-2',
+      sourceItem: 'code-2',
       prompt: [
         '> Original request: <caller-input>',
         '> IR number: <ir-number>',
@@ -190,7 +197,7 @@ describe('CODE player prompt composition', () => {
         pendingBossQuestion: {
           questionId: 'firstPhase',
           resumeStateId: 'firstPhase',
-          sourceItem: 'CODE-1',
+          sourceItem: 'code-1',
           asker: { kind: 'role', roleId: 'coder' },
           question: 'Which branch?',
         },

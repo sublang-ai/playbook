@@ -1,6 +1,7 @@
 import type { AnyStateMachine, EventObject, PromiseActorLogic } from 'xstate';
-import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
-import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
+import { type PlaybookNoOutcomeEvidence } from './recovery-checkpoint.js';
+import { type PlaybookSemanticReconciliation, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
+import type { CaptainResult, JsonValue, PlaybookBossExchange, NormalizedError, PlaybookFailureCause, PlaybookPorts, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlayerBackgroundTask, PlayerResult } from './runtime.js';
 export interface PlaybookPendingBossQuestionContext {
     questionId: string;
     resumeStateId: string;
@@ -39,7 +40,18 @@ export interface PlaybookScriptInput {
     stateId: string;
     sourceItem: string;
     command: string;
+    /**
+     * The text of each placeholder `command` carries, by its name: the runtime
+     * puts each in as one single-quoted literal, and refuses a step that carries
+     * no such record (playbook-runtime-118).
+     */
+    values: Readonly<Record<string, string | undefined>>;
     result: Readonly<Record<string, string>>;
+    /**
+     * Return the command's complete standard output as `stdout` beside `guard`
+     * and `exitStatus`, or reject the step (playbook-runtime-116).
+     */
+    keepStdout?: true;
 }
 /** Adjudicated actor output: the selected guard plus payload fields. */
 export type PlaybookActorOutput = Record<string, unknown> & {
@@ -47,60 +59,16 @@ export type PlaybookActorOutput = Record<string, unknown> & {
 };
 export type JudgePurpose = 'boss-input-classification' | 'player-output-adjudication' | 'captain-output-adjudication';
 /**
- * Traced runtime boundary used by the provided actors. The factory's runtime
- * implements it; standalone helpers accept it optionally so verification can
- * exercise composition/adjudication without a live runtime.
+ * Traced runtime boundary used by the provided actors, implemented by the
+ * factory's runtime.
  */
 export interface RuntimeBoundaryCalls {
-    callPlayer(input: PlaybookPlayerInput, roleId: string, prompt: string, signal: AbortSignal, 
-    /**
-     * call-continuation-1: the open call this exchange belongs to, and, for a
-     * later exchange, the follow-up it carries, or Boss's own words routed to
-     * it in place of a follow-up (call-continuation-11).
-     */
-    exchange?: {
-        readonly call: OpenPlayerCall;
-        readonly followUp?: string;
-        readonly bossWords?: string;
-        /**
-         * call-continuation-10: the call's exchange before this one ended in
-         * error or aborted and returned no reply, so this one gives the step's
-         * prompt again whichever session it runs on.
-         */
-        readonly replyLost?: boolean;
-    }): Promise<PlayerResult>;
-    /**
-     * Return the host-acknowledged adjudication performed while a governed
-     * repository claim was still held. The value is consumable once.
-     */
-    takeGovernedPlayerOutput?(result: PlayerResult): GovernedPlayerSettlement | undefined;
-    recordGovernedPlayerOutput?(result: PlayerResult, output: PlaybookActorOutput): void;
-    /**
-     * playbook-runtime-77: before a commit outcome resolved by the commit
-     * already at HEAD is delivered, record that commit as `namedCommit` on the
-     * boundary whose final text named it, once.
-     */
-    recordNamedCommit?(result: PlayerResult, settlement: GovernedPlayerSettlement): Promise<void>;
-    /**
-     * DR-063 §2: decorate the failure the bridge builds for a non-`ok` result
-     * with the cause the boundary decided at the call itself, where the role,
-     * the resolved player, and the reported error are known.
-     */
-    markPlayerResultFailure?(error: Error, result?: PlayerResult): Error;
-    /**
-     * call-continuation-7: build the failure of a call that stops with no
-     * outcome, its `no-outcome` cause attached and retained.
-     */
-    markNoOutcome?(message: string, evidence: {
-        readonly reply: PlaybookNoOutcomeReply;
-        readonly account?: string;
-    }): Error;
     /**
      * call-continuation-15 / -16: the call this player invocation runs — the
      * open call a retry continues, with the follow-up its next exchange
      * carries, or the call a Boss answer continues, or a fresh one.
      */
-    openCall?(input: PlaybookPlayerInput): {
+    openCall(input: PlaybookPlayerInput): {
         readonly call: OpenPlayerCall;
         readonly followUp?: string;
         /** call-continuation-11: Boss's words in place of the follow-up. */
@@ -110,76 +78,48 @@ export interface RuntimeBoundaryCalls {
         readonly replyLost?: boolean;
     };
     /**
-     * call-continuation-16: give the call's next exchange its place, name the
-     * call on the invocation checkpoint at the count it has, and save the
-     * position the exchange starts from. The exchange starts only where its
-     * host admits it, in `callPlayer`: there it is counted and recorded with
-     * the allowance it spends, and Boss's words it carries are accepted.
+     * call-continuation-16: run the call's next exchange. The exchange is
+     * counted and its start saved, with the position it starts from and the
+     * allowance it spends, before the player is called; a failed save calls no
+     * player.
      */
-    startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): Promise<void>;
+    callPlayer(input: PlaybookPlayerInput, roleId: string, prompt: string, signal: AbortSignal, exchange: {
+        readonly call: OpenPlayerCall;
+        /** Whether the Captain's side starts this exchange by itself. */
+        readonly allowance: boolean;
+        /** What a later exchange carries in place of the step's prompt. */
+        readonly followUp?: string;
+        /** call-continuation-11: Boss's words in place of a follow-up. */
+        readonly bossWords?: string;
+        /**
+         * call-continuation-10: the call's exchange before this one ended in
+         * error or aborted and returned no reply, so this one gives the step's
+         * prompt again whichever session it runs on.
+         */
+        readonly replyLost?: boolean;
+    }): Promise<PlayerResult>;
     /**
-     * call-continuation-3: the check before a further exchange of the turn.
-     * It rejects with the hold's failure, the call held, where a call that
-     * keeps a baseline finds the repository not as it last observed.
+     * call-continuation-5: judge the reply the call's last exchange returned:
+     * the declared outcome it is, or the reading that it is none. A judging
+     * that fails rejects with its cause attached.
      */
-    checkBeforeFurtherExchange?(call: OpenPlayerCall, signal: AbortSignal): Promise<void>;
+    judgeReply(input: PlaybookPlayerInput, call: OpenPlayerCall, result: PlayerResult, signal: AbortSignal): Promise<PlaybookSemanticReconciliation>;
+    /** call-continuation-16: record an exchange that delivered no output. */
+    settleExchange(call: OpenPlayerCall, settlement: PlayerExchangeSettlement, account?: string): Promise<void>;
     /**
-     * call-continuation-16: record an exchange that delivered no output. An
-     * exchange refused before its host admitted it has not started: its place
-     * and the allowance it would have spent are given back and nothing is
-     * recorded.
+     * DR-063 §2: decorate the failure the bridge builds for a non-`ok` result
+     * with the cause the boundary decided at the call itself, where the role,
+     * the resolved player, and the reported error are known.
      */
-    settleExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, settlement: PlayerExchangeSettlement, account?: string): Promise<void>;
+    markPlayerResultFailure(error: Error, result: PlayerResult): Error;
     /**
-     * call-continuation-17: the cancellation of the cohort a member's call
-     * belongs to until the cohort settles, carried by its later exchanges.
+     * call-continuation-7: build the failure of a call that stops with no
+     * outcome, its `no-outcome` cause attached and retained.
      */
-    cohortCancellation?(call: OpenPlayerCall): AbortSignal | undefined;
-    /**
-     * call-continuation-17: a cohort member's later exchange runs exclusively —
-     * it waits for the one before it among its cohort's members to settle and
-     * resolves to the release of its own turn; undefined for a call that is no
-     * member of an unsettled cohort. It rejects, starting nothing, where the
-     * signal or the cohort's cancellation aborts while it waits.
-     */
-    takeCohortTurn?(call: OpenPlayerCall, signal: AbortSignal): Promise<() => void> | undefined;
-    /**
-     * call-continuation-17: a member's outcome waits until every member of its
-     * cohort has one; it rejects with the cohort's failure where one fails.
-     */
-    deliverCohortMember?(call: OpenPlayerCall): Promise<void> | undefined;
-    /**
-     * call-continuation-17 / playbook-runtime-90: a member's call that ended
-     * without an outcome fails its cohort as a whole; resolves to the cohort's
-     * failure, or undefined for a call that belongs to no unsettled cohort.
-     */
-    failCohortMember?(call: OpenPlayerCall, error: unknown): Promise<unknown> | undefined;
+    markNoOutcome(evidence: PlaybookNoOutcomeEvidence): Error;
     callJudge(purpose: JudgePurpose, stateId: string | undefined, prompt: string, signal: AbortSignal): Promise<string>;
     callCaptain?(input: PlaybookCaptainInput, prompt: string, signal: AbortSignal, callOptions?: XStateCaptainCallOptions): Promise<CaptainResult>;
 }
-/** Host-acknowledged outcome of one governed player reconciliation. */
-type GovernedPlayerSettlement = {
-    readonly status: 'resolved';
-    readonly output: PlaybookActorOutput;
-    /**
-     * playbook-runtime-77: the commit already at HEAD by which the outcome
-     * resolved, recorded as the boundary's `namedCommit` before delivery.
-     */
-    readonly namedCommit?: string;
-} | {
-    readonly status: 'reading';
-    readonly reading: PlaybookSemanticReading;
-} | {
-    readonly status: 'unresolved';
-    readonly error: unknown;
-    /** A declared outcome whose effect the receipt contradicts. */
-    readonly contradiction?: PlaybookSemanticContradiction;
-    /**
-     * call-continuation-3 / -6: the exchange failed the repository check,
-     * so its reply stays unread and the call is held.
-     */
-    readonly held?: true;
-};
 /**
  * call-continuation-1: one step's open call of a player, owned by one bridge
  * invocation. The boundary appends each exchange; the bridge spends the
@@ -187,17 +127,10 @@ type GovernedPlayerSettlement = {
  */
 export interface OpenPlayerCall {
     /**
-     * The call's stable identity: the logical operation it continues where
-     * Boss's answer re-enters the step, else a fresh UUID. Any logical
-     * operation the call binds takes it as its `operationId`.
+     * The call's stable identity: the call Boss's answer or a retry continues,
+     * else a fresh UUID.
      */
     id: string;
-    /**
-     * The logical operation that keeps the call's baseline, set once the
-     * acknowledged ledger shows an exchange's boundary bound to it
-     * (call-continuation-1); a later exchange then continues that operation.
-     */
-    operationId?: string;
     /** This turn of Boss's exchanges of the call, in order (call-continuation-16). */
     readonly exchanges: PlayerCallExchange[];
     /** What is left of the allowance in this turn of Boss (call-continuation-12). */
@@ -221,13 +154,11 @@ export interface OpenPlayerCall {
  * call-continuation-16: how an exchange that delivered no output to the
  * machine settled, as its journal result records it.
  */
-type PlayerExchangeSettlement = 'not-yet' | 'none-can-fit' | 'empty' | 'contradicted' | 'failed' | 'aborted' | 'held';
+type PlayerExchangeSettlement = 'not-yet' | 'none-can-fit' | 'empty' | 'failed' | 'aborted';
 /** call-continuation-12: exchanges the Captain's side may start in a turn. */
 export declare const PLAYER_CALL_ALLOWANCE = 2;
 /** call-continuation-6: the fixed request after an empty reply. */
 export declare const PLAYER_GO_ON_REQUEST = "Go on with the step and reply with its result.";
-/** call-continuation-6: the stated finding after a contradicted outcome. */
-export declare function playerContradictionFinding(required: PlaybookSemanticContradiction['required'], observed: PlaybookSemanticContradiction['observed'], afterHead: string | undefined): string;
 /** call-continuation-10: the Captain's own mark before a follow-up. */
 export declare const CAPTAIN_FOLLOW_UP_MARK = "Captain \u27F6";
 export declare function captainFollowUpBlock(text: string): string;
@@ -279,12 +210,11 @@ export declare function playerFailureCause(input: {
     readonly error: unknown;
 }): PlaybookFailureCause;
 /**
- * DR-063 §1: the cause of an unresolved governed settlement. A reconciled
- * mismatch supplies its own receipt-read cause; the reasons a runtime owns map
- * to adjudication, abort, and runtime-defect codes. Exported so linked
- * machinery of an artifact's own decides the same reasons.
+ * DR-063 §1: the cause of a reply that could not be judged: adjudication,
+ * abort, or a runtime defect. Exported so linked machinery of an artifact's
+ * own decides the same reasons.
  */
-export declare function governedSettlementCause(reason: string, error: unknown, aborted: boolean, supplied: PlaybookFailureCause | undefined): PlaybookFailureCause;
+export declare function governedSettlementCause(reason: string, error: unknown, aborted: boolean): PlaybookFailureCause;
 /**
  * DR-063 §2: the causes decided for thrown values that cannot carry the
  * marker — a string, a frozen error — and for the record a machine keeps in
@@ -299,136 +229,6 @@ export interface PlaybookFailureCauseRetention {
     causeOf(error: unknown): PlaybookFailureCause | undefined;
 }
 export declare function createFailureCauseRetention(): PlaybookFailureCauseRetention;
-interface XStateRepositoryOperationSettlement<T> {
-    readonly status: 'fulfilled';
-    readonly value: T;
-}
-interface XStateRepositoryOperationRejection {
-    readonly status: 'rejected';
-    readonly reason: unknown;
-}
-interface XStateRepositoryExclusiveCompletion<T> {
-    readonly boundary: PlaybookEffectBoundary;
-    readonly operation: XStateRepositoryOperationSettlement<T> | XStateRepositoryOperationRejection;
-    readonly receipt: PlaybookRepositoryReceipt;
-    /** Physical receipt for an ordinary call; cumulative receipt for a chain. */
-    readonly outcomeReceipt: PlaybookRepositoryReceipt;
-    /** What the host's repository check found at this exchange's end (DR-115). */
-    readonly check?: 'passed' | 'failed';
-}
-interface XStateDeferredBinding {
-    readonly operationId: string;
-    readonly pendingQuestion?: PlaybookPendingBossQuestion;
-    readonly playerContinuation: JsonValue;
-}
-interface XStateRepositoryCompletionEvidence {
-    readonly finalText?: string;
-    readonly semanticCandidate?: JsonValue;
-    readonly deferred?: XStateDeferredBinding;
-    readonly unresolved?: true;
-}
-interface XStateRepositoryExclusiveResult<T> {
-    readonly operation: XStateRepositoryOperationSettlement<T> | XStateRepositoryOperationRejection;
-    readonly receipt: PlaybookRepositoryReceipt;
-    readonly check?: 'passed' | 'failed';
-    readonly effectLedger: PlaybookEffectLedger;
-    readonly deferredStatus?: 'bound' | 'unresolved';
-}
-interface XStateRepositoryDeferredContinuationResult<T> {
-    readonly status: 'continued';
-    readonly operation: XStateRepositoryOperationSettlement<T> | XStateRepositoryOperationRejection;
-    readonly receipt: PlaybookRepositoryReceipt;
-    readonly logicalReceipt?: PlaybookRepositoryReceipt;
-    readonly check?: 'passed' | 'failed';
-    readonly effectLedger: PlaybookEffectLedger;
-    readonly deferredStatus?: 'bound' | 'unresolved';
-}
-interface XStateRepositoryDeferredCheckpointMismatch {
-    readonly status: 'checkpoint-mismatch' | 'ineligible';
-    readonly effectLedger: PlaybookEffectLedger;
-}
-interface XStateRepositoryDeferredParked {
-    readonly status: 'parked';
-    readonly effectLedger: PlaybookEffectLedger;
-}
-interface XStateRepositoryDeferredRestoreResult {
-    readonly status: 'restored' | 'checkpoint-mismatch' | 'ineligible';
-    readonly effectLedger: PlaybookEffectLedger;
-}
-type XStateEffectBoundarySeed = Omit<PlaybookEffectBoundaryStart, 'playbookId' | 'canonicalWorktree' | 'baseline' | 'cohortId'>;
-/** One member's completion inside a repository cohort (DR-067 §1). */
-type XStateRepositoryCohortCompletion<T> = XStateRepositoryExclusiveCompletion<T> & {
-    readonly roleId: string;
-};
-interface XStateRepositoryCohortResult<T> {
-    readonly baseline: PlaybookRepositoryReceipt['baseline'];
-    readonly invocationId: string;
-    readonly operations: Readonly<Record<string, XStateRepositoryOperationSettlement<T> | XStateRepositoryOperationRejection>>;
-    readonly receipts: Readonly<Record<string, PlaybookRepositoryReceipt>>;
-    readonly check?: 'passed' | 'failed';
-    readonly effectLedger: PlaybookEffectLedger;
-}
-export interface XStateRepositoryCapability {
-    prepareEntry?: import('@sublang/playbook/host-capabilities').WorktreeRepositoryCapability['prepareEntry'];
-    observe?(): Promise<PlaybookRepositoryReceipt['baseline']>;
-    acquire?(options: {
-        readonly signal: AbortSignal;
-    }): Promise<{
-        assertOwner(): Promise<void>;
-        release(): Promise<void>;
-    }>;
-    runExclusive<T>(options: {
-        readonly signal: AbortSignal;
-        readonly effectBoundary: XStateEffectBoundarySeed;
-        readonly operation: (context: {
-            readonly baseline: PlaybookRepositoryReceipt['baseline'];
-            readonly identity: unknown;
-        }) => Promise<T>;
-        readonly completeEffectBoundary: (completion: XStateRepositoryExclusiveCompletion<T>) => XStateRepositoryCompletionEvidence | Promise<XStateRepositoryCompletionEvidence>;
-    }): Promise<XStateRepositoryExclusiveResult<T>>;
-    runDeferred<T>(options: {
-        readonly mode: 'continue';
-        readonly signal: AbortSignal;
-        readonly operationId: string;
-        readonly effectBoundary: XStateEffectBoundarySeed;
-        readonly operation: (context: {
-            readonly baseline: PlaybookRepositoryReceipt['baseline'];
-            readonly identity: unknown;
-            readonly playerContinuation: JsonValue;
-        }) => Promise<T>;
-        readonly completeEffectBoundary: (completion: XStateRepositoryExclusiveCompletion<T>) => XStateRepositoryCompletionEvidence | Promise<XStateRepositoryCompletionEvidence>;
-    }): Promise<XStateRepositoryDeferredContinuationResult<T> | XStateRepositoryDeferredCheckpointMismatch>;
-    runDeferred(options: {
-        readonly mode: 'park' | 'restore';
-        readonly signal: AbortSignal;
-        readonly operationId: string;
-    }): Promise<XStateRepositoryDeferredParked | XStateRepositoryDeferredRestoreResult>;
-    /**
-     * DR-067 §1 / PBRT-73: one repository claim over the working leaves of a
-     * parallel state entered together — every member an `unchanged` boundary
-     * of one cohort, the operations run concurrently under that claim, and
-     * one completion callback per member. Required for an artifact that
-     * declares a parallel state.
-     */
-    runCohort?<T>(options: {
-        readonly signal: AbortSignal;
-        readonly invocationId: string;
-        readonly roleIds: readonly string[];
-        readonly dispositionsByRole: Readonly<Record<string, readonly ['unchanged']>>;
-        readonly effectBoundaries: Readonly<Record<string, XStateEffectBoundarySeed>>;
-        readonly operations: Readonly<Record<string, (context: {
-            readonly baseline: PlaybookRepositoryReceipt['baseline'];
-            readonly identity: unknown;
-            readonly invocationId: string;
-            readonly roleId: string;
-        }) => Promise<T>>>;
-        readonly completeEffectBoundary: (completion: XStateRepositoryCohortCompletion<T>) => XStateRepositoryCompletionEvidence | Promise<XStateRepositoryCompletionEvidence>;
-    }): Promise<XStateRepositoryCohortResult<T>>;
-}
-type PreparePlayerEntry = (entry: {
-    readonly sourceStateId: string;
-    readonly signal: AbortSignal;
-}) => Promise<void>;
 /**
  * call-continuation-18: the fixed instruction every player prompt carries on
  * the line after its role line.
@@ -445,39 +245,22 @@ export interface XStatePlaybookRuntimeCompat {
     /** The engine ABI the artifact was linked against. */
     runtimeAbi: number;
 }
-/** Authority for one schema-3 delegated-player outcome payload field. */
-export type XStateOutcomeFieldAuthority = 'presentation' | 'semantic' | 'effect' | 'runtime';
-/** Repository disposition required by one schema-3 outcome arm. */
-export type XStateRepositoryDisposition = 'unchanged' | 'one-descendant-commit' | 'deferred';
-/** Closed authority and repository contract for one governed outcome. */
+/** Who supplies one payload field of a delegated-player outcome. */
+export type XStateOutcomeFieldAuthority = 'presentation' | 'semantic';
+/** Closed field authority of one governed outcome. */
 export interface XStateGovernedOutcomeSpec {
     readonly fields: Readonly<Record<string, XStateOutcomeFieldAuthority>>;
-    readonly repositoryDisposition: XStateRepositoryDisposition;
 }
 /**
- * Schema-3 authority metadata, keyed first by player state and then by its
+ * The outcome declaration, keyed first by player state and then by its
  * declared outcome. A roleless artifact supplies an explicitly empty
  * `governedPlayerStates` object.
  */
 export interface XStateOutcomeAuthoritySpec {
     readonly governedPlayerStates: Readonly<Record<string, Readonly<Record<string, XStateGovernedOutcomeSpec>>>>;
 }
-/**
- * Schema-3 factory input composed by a registry from persisted configured
- * options and live current-host capabilities. The engine snapshots only the
- * first member and never places the second in machine input or persistence.
- */
-export interface XStatePlaybookRuntimeConstruction<ConfiguredOptions, HostCapabilities extends object> {
-    readonly configuredOptions: ConfiguredOptions;
-    readonly hostCapabilities: HostCapabilities & {
-        readonly repository: XStateRepositoryCapability;
-        readonly effectLedger: PlaybookEffectLedgerCapability;
-        readonly preparePlayerEntry?: PreparePlayerEntry;
-    };
-}
-export type XStatePlaybookRuntimeFactoryOptions<ConfiguredOptions, HostCapabilities extends object> = XStatePlaybookRuntimeConstruction<ConfiguredOptions, HostCapabilities>;
 /** Shared XState factory with its captured, validated artifact compatibility. */
-export type XStatePlaybookRuntimeFactory<Options = unknown, ArtifactSchema extends 3 = 3> = PlaybookRuntimeFactory<Options> & {
+export type XStatePlaybookRuntimeFactory<Options = unknown, ArtifactSchema extends 4 = 4> = PlaybookRuntimeFactory<Options> & {
     readonly compat: Readonly<{
         readonly artifactSchema: ArtifactSchema;
         readonly runtimeAbi: typeof RUNTIME_ABI;
@@ -572,8 +355,6 @@ interface XStatePlaybookRuntimeSpecBase<TOptions> {
     composeCaptainPrompt?: (input: PlaybookCaptainInput) => string;
     /** Linker-known exceptions to the default kebab-token → camel-field mapping. */
     placeholderFields?: Readonly<Record<string, string>>;
-    /** Adjudicator prompt for delegated players. Default: generic guard menu. */
-    buildJudgePrompt?: (input: PlaybookPlayerInput, finalText: string) => string;
     /** Required-payload-field extraction from a `result` description. Default: bilingual `Output shall include` clause scan. */
     extractRequiredFields?: (description: string) => string[];
     /** Required fields carried verbatim from the player's finalText instead of judge JSON. Default: none. */
@@ -600,17 +381,13 @@ interface XStatePlaybookRuntimeSpecBase<TOptions> {
     normalizeTransitionEvent?: (event: unknown) => JsonValue | undefined;
     /** String payload fields the default transition-event descriptor copies. */
     transitionEventFields?: readonly string[];
-    /** Working directory for `script` actors. Default: the validated options' string `cwd`, else the process working directory. */
-    scriptCwd?: (options: TOptions) => string | undefined;
 }
 export interface XStatePlaybookRuntimeSpec<TOptions> extends XStatePlaybookRuntimeSpecBase<TOptions> {
     compat: XStatePlaybookRuntimeCompat & {
-        artifactSchema: 3;
+        artifactSchema: 4;
     };
     outcomeAuthority: XStateOutcomeAuthoritySpec;
 }
-/** Schema-3 shared-engine spec with required exact outcome authority metadata. */
-export type XStatePlaybookRuntimeSpecV3<TOptions> = XStatePlaybookRuntimeSpec<TOptions>;
 /** Strip a single Markdown code fence that wraps the whole string. */
 export declare function stripCodeFence(text: string): string;
 export declare function extractJsonValue(text: string, start: number, repair: boolean): string | undefined;
@@ -621,13 +398,6 @@ export declare function normalizeErrorFull(err: unknown): NormalizedError | unde
 export declare function pendingBossQuestionFromContext(context: Record<string, unknown>): PlaybookPendingBossQuestionContext | undefined;
 /** Add clarification context without repeating the question in a live conversation. */
 export declare function composePlayerContinuation(input: Pick<PlaybookPlayerInput, 'pendingBossQuestion' | 'bossReply'>, body: string, resuming?: boolean): string;
-/**
- * The block for one governed call, or `undefined` where the call is not
- * effect-authorized — a call whose declared outcomes carry no
- * `one-descendant-commit` disposition may commit nothing, so it is told
- * nothing.
- */
-export declare function effectAuthorizedPreExistingBlock(effectBoundary: Pick<PlaybookEffectBoundaryStart, 'dispositions'>, baseline: PlaybookRepositoryReceipt['baseline'] | undefined, preparationAdmitted?: boolean): string | undefined;
 /**
  * Default player-prompt composer (slc/link.md §Player prompt composition).
  * One callback-based pass substitutes each `<fieldName>` placeholder whose
@@ -650,8 +420,6 @@ export declare function defaultComposeCaptainPrompt(input: PlaybookCaptainInput,
  * form.
  */
 export declare function defaultExtractRequiredFields(description: string): string[];
-/** Default delegated-player adjudicator prompt. */
-export declare function defaultBuildJudgePrompt(input: PlaybookPlayerInput, finalText: string): string;
 /**
  * Judge-facing rendering of one governed outcome (DR-040 §1). The artifact's
  * description is not altered: its meaning is carried through verbatim, while
@@ -659,11 +427,10 @@ export declare function defaultBuildJudgePrompt(input: PlaybookPlayerInput, fina
  * — is replaced by the reply contract `outcomeAuthority` gives the judge:
  * exactly `guard` plus the outcome's semantic-owned fields, each keeping the
  * placeholder or guidance the clause authors for it, and every
- * presentation-, effect-, or runtime-owned field named as runtime-supplied
- * so the judge omits it. Rendering the clause verbatim asked the judge for
- * `question`, `planningResult`, or `evaluatedRevision`, which the reconciler
- * rejects as a structural error, spending the single correction on a
- * self-inflicted defect. Exported so linked machinery of an artifact's own
+ * presentation-owned field named as runtime-supplied so the judge omits it.
+ * Rendering the clause verbatim asked the judge for `question` or
+ * `planningResult`, which the reconciler rejects as a structural error,
+ * spending the single correction on a self-inflicted defect. Exported so linked machinery of an artifact's own
  * renders the identical contract instead of restating it.
  */
 export declare function renderGovernedOutcomeContract(guard: string, description: string, outcome: XStateGovernedOutcomeSpec | undefined, shapes?: Readonly<Record<string, PlaybookSemanticValueShape>>): string[];
@@ -680,16 +447,11 @@ export interface GovernedReadingEvidence {
     /** Every exchange of this call so far, in order; the last one's reply is the output read. */
     readonly exchanges: readonly PlayerCallExchange[];
     readonly bossExchanges: readonly PlaybookBossExchange[];
-    readonly finding: {
-        readonly commits: readonly string[] | 'not determined';
-        readonly uncommitted: 'yes' | 'no' | 'not determined';
-        readonly mayChange: boolean;
-    };
     readonly backgroundTasks?: readonly PlayerBackgroundTask[];
     readonly followUpsLeft: number;
     /**
-     * The call's exchanges of an earlier turn of Boss that `exchanges` does not
-     * keep, with the step's instruction and the account the call kept
+     * The call's exchanges that `exchanges` does not keep, of an earlier turn of
+     * Boss or before a restart, with the step's instruction and the account the call kept
      * (call-continuation-8, -16).
      */
     readonly earlier?: {
@@ -700,42 +462,13 @@ export interface GovernedReadingEvidence {
 }
 /** call-continuation-9: the instruction every follow-up is written under. */
 export declare const PLAYER_FOLLOW_UP_INSTRUCTION: readonly string[];
-/**
- * call-continuation-10: what a new session is told the call has already
- * done, in fixed words, from the receipt in force.
- */
-export declare function playerReceiptAccount(exchanges: number, made: readonly string[] | {
-    readonly from: string;
-    readonly to: string;
-}, uncommitted: boolean): string;
-export interface PlayerAdjudicationSpec {
-    buildJudgePrompt?: (input: PlaybookPlayerInput, finalText: string) => string;
-    extractRequiredFields?: (description: string) => string[];
-    verbatimPayloadFields?: ReadonlySet<string>;
-}
-/**
- * LLM-judge adjudicator for delegated players. Coerces the player's
- * finalText into one of the state's declared guards, extracts every required
- * payload field from the judge reply, and fails loudly (throws) on a missing
- * JSON object, an undeclared guard, or a missing required field. Fields in
- * `verbatimPayloadFields` carry `finalText.trim()` rather than round-tripping
- * long-form prose through judge JSON.
- */
-export declare function adjudicatePlayerOutput(spec: PlayerAdjudicationSpec, input: PlaybookPlayerInput, finalText: string, ports: PlaybookPorts, signal: AbortSignal, boundary?: RuntimeBoundaryCalls): Promise<PlaybookActorOutput>;
 interface PlayerBridgeSpec {
     resolveRoleId: (input: PlaybookPlayerInput) => string;
     validateInput?: (input: PlaybookPlayerInput) => void;
     composePlayerPrompt: (input: PlaybookPlayerInput) => string;
-    adjudication: PlayerAdjudicationSpec;
-    resumableStateIds: ReadonlySet<string>;
-    /**
-     * Whether the exchange that ended with this result may be followed by a
-     * further exchange of the same call (call-continuation-2).
-     */
-    allowsFurtherExchange?: (result: PlayerResult, call: OpenPlayerCall) => boolean;
-    run?: (input: PlaybookPlayerInput, signal: AbortSignal, execute: () => Promise<PlaybookActorOutput>) => Promise<PlaybookActorOutput>;
+    run?: (input: PlaybookPlayerInput, signal: AbortSignal, execute: (signal: AbortSignal) => Promise<PlaybookActorOutput>) => Promise<PlaybookActorOutput>;
 }
-export declare function createPlayerBridge(spec: PlayerBridgeSpec, ports: PlaybookPorts, getActiveSignal?: () => AbortSignal | undefined, boundary?: RuntimeBoundaryCalls, onControlPlaneError?: (error: unknown) => void): PromiseActorLogic<PlaybookActorOutput, PlaybookPlayerInput>;
+export declare function createPlayerBridge(spec: PlayerBridgeSpec, boundary: RuntimeBoundaryCalls, getActiveSignal?: () => AbortSignal | undefined, onControlPlaneError?: (error: unknown) => void): PromiseActorLogic<PlaybookActorOutput, PlaybookPlayerInput>;
 /**
  * Default direct-Captain adjudicator prompt (DR-025). The single statement of
  * the `{ guard, …structuralPayloadFields }` reply contract, shared with the
@@ -799,9 +532,9 @@ export declare function inferSemanticValueShapes(machine: AnyStateMachine, autho
  * Scope: flat single-region machines — every root state's
  * `meta.playbook.stateId` equal to its state key, so each snapshot exposes
  * exactly one playbook state id — plus the parallel profile of DR-067: root
- * `type: 'parallel'` states of the shape gears2fsm compiles, whose regions
- * run as one all-`unchanged` repository cohort with keyed pending questions.
+ * `type: 'parallel'` states of the shape gears2fsm compiles, with keyed
+ * pending questions.
  * A machine declaring a parallel state omits `adopt`.
  */
-export declare function createXStatePlaybookRuntime<TOptions, THostCapabilities extends object>(machine: AnyStateMachine, spec: XStatePlaybookRuntimeSpecV3<TOptions>): XStatePlaybookRuntimeFactory<XStatePlaybookRuntimeConstruction<TOptions, THostCapabilities>, 3>;
+export declare function createXStatePlaybookRuntime<TOptions>(machine: AnyStateMachine, spec: XStatePlaybookRuntimeSpec<TOptions>): XStatePlaybookRuntimeFactory<TOptions>;
 export {};

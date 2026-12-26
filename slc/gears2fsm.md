@@ -10,8 +10,11 @@ Preserve compatible exported types, sourceItem spelling, optional fields,
 actor input representations, saved question and retry data, and state
 descriptions. In particular, keep the case of released actor sourceItem
 values on inputs and questions even when GEARS headings are lowercase.
-Preserve omitted optional fields on saved and resumed calls. Clearing
-a field must remove it from the JSON-safe context. Apply the current
+Preserve omitted optional fields on saved and resumed calls. Clear a
+context field by assigning it `undefined`: `assign` cannot remove a key,
+and the runtime's saved snapshot leaves such a field out. Read a field that
+may be clear by its value, never by whether the context has it, so that a
+restored run takes the same arms. Apply the current
 GEARS throughout, including every changed
 command and transition. Verify that existing saved contexts still select
 their intended arms. Use no prior behavior contrary to the current GEARS.
@@ -52,7 +55,7 @@ Target is an object artifact only: it defines the machine, actor contracts, and 
 
 The artifact shall use XState v5's `setup(...)` then `.createMachine(...)` [[10]].
 The artifact shall restrict itself to erasable TypeScript syntax — type annotations that strip cleanly, no constructor parameter properties, `enum`s, or namespaces — so a host running under type stripping loads it directly.
-It shall also pass the repository's strict `noUnusedLocals` and
+It shall also pass strict TypeScript `noUnusedLocals` and
 `noUnusedParameters` checks. Helper signatures and XState callbacks shall omit
 values they do not read; for example, a fresh-context helper that uses only
 `bossIntent` shall not also accept an unused `context`, and an assign callback
@@ -68,8 +71,8 @@ as `fromPromise<Output, Input>(...)` [[11]]:
 - `captain` for direct work performed by Captain;
 - `player` for work Captain delegates to a named role;
 - `playbook` for a nested playbook call; and
-- `script` for a deterministic shell script an
-  [optimizer-introduced script item](text2gears.md#script-behaviors-optimizer-introduced)
+- `script` for a deterministic shell script a
+  [script item](text2gears.md#script-behaviors)
   runs without any agent.
 
 Do not declare, register, export, or import an actor kind the GEARS artifact
@@ -86,7 +89,7 @@ functions rather than widening registered names to plain `string`.
 
 The artifact shall not bind or construct a runner or bake in concrete actor
 implementations. A named stateless public boundary validator is permitted;
-importing it shall not construct a runtime, bind host capabilities, or call ports.
+importing it shall not construct a runtime or call ports.
 Each actor placeholder shall fail explicitly (for example,
 throw `'captain actor must be provided by the runner'`).
 Where the Source artifact begins with an SPDX comment block, the generated
@@ -115,29 +118,36 @@ Before finishing, check that no generated line ends in spaces or tabs.
 
 - `stateId`: the stable id of the invoking working leaf;
 - `sourceItem`: the GEARS item ID this state realizes;
-- `command`: the script item's blockquote text, verbatim after Markdown
-  unescaping, with every runtime-value placeholder it carries bound from typed
-  machine context — a script has no prose contract to carry the field
-  separately, and the provided actor executes `command` verbatim.
-  A bound value is data, never syntax: the placeholder occupies a
-  single-quoted shell word, and binding replaces that whole word — quotes
-  included — with the value encoded as its own single-quoted literal, each
-  embedded `'` written `'\''`. Interpolating a value into double-quoted or
-  unquoted command text is malformed, because a retained value is reported
-  text that would otherwise expand or run as shell syntax.
-  Bind once over the template, never over inserted values. Preserve the
-  exact quoted placeholder for an absent value, so an unbound command
-  matches its GEARS template. For a required nonempty word containing
-  NUL, bind the empty shell word `''` so the command refuses it before
-  acting. Exercise absent, NUL-containing and quoted values;
+- `command`: the script item's blockquote text, verbatim but for the Markdown
+  escapes of its placeholders
+  ([text2gears "Script behaviors"](text2gears.md#script-behaviors)), which
+  stay in it;
+- `values: Readonly<Record<string, string | undefined>>`: the text of each of
+  those placeholders from typed machine context, a number as its decimal text,
+  by its name without the angle brackets, or `{}`. The runtime puts them into
+  the command and rejects the step where one is missing
+  ([link "Script execution"](link.md#script-execution)), so the machine
+  neither quotes nor checks them;
 - `result`: a record whose keys are the item's two declared guard names, first
-  the zero-exit guard, then the nonzero-exit guard.
+  the zero-exit guard, then the nonzero-exit guard;
+- `keepStdout?: true`: present, and literally `true`, exactly where the item
+  declares an output property
+  ([text2gears "Script behaviors"](text2gears.md#script-behaviors)).
 
 `ScriptOutput` shall be a discriminated union with one literal `guard` member
 per declared result key and a required `exitStatus: number` property.
 Accept only a nonnegative integer exit status consistent with the guard.
-The script contract carries no prose output: downstream prompts shall not
-depend on text a script produces.
+A state whose input carries `keepStdout: true` shall type a further required
+`stdout: string` on both members: the command's complete standard output,
+whatever the exit status. Each arm whose result declares the item's output
+property shall require `typeof output.stdout === 'string'` beside the exit
+status and assign `output.stdout` unchanged to the typed context field named
+by that property; an arm whose result does not declare it leaves the field
+alone. The machine then relays the field like any player's output field: into
+a later actor's prompt input, a nested call's text, a guard, a returned field,
+or a later command's `values`.
+Without `keepStdout`, the output carries no text of the command, and no
+downstream state shall depend on what the command prints.
 
 `CaptainOutput` and `PlayerOutput` shall each be a discriminated union with one
 literal `guard` member per authored result key and every payload field required
@@ -178,7 +188,7 @@ generic Captain forms, wire `<boss-intent>` from `bossIntent`,
 `remainingPlan`, and `<completed-call-results>` from
 `completedCallResults`. Other non-identity placeholders shall retain the
 semantic typed field established by Source (for example `<#>` from
-`irNumber`); a created-commit or labelled-section placeholder binds as
+`irNumber`); a labelled-section placeholder binds as
 [Context and prompts](#context-and-prompts) states. Leaving an ordinary
 runtime-value placeholder literal, replacing it with an empty default because
 its field was omitted, or making the linker recover it from untyped context is
@@ -315,8 +325,8 @@ Each state shall declare:
 - if it invokes the delegated `player` actor: `invoke.input` additionally
   carrying the same source-derived `role` as `meta.playbook.role`;
 - if it invokes the `script` actor: `invoke.input` carrying `stateId`,
-  `sourceItem`, `command`, and `result` (per [Setup](#setup)) — no `prompt`
-  and no `role`.
+  `sourceItem`, `command`, `values`, `result`, and, where the item keeps its output,
+  `keepStdout: true` (per [Setup](#setup)) — no `prompt` and no `role`.
 
 The source item ID shall live in `invoke.input.sourceItem`, not in a comment — this keeps the GEARS-to-state mapping machine-readable.
 
@@ -365,6 +375,7 @@ invoke: {
 For an item in which Captain acts directly, the corresponding invocation uses
 `src: 'captain'` and a `CaptainInput` with the same static mapping fields but no
 `role` field.
+It carries `allowedTools: []` exactly where Source keeps that call tool-free, and otherwise no `allowedTools`.
 
 ## Mapping
 
@@ -381,12 +392,8 @@ An item that prompts or relays to a named role shall map to exactly one `player`
 A nested-call item shall map to exactly one `playbook` invocation.
 A script item (`Captain shall run:`) shall map to
 exactly one `script` invocation whose `input.command` carries the blockquote
-with its runtime-value placeholders substituted, and whose `result` preserves
-the item's two guards in declared order.
-Where the substituted value is absent, the compiled input shall keep the
-placeholder literal rather than an empty default, so the command compares
-against text no output can equal and the step refuses instead of acting on an
-unbound target.
+as written and whose `result` preserves the item's two guards in declared
+order.
 The compiler shall not infer one actor kind from a
 runtime player name or encode Captain as a player.
 A script state is not agent-invoking: the compiler shall not add
@@ -440,27 +447,10 @@ the sibling invocations automatically.
 
 ## Nested playbook calls
 
-The independently packaged [workflow contracts](workflow-contracts.json) describe
-only the public outputs of builtin dependencies from `@sublang/playbook`.
-This pipeline adopts the catalog's `literalTargetBindings` as its default
-nested-target namespace. An explicit Source or supplied compiler-dependency
-binding overrides a default and requires the replacement's own public interface.
-Runtime hosts shall honor the compiled dependency bindings as external ABIs.
-When the call target is bound to one of those packaged builtins, read its exact
-output interface before compiling a Source-authored acceptance or relay
-predicate; do not infer field names from the desired meaning or inspect the
-callee implementation. A local basename or a custom target reusing an id does
-not establish that dependency binding.
+A caller reads a called playbook's output only by the property names and
+values its own GEARS states; where it names none for a value it needs, use the
+host's source-clarification protocol, never an invented name.
 The shared bridge correlates the invocation and its supplied input scope.
-For a catalog-bound REVIEW call, preserve the Source-authored predicates on
-the declared assessment `{ verdict, evaluatedRevision, reviewerOutput }`.
-Use its exact `evaluatedRevision`, which may include REVIEW-owned fixes after
-the caller's earlier commit. The catalog declares no `reviewedCommit` field.
-If an output-dependent call needs an external interface that is unavailable or
-inconsistent with the declared dependency, report `BLOCKED` with that missing
-compiler input rather than inventing fields or asking the source author to
-repair sufficient domain behavior. Missing or contradictory authored behavior
-still requires the host's source-clarification protocol.
 
 An item whose behavior is a literal or dynamic
 `Captain shall call playbook ...:` shall compile to a state that invokes a
@@ -659,12 +649,6 @@ or remove remaining entries as evidence arrives, but it cannot grow or retain
 the same-length plan indefinitely; the initial finite array therefore bounds
 the number of sequential child calls without an arbitrary runtime call limit.
 
-A placeholder that reads the commit an earlier call created — `<code-commit>`,
-`<decide-commit>` — binds to a typed context field named by its canonical
-mapping, assigned from that call's accepted `latestCommit`, the effect-owned
-property the runtime fills from the repository receipt
-([text2gears](text2gears.md#result-contracts)); the actor input carries the
-field beside the prompt like any other relayed value.
 A placeholder the GEARS defines as a labelled section of another relayed
 text binds to a typed context field named by its canonical mapping. The
 definition names the label that opens the section and the labels that end it —
@@ -710,8 +694,9 @@ playbook id as immutable machine input/context named `selfPlaybookId`, and its
 dynamic-call guard shall reject that target. The leaf-level `stateId` name is
 reserved for actor invocation identity and shall not be reused for a playbook
 id.
-JSON-safe context and output records shall omit absent optional members instead
-of creating own properties whose value is `undefined`.
+JSON-safe records that context holds and output records shall omit absent
+optional members instead of creating own properties whose value is `undefined`;
+a cleared top-level context field alone holds it.
 JSON validation shall accept only null, booleans, finite numbers, strings,
 arrays, and plain own enumerable data-property objects. It shall reject cycles,
 non-plain instances (`Error`, `Date`, `Map`, and class instances), accessors,
@@ -739,12 +724,15 @@ A transition fires on an event — typically `onDone` (actor completed) [[4]].
 When multiple are possible, a synchronous guard [[5]] picks the path.
 Transitions shall persist relevant typed fields from `event.output` to context via `assign` [[6]] so downstream prompts can read them.
 Where a Source outcome's availability condition is deterministically knowable from execution state, such as a prior Boss reply already received by the machine, the transition shall enforce that condition with authored guards or typed state before the result can be accepted; stating the condition only in a Results description, Judge prose, or prompt text is not enough.
+A command's kept output is such a fact.
+Its context field shall be optional and unset until an arm assigns it, never initialized to the empty string, which is a value a command can print.
+Every arm that enters a state whose prompt or nested call relays a kept output shall be guarded by `typeof context.<field> === 'string'`, never its truth or length, unless the arm itself assigns that value; where no arm may enter, the machine shall take the source state's failure route.
 The compiler shall update or reset those source-owned facts only at their actual Source lifecycle boundaries, and shall not attempt to mechanically decide semantic judgments that Source leaves to the acting agent.
 Transitions shall be self-driving when source items define the next obligation: an action item's `When` clause names the outcome it follows, and requirement items state bounds, completion, and what follows a nested call's return.
 Routing to an idle hub is for recovery, unrecoverable Boss input, or one-shot entry events — not the happy path.
 
-Where an artifact-schema-3 delegated-player state's outcomes are governed by the
-linked runtime ([link.md "Captain adjudication"](link.md#captain-adjudication)),
+In every delegated-player state, whose outcomes the linked runtime governs
+([link.md "Captain adjudication"](link.md#captain-adjudication)),
 every accepted `onDone` arm — each arm that routes a declared outcome, not the
 malformed-output fallback — shall carry, first among its actions, the
 root-machine action
@@ -763,96 +751,54 @@ publishes the outcome's accepted trace and `→ <acceptedOutcome>` status; an ar
 without the marker accepts its outcome silently, and the host counts none of the
 work it saved.
 
-### Delivery annotations on maintained PR and DEV
+### Delivery milestones
 
-When compiling the maintained PR or DEV workflow, attach the following
-schema-3 declarations to the existing guarded `invoke.onDone` arms.
-Match the workflow, actor, validated result and destination together.
-A name match alone supplies no evidence. Never add a transition, relax a
-guard, change an output or inspect a caller to implement these declarations.
-Report a missing required boundary instead of attaching proof elsewhere.
-Other workflows need no annotations.
+A GEARS requirement item in the form of
+[text2gears "Delivery milestones"](text2gears.md#delivery-milestones) compiles to
+an annotation the linked runtime reads. It adds no state, result, or output and
+changes no route, and a GEARS without such items gets no annotation.
 
-Register `'playbook.deliveryMilestone': (_args, _params: JsonValue) => undefined`
-in `setup.actions`. Copy the applicable factory below into the FSM. Append
-its action after the arm's assignments, keeping `playbook.acceptedOutcome`
-first for a governed player. Use a fresh action object for each arm. The
-runtime reads the selected arm's data and resolves its ordered identifiers
-after assignment. Never perform reporting in an action implementation.
-
-#### PR
-
-Use `openPullRequest`, `waitForChecks`, `diagnoseChecks`, `fixChecks`,
-`publishFix`, `waitForFixChecks`, `mergePullRequest` and `updateLocalDefault`
-for the eight maintained actions in order.
+For an item that establishes a milestone, append one action, last and after the
+arm's assignments, to every guarded `invoke.onDone` arm of the cited item's
+states that accepts the named outcome under the stated condition. Split an arm
+only where that condition is not already its guard, and keep
+`playbook.acceptedOutcome` first on a player arm. For a player outcome
+the action is:
 
 ```ts
-function prDelivery(outcome: 'opened' | 'reportedMerged' | 'fixPublished' | 'merged') {
-  const meaning = {
-    opened: 'PR opening reported and accepted',
-    reportedMerged: 'Merge reported, awaiting confirmation',
-    fixPublished: 'Repaired PR head confirmed',
-    merged: 'Pull request merged',
-  }[outcome];
-  return {
-    type: 'playbook.deliveryMilestone',
-    params: {
-      key: 'pr', meaning, complete: outcome === 'merged',
-      identifiers: ['pullRequest', 'pullRequestUrl', 'pullRequestRepository',
-        'pullRequestBase', 'deliveryBranch', 'publishedHead'].map(name =>
-          ({ name, from: 'context', path: [name] })),
-      ...(outcome === 'fixPublished' || outcome === 'merged' ? { scriptExit: 0 } : {}),
-    },
-  } as const;
+{
+  type: 'playbook.deliveryMilestone',
+  params: {
+    key: 'release',
+    meaning: 'Release published',
+    complete: true,
+    identifiers: [
+      { name: 'version', from: 'result', path: ['version'] },
+      { name: 'pageUrl', from: 'result', path: ['pageUrl'] },
+    ],
+  },
 }
 ```
 
-| Invocation | Accepted result | Target | Last action |
-| --- | --- | --- | --- |
-| `openPullRequest` player | `opened` | `waitForChecks` | `prDelivery('opened')` |
-| `openPullRequest` player | `reportedMerged` | `mergePullRequest` for confirmation only | `prDelivery('reportedMerged')` |
-| `publishFix` script | `fixPublished` on zero exit | `waitForFixChecks` | `prDelivery('fixPublished')` |
-| `mergePullRequest` script | `merged` on zero exit | `updateLocalDefault` | `prDelivery('merged')` |
+- `key`, `meaning`, and the identifier names and order are the item's, and
+  `complete` is `true` exactly for `complete`.
+- An identifier reads `from: 'result'` where the accepted player outcome or the
+  child's validated output returns that field, as a player outcome always does,
+  else `from: 'context'`, as a script arm always does, with the context field's
+  own path: `{ name: 'version', from: 'context', path: ['version'] }`.
+  It shall be a nonblank string there; a missing one drops the whole milestone.
+- On a script arm the action also carries `scriptExit: 0` and stands on the
+  zero-exit arm.
+- Use a fresh action object on each arm, and register
+  `'playbook.deliveryMilestone': (_args, _params: JsonValue) => undefined` in
+  `setup.actions`. The action itself does nothing.
 
-Both opening arms pin the normalized number, URL, repository, base, branch
-and receipt-owned published head. Update the head on confirmed repair
-publication before capturing the replacement. Only exact merge confirmation
-completes delivery. Never derive it from the opening report, checks,
-submission, queue acceptance or a local update.
+For an item that relays the milestones of a nested call, add
+`delivery: { relay: true }` to `meta.playbook` of every state that realizes the
+cited call. No other call relays any.
 
-#### DEV
-
-Use `planAnalysis`, `callCode`, `callDecide`, `callCodeAfterDecide`,
-`createBranch` and `openPullRequest` for `dev-1` through `dev-6`.
-
-```ts
-function devDelivery(result: 'branch' | 'plainCode' | 'codeForPR') {
-  const branch = result === 'branch';
-  return {
-    type: 'playbook.deliveryMilestone',
-    params: {
-      key: branch ? 'branch' : 'code',
-      meaning: branch ? 'Local branch prepared' : 'Reviewed local work',
-      complete: result === 'plainCode',
-      identifiers: (branch ? ['branch', 'baseRevision'] : ['finalEvaluatedRevision'])
-        .map(name => ({ name, from: 'result', path: [name] })),
-    },
-  } as const;
-}
-```
-
-On both validated `createBranch` success arms, to `callCode` and
-`callDecide`, append `devDelivery('branch')`. On both `callCode` and
-`callCodeAfterDecide`, append `devDelivery('plainCode')` to
-`codeSucceededOnPlainPath` going straight to success and
-`devDelivery('codeForPR')` to `codeSucceededOnPullRequestPath` going to
-`openPullRequest`. Require validated clean CODE success in each case.
-Conditional success establishes nothing.
-
-Only DEV's `openPullRequest` invocation of `pr` shall include
-`delivery: { relay: true }` inside its state `meta.playbook`. Preserve
-the child's evidence independently of the later routing of its result.
-No PR invocation relays child milestones.
+Report an item that names an outcome no such arm accepts, or a value the
+machine does not hold there, instead of placing the action elsewhere.
 
 ### Auto-advance on approval
 
@@ -1089,16 +1035,6 @@ Where Source declares a JSON-safe terminal result, the setup types shall
 declare that output and the root machine shall derive it from typed context
 through XState's machine `output` function. A final-state transition alone does
 not satisfy a declared output contract.
-Where the selected pipeline supplies the
-[workflow contracts](workflow-contracts.json) catalog and the compiled Source's
-basename is one of its `literalTargetBindings`, the declared terminal output
-shall be exactly that builtin's public interface — its variants, `status`
-constants, property names, and requiredness — derived from typed context,
-because callers compiled against the catalog consume it by those names; an
-authored outcome the interface cannot express is an inconsistency between the
-Source and the catalog, reported as an incompatible compiler input under
-[Nested playbook calls](#nested-playbook-calls) rather than expressed by an
-invented or renamed outcome.
 Fields that Source requires in every terminal output shall be required in the
 TypeScript output type. In particular, a declared `{ response }` result shall
 compile as `{ response: string }`, not `{ response?: string }`; reaching the

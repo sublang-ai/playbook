@@ -5,7 +5,7 @@ import createPlaybookRuntime from './dev.playbook.js';
 // suspended call states only delegate to those children and must not
 // double-count their rounds; only the Analyst planning rounds are DEV's own.
 export const devStateCountLabels = {
-    planAnalysis: 'planning round',
+    planning: 'planning round',
 };
 export const devCopyPasteGuardNames = [
     'code',
@@ -50,7 +50,7 @@ export const devPlaybookRegistryEntry = {
     id: 'dev',
     command: 'dev',
     intent: 'carry a development request through any needed design decision, verified implementation and review, then merge through a pull request by default unless Boss asks for local work or the repository has no remote',
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
         compat: createPlaybookRuntime.compat,
@@ -59,11 +59,8 @@ export const devPlaybookRegistryEntry = {
     concurrentRoleSets: [],
     summaryPolicy: devSummaryPolicy,
     validateOptions: validateDevOptions,
-    createRuntime(options, hostCapabilities) {
-        return createPlaybookRuntime({
-            configuredOptions: options,
-            hostCapabilities,
-        });
+    createRuntime(options) {
+        return createPlaybookRuntime(options);
     },
 };
 export default devPlaybookRegistryEntry;

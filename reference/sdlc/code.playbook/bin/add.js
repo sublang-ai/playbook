@@ -215,7 +215,7 @@ export async function runPlaybookAdd({ argv, cwd, configPath, env, homeDir, stdo
     const prepare = prepareConfiguredRegistries({ stderr, commandName: 'playbook add' });
     const prepared = await prepare({ from });
     const entryLabel = `invalid entry ${entryPath}`;
-    const entry = snapshotRegistryEntry((await import(prepared)).default, entryLabel);
+    const entry = snapshotRegistryEntry((await import(prepared)).default);
     const problem = invalidRegistryEntryReason(entry);
     if (problem !== undefined) throw new Error(`${entryLabel}: ${problem}`);
     if (parseRegisteredCommand(`/${entry.command}`)?.command !== entry.command) {

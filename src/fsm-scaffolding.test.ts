@@ -169,12 +169,13 @@ it.each([
   expect(readFileSync(input, 'utf8')).toBe(text);
 });
 
-it.each(['captain', 'code', 'review'])('copies only the action items of the maintained %s spec package', (name) => {
+// The Captain alone is within the profile: every maintained playbook has a
+// script step or a relay the profile refuses (fsm-scaffolding-2).
+it('copies only the action items of the maintained captain spec package', () => {
   // DR-108: requirement and test items carry no blockquote and no
   // `Captain shall`, so they contribute no constant; the four section
   // headings close items and contribute nothing either.
-  const home = name === 'captain' ? 'sdlc' : `${name}/playbooks/${name}`;
-  const gears = readFileSync(join(root, `reference/${home}/${name}.playbook/${name}.gears.md`), 'utf8');
+  const gears = readFileSync(join(root, 'reference/sdlc/captain.playbook/captain.gears.md'), 'utf8');
   const actions = gears.split(/^(?=### )/m).slice(1).flatMap((section) => {
     const [heading, ...body] = section.split('\n');
     const statement = body.find((line) => line.trim() !== '') ?? '';
@@ -259,7 +260,7 @@ it.runIf(compiler !== undefined)('keeps optional guidance out of ordinary SLC ph
   const { discoverPhaseFiles } = await import(pathToFileURL(join(compiler!, 'dist/pipeline.js')).href);
   const discovered = await discoverPhaseFiles(join(root, 'slc'));
   expect(discovered.phaseFiles.map((file: string) => file.split('/').at(-1)).sort()).toEqual([
-    'gears2fsm.md', 'optimize.md', 'prefix.md', 'text2gears.md',
+    'gears2fsm.md', 'prefix.md', 'text2gears.md',
   ]);
   expect(discovered.linkFile).toBe(join(root, 'slc/link.md'));
 });

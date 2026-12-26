@@ -27,7 +27,7 @@ export function enumeratePlayerStates(machine) {
         if (invoke?.src !== 'player' || invoke.input === undefined)
             return [];
         const getInput = (context) => invoke.input?.({ context });
-        const input = getInput({ runResults: '', codeCommits: [] });
+        const input = getInput({ runResults: '', correctionSent: false });
         return [
             {
                 stateId,
@@ -47,7 +47,7 @@ export function enumerateNestedPlaybookStates(machine) {
         if (invoke?.src !== 'playbook' || invoke.input === undefined)
             return [];
         const getInput = (context) => invoke.input?.({ context });
-        const input = getInput({ runResults: '', codeCommits: [] });
+        const input = getInput({ runResults: '', correctionSent: false });
         return [
             {
                 stateId,
@@ -67,6 +67,6 @@ export function enumerateAwaitBossReply(machine) {
 }
 export function enumerateRootEvents(machine) {
     const on = rawConfig(machine).states?.ready?.on ?? {};
-    const start = arms(on.START_CODE)[0];
+    const start = arms(on.BOSS_INTENT)[0];
     return { startCode: { target: targetName(start?.target) } };
 }

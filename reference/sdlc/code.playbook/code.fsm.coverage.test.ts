@@ -12,893 +12,366 @@ import {
   type PlaybookInput,
   type PlayerInput,
   type PlayerOutput,
+  type ScriptInput,
+  type ScriptOutput,
 } from '../../code/playbooks/code/code.playbook/code.fsm.js';
+import { stateOf } from './test-support/machine-items.js';
 
-interface RawInvoke {
-  onDone?: RawTransition | readonly RawTransition[];
-  onError?: RawTransition | readonly RawTransition[];
-}
-
-interface RawState {
-  invoke?: RawInvoke;
-  always?: RawTransition | readonly RawTransition[];
-  on?: Record<string, RawTransition | readonly RawTransition[]>;
-  states?: Record<string, RawState>;
-}
+const SETUP = stateOf(codeMachine, 'code-38');
+const OBSERVE = stateOf(codeMachine, 'code-39');
+const FIRST = stateOf(codeMachine, 'code-1');
+const TASK = stateOf(codeMachine, 'code-2');
+const CHECK = stateOf(codeMachine, 'code-40');
+const CORRECTION = stateOf(codeMachine, 'code-41');
+const REVIEW = stateOf(codeMachine, 'code-3');
+type CoderState = PlayerInput['stateId'];
+type Exit = ScriptOutput['guard'];
 
 interface RawTransition {
   guard?: unknown;
   target?: unknown;
   actions?: unknown;
 }
-
-interface TransitionFixture {
-  guard: string;
-  target: string;
-  context: CodeContext;
-  event: unknown;
+type RawArms = RawTransition | readonly RawTransition[];
+interface RawState {
+  invoke?: { onDone?: RawArms; onError?: RawArms };
+  on?: Record<string, RawArms>;
 }
+const config = (codeMachine as unknown as {
+  config: RawState & { states: Record<string, RawState> };
+}).config;
 
-const APPROVED = {
-  verdict: 'clean',
-  evaluatedRevision: 'a'.repeat(40),
+const BASE = 'a'.repeat(40);
+const CHECKED = 'b'.repeat(40);
+const BEFORE = `${BASE} ${'c'.repeat(40)}`;
+const REFUSAL = 'Left uncommitted: notes.txt';
+
+const assessment = (verdict: string) => ({
+  verdict,
+  evaluatedRevision: CHECKED,
   reviewerOutput: 'All checks passed.',
-} as const;
-
-const READY_WITH_FINDINGS = {
-  verdict: 'ready-with-findings',
-  evaluatedRevision: APPROVED.evaluatedRevision,
-  reviewerOutput: 'The requested use can proceed. Replace the stale test link before rollout.',
-} as const;
-
-const BLOCKED = {
-  verdict: 'blocked',
-  evaluatedRevision: APPROVED.evaluatedRevision,
-  reviewerOutput: 'The required compatibility check failed.',
-} as const;
-
-const APPROVED_WITHOUT_REVISION = {
-  verdict: APPROVED.verdict,
-  reviewerOutput: APPROVED.reviewerOutput,
-} as const;
-const INVALID_REVIEW_ASSESSMENT = {
-  name: 'MalformedReviewAssessment',
-  message: 'REVIEW returned an invalid assessment.',
-} as const;
-const APPROVED_TASK4 = {
-  ...APPROVED,
-  evaluatedRevision: 'b'.repeat(40),
-} as const;
-
-const CONTEXT: CodeContext = {
-  runResults: '',
-  callerInput: 'Implement the request.',
-  coderOutput: 'Completed the phase.',
-  codeCommit: 'abc123',
-  codeCommits: ['abc123'],
-  irNumber: '040',
-  irTask: 'Implement task 1.',
-};
-
-const done = (output: unknown) => ({
-  type: 'xstate.done.actor.worker',
-  output,
 });
-
 const authoredFailure = Object.assign(new Error('REVIEW aborted.'), {
   result: { status: 'aborted', playbookId: 'review' },
 });
 
-const pendingContext = (
-  stateId: 'firstPhase' | 'irTaskPhase',
-  sourceItem: 'CODE-1' | 'CODE-3',
-): CodeContext => ({
+const CONTEXT: CodeContext = {
+  runResults: '',
+  callerInput: 'Implement the request.',
+  baseCommit: BASE,
+  before: BEFORE,
+  coderOutput: 'Completed the phase.',
+  checkResult: CHECKED,
+  correctionSent: false,
+  irNumber: '040',
+  irTask: 'Implement task 1.',
+};
+const pending = (stateId: string, sourceItem: string): CodeContext => ({
   ...CONTEXT,
   pendingBossQuestion: {
     questionId: stateId,
-    resumeStateId: stateId,
+    resumeStateId: stateId as CoderState,
     sourceItem,
     asker: { kind: 'role', roleId: 'coder' },
     question: 'Which branch?',
   },
 });
 
-// Each Coder leaf routes a well-formed question first, then its accepted
-// commit outcomes, and finally the malformed-output fallback.
-const questionFixture: TransitionFixture = {
-  guard: 'needsBossReplyWithQuestion',
-  target: '#awaitBossReply',
-  context: CONTEXT,
-  event: done({ guard: 'needsBossReply', question: 'Which branch?' }),
-};
+const DIRECT = { guard: 'directImplementation', coderOutput: 'Committed the change.' } as const;
+const NEW_IR = { guard: 'newIr', irNumber: '040' } as const;
+const MORE = { guard: 'moreTasks', irNumber: '040', irTask: 'Implement task 1.' } as const;
+const FINAL = {
+  guard: 'finalTask', coderOutput: 'Finished IR-040.', irNumber: '040', irTask: 'Implement task 2.',
+} as const;
+const QUESTION = { guard: 'needsBossReply', question: 'Which branch?' } as const;
+const REPLIED = { guard: 'replied' } as const;
+const passed = (guard: Exit, stdout: string): ScriptOutput => ({ guard, exitStatus: 0, stdout });
+const refused = (stdout = ''): ScriptOutput => ({ guard: 'refused', exitStatus: 1, stdout });
+/** The three commands on a folder that is in order. */
+const inOrder = ({ stateId }: ScriptInput): ScriptOutput =>
+  stateId === SETUP ? passed('ready', BASE)
+    : stateId === OBSERVE ? passed('observed', BEFORE)
+      : passed('passed', CHECKED);
 
-const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
+const done = (output: unknown) => ({ type: 'xstate.done.actor.worker', output });
+const failure = (error: unknown) => ({ type: 'xstate.error.actor.worker', error });
+type Fixture = readonly [target: string, event: unknown, context?: CodeContext];
+const reply = (stateId: string, sourceItem: string): Fixture => [
+  stateId,
+  { type: 'BOSS_REPLY', questionId: stateId, answer: 'Use the narrow branch.' },
+  pending(stateId, sourceItem),
+];
+
+// One fixture for each arm, in order: it takes that arm and none before it.
+const fixtures: Record<string, readonly Fixture[]> = {
   'root.on.BOSS_INTERRUPT': [
-    {
-      // The generated interrupt arms guard inline on targetId and context.
-      guard: '<inline>',
-      target: '#firstPhase',
-      context: CONTEXT,
-      event: { type: 'BOSS_INTERRUPT', targetId: 'firstPhase' },
-    },
-    {
-      guard: '<inline>',
-      target: '#irTaskPhase',
-      context: CONTEXT,
-      event: { type: 'BOSS_INTERRUPT', targetId: 'irTaskPhase' },
-    },
+    [FIRST, { type: 'BOSS_INTERRUPT', targetId: FIRST }],
+    [TASK, { type: 'BOSS_INTERRUPT', targetId: TASK }],
   ],
-  'firstPhase.invoke.onDone': [
-    questionFixture,
-    {
-      guard: 'acceptDirectCommit',
-      target: '#reviewIntent',
-      context: CONTEXT,
-      event: done({
-        guard: 'directCommit',
-        coderOutput: 'Completed the phase.',
-        latestCommit: 'abc123',
-      }),
-    },
-    {
-      guard: 'acceptIrCommit',
-      target: '#irTaskPhase',
-      context: CONTEXT,
-      event: done({
-        guard: 'irCommit',
-        coderOutput: 'Created IR-040.',
-        latestCommit: 'ir040',
-        irNumber: '040',
-      }),
-    },
-    {
-      guard: 'acceptMoreTasks',
-      target: '#irTaskPhase',
-      context: CONTEXT,
-      event: done({
-        guard: 'moreTasks',
-        coderOutput: 'Continued IR-040 with task 1.',
-        latestCommit: 'task1',
-        irNumber: '040',
-        irTask: 'Implement task 1.',
-      }),
-    },
-    {
-      guard: 'acceptFinalTask',
-      target: '#reviewIntent',
-      context: CONTEXT,
-      event: done({
-        guard: 'finalTask',
-        coderOutput: 'Finished IR-040.',
-        latestCommit: 'task2',
-        irNumber: '040',
-        irTask: 'Implement task 2.',
-      }),
-    },
-    {
-      guard: '<fallback>',
-      target: '#failed',
-      context: CONTEXT,
-      event: done({
-        guard: 'directCommit',
-        coderOutput: 'Completed without reconciled effect evidence.',
-      }),
-    },
+  [`${SETUP}.invoke.onDone`]: [
+    [OBSERVE, done(passed('ready', BASE))],
+    ['failed', done(refused())],
+    ['failed', done({ ...passed('ready', BASE), exitStatus: 1 })],
   ],
-  'irTaskPhase.invoke.onDone': [
-    questionFixture,
-    {
-      guard: 'acceptMoreTasks',
-      target: '#irTaskPhase',
-      context: CONTEXT,
-      event: done({
-        guard: 'moreTasks',
-        coderOutput: 'Completed task 1.',
-        latestCommit: 'task1',
-        irNumber: '040',
-        irTask: 'Implement task 1.',
-      }),
-    },
-    {
-      guard: 'acceptFinalTask',
-      target: '#reviewIntent',
-      context: CONTEXT,
-      event: done({
-        guard: 'finalTask',
-        coderOutput: 'Completed the final task.',
-        latestCommit: 'task2',
-        irNumber: '040',
-        irTask: 'Implement task 2.',
-      }),
-    },
-    {
-      guard: '<fallback>',
-      target: '#failed',
-      context: CONTEXT,
-      event: done({
-        guard: 'finalTask',
-        coderOutput: 'Completed without reconciled effect evidence.',
-      }),
-    },
+  [`${OBSERVE}.invoke.onDone`]: [
+    [FIRST, done(passed('observed', BEFORE))],
+    ['failed', done(refused())],
+    ['failed', done({ ...passed('observed', BEFORE), exitStatus: 1 })],
   ],
-  // DR-102: the one review follows the direct phase or the final task; a
-  // nonfinal phase outcome never reaches it.
-  'reviewIntent.invoke.onDone': [
-    {
-      guard: 'reviewPassed',
-      target: 'done',
-      context: { ...CONTEXT, phaseOutcome: 'finalTask' },
-      event: done(APPROVED),
-    },
-    {
-      guard: 'reviewReadyWithFindings',
-      target: 'passedWithFindings',
-      context: { ...CONTEXT, phaseOutcome: 'directCommit' },
-      event: done(READY_WITH_FINDINGS),
-    },
-    {
-      guard: 'reviewBlocked',
-      target: 'reviewBlocked',
-      context: { ...CONTEXT, phaseOutcome: 'directCommit' },
-      event: done(BLOCKED),
-    },
-    {
-      guard: '<fallback>',
-      target: 'reviewFailed',
-      context: { ...CONTEXT, phaseOutcome: 'directCommit' },
-      event: done({ ...APPROVED, verdict: 'unknown' }),
-    },
+  [`${FIRST}.invoke.onDone`]: [
+    [CHECK, done(DIRECT)],
+    [TASK, done(NEW_IR)],
+    [TASK, done(MORE)],
+    [CHECK, done(FINAL)],
+    ['awaitBossReply', done(QUESTION)],
+    ['failed', done({ guard: 'directImplementation' })],
   ],
-  'reviewIntent.invoke.onError': [
-    {
-      guard: 'authoredReviewFailure',
-      target: '#reviewFailed',
-      context: CONTEXT,
-      event: { type: 'xstate.error.actor.review', error: authoredFailure },
-    },
-    {
-      guard: '<fallback>',
-      target: '#failed',
-      context: CONTEXT,
-      event: {
-        type: 'xstate.error.actor.review',
-        error: new Error('control-plane failure'),
-      },
-    },
+  [`${TASK}.invoke.onDone`]: [
+    [TASK, done(MORE)],
+    [CHECK, done(FINAL)],
+    ['awaitBossReply', done(QUESTION)],
+    ['failed', done(DIRECT)],
+  ],
+  // playbook-74: only the first refusal sends Coder back.
+  [`${CHECK}.invoke.onDone`]: [
+    [REVIEW, done(passed('passed', CHECKED))],
+    [CORRECTION, done(refused(REFUSAL))],
+    ['failed', done(refused(REFUSAL)), { ...CONTEXT, correctionSent: true }],
+    ['failed', done({ ...passed('passed', CHECKED), exitStatus: 1 })],
+  ],
+  [`${CORRECTION}.invoke.onDone`]: [
+    [CHECK, done(REPLIED)],
+    ['awaitBossReply', done(QUESTION)],
+    ['failed', done(DIRECT)],
+  ],
+  [`${REVIEW}.invoke.onDone`]: [
+    ['done', done(assessment('clean'))],
+    ['passedWithFindings', done(assessment('ready-with-findings'))],
+    ['reviewBlocked', done(assessment('blocked'))],
+    ['reviewFailed', done(assessment('unknown'))],
+    ['failed', done(assessment('clean')), { ...CONTEXT, checkResult: undefined }],
+  ],
+  [`${REVIEW}.invoke.onError`]: [
+    ['reviewFailed', failure(authoredFailure)],
+    ['failed', failure(new Error('control-plane failure'))],
   ],
   'awaitBossReply.on.BOSS_REPLY': [
-    {
-      guard: 'emptyBossReply',
-      target: 'failed',
-      context: pendingContext('firstPhase', 'CODE-1'),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'firstPhase',
-        answer: '  ',
-      },
-    },
-    {
-      // The generated resume arms guard inline on the pending question.
-      guard: '<inline>',
-      target: '#firstPhase',
-      context: pendingContext('firstPhase', 'CODE-1'),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'firstPhase',
-        answer: 'Use the narrow branch.',
-      },
-    },
-    {
-      guard: '<inline>',
-      target: '#irTaskPhase',
-      context: pendingContext('irTaskPhase', 'CODE-3'),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'irTaskPhase',
-        answer: 'Use the narrow branch.',
-      },
-    },
+    reply(FIRST, 'code-1'),
+    reply(TASK, 'code-2'),
+    reply(CORRECTION, 'code-41'),
+    ['failed', { type: 'BOSS_REPLY', questionId: FIRST, answer: '  ' }, pending(FIRST, 'code-1')],
   ],
 };
 
-function orderedTransitions(
-  current: Record<string, RawState>,
-  parent = '',
-): Map<string, readonly RawTransition[]> {
+function orderedTransitions(): Map<string, readonly RawTransition[]> {
   const found = new Map<string, readonly RawTransition[]>();
-  for (const [key, state] of Object.entries(current)) {
-    const path = parent === '' ? key : `${parent}.${key}`;
-    if (Array.isArray(state.always)) {
-      found.set(`${path}.always`, state.always);
-    }
-    if (Array.isArray(state.invoke?.onDone)) {
-      found.set(`${path}.invoke.onDone`, state.invoke.onDone);
-    }
-    if (Array.isArray(state.invoke?.onError)) {
-      found.set(`${path}.invoke.onError`, state.invoke.onError);
-    }
-    for (const [event, transitions] of Object.entries(state.on ?? {})) {
-      if (Array.isArray(transitions)) {
-        found.set(`${path}.on.${event}`, transitions);
-      }
-    }
-    for (const [nestedPath, transitions] of orderedTransitions(
-      state.states ?? {},
-      path,
-    )) {
-      found.set(nestedPath, transitions);
-    }
+  const keep = (path: string, arms: RawArms | undefined): void => {
+    if (Array.isArray(arms)) found.set(path, arms);
+  };
+  for (const [id, state] of [['root', config] as const, ...Object.entries(config.states)]) {
+    keep(`${id}.invoke.onDone`, state.invoke?.onDone);
+    keep(`${id}.invoke.onError`, state.invoke?.onError);
+    for (const [event, arms] of Object.entries(state.on ?? {})) keep(`${id}.on.${event}`, arms);
   }
   return found;
 }
 
-function guardName(guard: unknown): string | undefined {
-  if (typeof guard === 'string') return guard;
-  if (typeof guard === 'function') return '<inline>';
-  if (!isRecord(guard)) return undefined;
-  return typeof guard.type === 'string' ? guard.type : undefined;
+const guards = codeMachine.implementations.guards as unknown as Record<
+  string,
+  (args: { context: CodeContext; event: unknown }, params: unknown) => boolean
+>;
+function admits({ guard }: RawTransition, context: CodeContext, event: unknown): boolean {
+  if (guard === undefined) return true;
+  const args = { context, event };
+  if (typeof guard === 'function') return guard(args);
+  if (typeof guard === 'string') return guards[guard]!(args, undefined);
+  const { type, params } = guard as { type: string; params?: unknown };
+  return guards[type]!(args, params);
 }
+const targetOf = ({ target }: RawTransition) => String(target).replace(/^#/, '');
 
-function transitionActions(transition: RawTransition): readonly unknown[] {
-  if (transition.actions === undefined) return [];
-  return Array.isArray(transition.actions)
-    ? transition.actions
-    : [transition.actions];
+function acceptedOutcomeMarkers(transition: RawTransition): readonly unknown[] {
+  return [transition.actions ?? []].flat()
+    .filter((action): action is { type: string; params: unknown } =>
+      (action as { type?: unknown }).type === ACCEPTED_OUTCOME_ACTION_TYPE)
+    .map(({ params }) => params);
 }
-
-function acceptedOutcomeMarkers(
-  transition: RawTransition,
-): readonly unknown[] {
-  return transitionActions(transition)
-    .filter(
-      (action) =>
-        isRecord(action) && action.type === ACCEPTED_OUTCOME_ACTION_TYPE,
-    )
-    .map((action) => (action as Record<string, unknown>).params);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-// Only the IR-task leaf's input carries the IR number.
-const irNumberOf = (input: PlayerInput | undefined): string | undefined =>
-  input?.stateId === 'irTaskPhase' ? input.irNumber : undefined;
 
 function createWorkflow(
   playerOutputs: readonly (PlayerOutput | Error)[],
-  reviewOutputs: readonly (JsonValue | Error | undefined)[],
+  reviewOutputs: readonly (JsonValue | Error)[] = [],
+  script: (input: ScriptInput) => ScriptOutput = inOrder,
 ) {
-  const pendingPlayers = [...playerOutputs];
-  const pendingReviews = [...reviewOutputs];
+  const next = <T>(queue: (T | Error)[], label: string): T => {
+    const output = queue.length === 0 ? new Error(`missing ${label} fixture`) : queue.shift()!;
+    if (output instanceof Error) throw output;
+    return output;
+  };
+  const players = [...playerOutputs];
+  const reviews = [...reviewOutputs];
+  const steps: string[] = [];
   const playerInputs: PlayerInput[] = [];
-  const reviewInputs: PlaybookInput[] = [];
-  const machine = codeMachine.provide({
+  const actor = createActor(codeMachine.provide({
     actors: {
-      player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
-        playerInputs.push(input);
-        const output = pendingPlayers.shift();
-        if (output === undefined) throw new Error('missing player fixture');
-        if (output instanceof Error) throw output;
-        return output;
+      script: fromPromise<ScriptOutput, ScriptInput>(async ({ input }) => {
+        steps.push(input.stateId);
+        return script(input);
       }),
-      playbook: fromPromise<JsonValue | undefined, PlaybookInput>(
-        async ({ input }) => {
-          reviewInputs.push(input);
-          if (pendingReviews.length === 0) {
-            throw new Error('missing REVIEW fixture');
-          }
-          const output = pendingReviews.shift();
-          if (output instanceof Error) throw output;
-          return output;
-        },
-      ),
+      player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
+        steps.push(input.stateId);
+        playerInputs.push(input);
+        return next(players, 'player');
+      }),
+      playbook: fromPromise<JsonValue | undefined, PlaybookInput>(async ({ input }) => {
+        steps.push(input.stateId);
+        return next(reviews, 'REVIEW');
+      }),
     },
-  });
-  const actor = createActor(machine, {
-    input: { runResults: '' },
-  });
+  }), { input: { runResults: '' } });
   actor.start();
-  return { actor, playerInputs, reviewInputs };
+  actor.send({ type: 'BOSS_INTENT', bossIntent: 'Implement the request.' });
+  return {
+    steps,
+    playerInputs,
+    answer: (questionId: string) =>
+      actor.send({ type: 'BOSS_REPLY', questionId, answer: 'Use the narrow branch.' }),
+    at: (state: string) => waitFor(actor, (value) => value.matches(state as never)),
+  };
 }
 
 describe('CODE FSM transition coverage', () => {
   it('has one load-bearing fixture for every ordered transition arm', () => {
-    const config = (codeMachine as unknown as {
-      config: RawState & { states: Record<string, RawState> };
-    }).config;
-    // Root-level arms (the Boss interrupts) are ordered transitions too.
-    const actual = new Map<string, readonly RawTransition[]>([
-      ...orderedTransitions({ root: { on: config.on } }),
-      ...orderedTransitions(config.states),
-    ]);
-    expect([...actual.keys()]).toEqual(Object.keys(transitionFixtures));
-
-    const guards = codeMachine.implementations.guards as unknown as Record<
-      string,
-      (
-        args: { context: CodeContext; event: unknown },
-        params: unknown,
-      ) => boolean
-    >;
-    for (const [location, fixtures] of Object.entries(transitionFixtures)) {
-      const arms = actual.get(location) ?? [];
-      expect(
-        arms.map((arm) => ({ guard: guardName(arm.guard), target: arm.target })),
-        location,
-      ).toEqual(
-        fixtures.map(({ guard, target }) => ({
-          guard: guard === '<fallback>' ? undefined : guard,
-          target,
-        })),
-      );
-
-      fixtures.forEach((fixture, index) => {
-        const evaluations = arms.slice(0, index + 1).map((arm) => {
-          const name = guardName(arm.guard);
-          const args = { context: fixture.context, event: fixture.event };
-          if (name === undefined) return true;
-          if (name === '<inline>') {
-            return (arm.guard as (value: typeof args) => boolean)(args);
-          }
-          return guards[name](args, undefined);
-        });
-        expect(evaluations, `${location}[${index}]`).toEqual([
-          ...Array.from({ length: index }, () => false),
-          true,
-        ]);
+    const actual = orderedTransitions();
+    expect([...actual.keys()].sort()).toEqual(Object.keys(fixtures).sort());
+    for (const [location, expected] of Object.entries(fixtures)) {
+      const arms = actual.get(location)!;
+      expect(arms.map(targetOf), location).toEqual(expected.map(([target]) => target));
+      expected.forEach(([, event, context = CONTEXT], index) => {
+        expect(
+          arms.findIndex((arm) => admits(arm, context, event)),
+          `${location}[${index}]`,
+        ).toBe(index);
       });
     }
   });
 
-  it('marks exactly the eight accepted governed outcomes with stable identities', () => {
-    const states = (codeMachine as unknown as {
-      config: { states: Record<string, RawState> };
-    }).config.states;
-    // playbook-32: one marker per accepted matrix arm, in the compiled arm
-    // order (the question arm first); the final fallback accepts no outcome.
-    const governed = [
-      {
-        stateId: 'firstPhase',
-        expected: [
-          {
-            source: 'firstPhase',
-            target: 'awaitBossReply',
-            acceptedOutcome: 'needsBossReply',
-          },
-          {
-            source: 'firstPhase',
-            target: 'reviewIntent',
-            acceptedOutcome: 'directCommit',
-          },
-          {
-            source: 'firstPhase',
-            target: 'irTaskPhase',
-            acceptedOutcome: 'irCommit',
-          },
-          {
-            source: 'firstPhase',
-            target: 'irTaskPhase',
-            acceptedOutcome: 'moreTasks',
-          },
-          {
-            source: 'firstPhase',
-            target: 'reviewIntent',
-            acceptedOutcome: 'finalTask',
-          },
-        ],
-      },
-      {
-        stateId: 'irTaskPhase',
-        expected: [
-          {
-            source: 'irTaskPhase',
-            target: 'awaitBossReply',
-            acceptedOutcome: 'needsBossReply',
-          },
-          {
-            source: 'irTaskPhase',
-            target: 'irTaskPhase',
-            acceptedOutcome: 'moreTasks',
-          },
-          {
-            source: 'irTaskPhase',
-            target: 'reviewIntent',
-            acceptedOutcome: 'finalTask',
-          },
-        ],
-      },
-    ] as const;
-
-    for (const { stateId, expected } of governed) {
-      const onDone = states[stateId]?.invoke?.onDone;
-      expect(Array.isArray(onDone), stateId).toBe(true);
-      const arms = onDone as readonly RawTransition[];
-      expect(arms).toHaveLength(expected.length + 1);
-      expect(
-        arms.slice(0, -1).map((arm) => acceptedOutcomeMarkers(arm)),
-        stateId,
-      ).toEqual(expected.map((marker) => [marker]));
-      expect(acceptedOutcomeMarkers(arms.at(-1)!)).toEqual([]);
+  it('marks every accepted outcome of a Coder step with its source, target and name', () => {
+    // playbook-32: the question arm included; the final fallback accepts none.
+    const outcomes = {
+      [FIRST]: ['directImplementation', 'newIr', 'moreTasks', 'finalTask', 'needsBossReply'],
+      [TASK]: ['moreTasks', 'finalTask', 'needsBossReply'],
+      [CORRECTION]: ['replied', 'needsBossReply'],
+    };
+    for (const [source, names] of Object.entries(outcomes)) {
+      const arms = config.states[source]!.invoke!.onDone as readonly RawTransition[];
+      expect(arms.map(acceptedOutcomeMarkers), source).toEqual([
+        ...names.map((acceptedOutcome, index) => [
+          { source, target: targetOf(arms[index]!), acceptedOutcome },
+        ]),
+        [],
+      ]);
     }
   });
 
-  it('completes one direct phase only after exact REVIEW approval', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'directCommit',
-          coderOutput: 'Committed the change.',
-          latestCommit: 'abc123',
-        },
-      ],
-      [APPROVED],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Fix the bug.' });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.value).toBe('done');
+  it('sets up and observes once, checks the direct phase, and reviews once', async () => {
+    const workflow = createWorkflow([DIRECT], [assessment('clean')]);
+    const snapshot = await workflow.at('done');
+    expect(workflow.steps).toEqual([SETUP, OBSERVE, FIRST, CHECK, REVIEW]);
     expect(snapshot.output).toEqual({
       status: 'complete',
-      lastCodeCommit: 'abc123',
-      finalEvaluatedRevision: APPROVED.evaluatedRevision,
+      lastCodeCommit: CHECKED,
+      finalEvaluatedRevision: CHECKED,
       allReviewsPassed: true,
     });
-    // A direct intent names its one commit and relays no IR block.
-    const reviewRequest = workflow.reviewInputs[0]!.text;
-    expect(reviewRequest.endsWith(
-      '\n\n> Original intent: Fix the bug.\n' +
-        '> Review scope: all requested work, including abc123 and the resulting repository state.\n' +
-        '> Coder output: Committed the change.',
-    )).toBe(true);
-    expect(snapshot.context.codeCommits).toEqual(['abc123']);
   });
 
-  it('loops one commit per IR task and reviews the intent once after the final task', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'irCommit',
-          coderOutput: 'Created IR-040.',
-          latestCommit: 'ir040',
-          irNumber: '040',
-        },
-        {
-          guard: 'moreTasks',
-          coderOutput: 'Completed task 1.',
-          latestCommit: 'task1',
-          irNumber: '040',
-          irTask: 'Implement task 1.',
-        },
-        {
-          guard: 'finalTask',
-          coderOutput: 'Completed task 2.',
-          latestCommit: 'task2',
-          irNumber: '040',
-          irTask: 'Implement task 2.',
-        },
-      ],
-      [APPROVED],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Large change.' });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.output).toEqual({
-      status: 'complete',
-      lastCodeCommit: 'task2',
-      finalEvaluatedRevision: APPROVED.evaluatedRevision,
-      allReviewsPassed: true,
-    });
-    // DR-102: three phases, each with its own Coder call, then one REVIEW.
-    expect(workflow.playerInputs.map(({ stateId }) => stateId)).toEqual([
-      'firstPhase',
-      'irTaskPhase',
-      'irTaskPhase',
-    ]);
-    expect(irNumberOf(workflow.playerInputs[1])).toBe('040');
-    expect(irNumberOf(workflow.playerInputs[2])).toBe('040');
-    for (const input of workflow.playerInputs) {
-      expect(input).not.toHaveProperty('previousPhaseReview');
-    }
-    expect(workflow.reviewInputs.map(({ stateId }) => stateId)).toEqual([
-      'reviewIntent',
-    ]);
-    // CODE-3 names every phase commit oldest first and relays the IR number
-    // as the Source's second, separate quote block.
-    const reviewRequest = workflow.reviewInputs[0]!.text;
-    expect(reviewRequest.endsWith(
-      '\n\n> Original intent: Large change.\n' +
-        '> Review scope: all requested work, including ir040, task1, task2 and the resulting repository state.\n' +
-        '> Coder output: Completed task 2.\n' +
-        '\n' +
-        '> IR number: 040',
-    )).toBe(true);
-    expect(snapshot.context.codeCommits).toEqual(['ir040', 'task1', 'task2']);
+  it('loops one phase per IR task, then checks and reviews the whole intent once', async () => {
+    const workflow = createWorkflow([NEW_IR, MORE, FINAL], [assessment('clean')]);
+    await workflow.at('done');
+    // DR-102: no review and no check between the phases.
+    expect(workflow.steps).toEqual([SETUP, OBSERVE, FIRST, TASK, TASK, CHECK, REVIEW]);
+    expect(workflow.playerInputs.slice(1)).toMatchObject([{ irNumber: '040' }, { irNumber: '040' }]);
   });
 
-  it('continues an existing IR from the first phase through the IR-task review', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'moreTasks',
-          coderOutput: 'Continued IR-040 with task 3.',
-          latestCommit: 'task3',
-          irNumber: '040',
-          irTask: 'Implement task 3.',
-        },
-        {
-          guard: 'finalTask',
-          coderOutput: 'Finished IR-040.',
-          latestCommit: 'task4',
-          irNumber: '040',
-          irTask: 'Implement task 4.',
-        },
-      ],
-      [APPROVED_TASK4],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Continue IR-040.' });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.output).toEqual({
-      status: 'complete',
-      lastCodeCommit: 'task4',
-      finalEvaluatedRevision: APPROVED_TASK4.evaluatedRevision,
-      allReviewsPassed: true,
-    });
-    expect(workflow.playerInputs.map(({ stateId }) => stateId)).toEqual([
-      'firstPhase',
-      'irTaskPhase',
-    ]);
-    expect(irNumberOf(workflow.playerInputs[1])).toBe('040');
-    expect(workflow.reviewInputs.map(({ stateId }) => stateId)).toEqual([
-      'reviewIntent',
-    ]);
-    expect(workflow.reviewInputs[0]?.text).toContain(
-      '> Review scope: all requested work, including task3, task4 and the resulting repository state.',
-    );
-    expect(workflow.reviewInputs[0]?.text).toContain('> IR number: 040');
+  it('continues an existing IR from the first phase', async () => {
+    const workflow = createWorkflow([MORE, FINAL], [assessment('clean')]);
+    await workflow.at('done');
+    expect(workflow.steps).toEqual([SETUP, OBSERVE, FIRST, TASK, CHECK, REVIEW]);
   });
 
-  it('reports every task commit when the one review fails after a multi-task intent', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'moreTasks',
-          coderOutput: 'Task 3.',
-          latestCommit: 'task3',
-          irNumber: '040',
-          irTask: 'Implement task 3.',
-        },
-        {
-          guard: 'finalTask',
-          coderOutput: 'Task 4.',
-          latestCommit: 'task4',
-          irNumber: '040',
-          irTask: 'Implement task 4.',
-        },
-      ],
-      [authoredFailure],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Continue IR-040.' });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.value).toBe('reviewFailed');
-    expect(snapshot.output).toMatchObject({
-      status: 'review-failed',
-      lastCodeCommit: 'task4',
-    });
-    expect(snapshot.context.codeCommits).toEqual(['task3', 'task4']);
-    expect(workflow.reviewInputs).toHaveLength(1);
+  it('sends Coder back once with the printed reason and parks on a second refusal', async () => {
+    const workflow = createWorkflow([DIRECT, REPLIED], [], (input) =>
+      input.stateId === CHECK ? refused(REFUSAL) : inOrder(input));
+    const snapshot = await workflow.at('failed');
+    expect(workflow.steps).toEqual([SETUP, OBSERVE, FIRST, CHECK, CORRECTION, CHECK]);
+    expect(workflow.playerInputs.at(-1)).toMatchObject({ checkResult: REFUSAL });
+    expect(snapshot.context.lastError).toMatchObject({ name: 'CheckRefused' });
   });
 
-  it('parks and resumes the same Coder leaf after a Boss reply', async () => {
-    const workflow = createWorkflow(
-      [
-        { guard: 'needsBossReply', question: 'Which branch?' },
-        {
-          guard: 'directCommit',
-          coderOutput: 'Committed with the answer.',
-          latestCommit: 'def456',
-        },
-      ],
-      [APPROVED],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Implement it.' });
-    await waitFor(workflow.actor, (value) => value.matches('awaitBossReply'));
-    workflow.actor.send({
-      type: 'BOSS_REPLY',
-      questionId: 'firstPhase',
-      answer: 'Use the narrow branch.',
-    });
-    await waitFor(workflow.actor, (value) => value.status === 'done');
-    expect(workflow.playerInputs[1]?.pendingBossQuestion?.question).toBe(
-      'Which branch?',
-    );
-    expect(workflow.playerInputs[1]?.bossReply).toBe(
-      'Use the narrow branch.',
-    );
-  });
-
-  it('reports a terminal REVIEW result that omits the evaluated revision', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'directCommit',
-          coderOutput: 'Committed the change.',
-          latestCommit: 'abc123',
-        },
-      ],
-      [APPROVED_WITHOUT_REVISION],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Fix it.' });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.value).toBe('reviewFailed');
-    expect(snapshot.output).toEqual({
-      status: 'review-failed',
-      lastCodeCommit: 'abc123',
-      error: INVALID_REVIEW_ASSESSMENT,
-    });
-    expect(snapshot.context.reviewEvidence).toEqual({
-      playbookId: 'review',
-      status: 'ok',
-      output: APPROVED_WITHOUT_REVISION,
-    });
-  });
-
-  it('reports a terminal REVIEW result that does not prove scope-evaluated approval', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'directCommit',
-          coderOutput: 'Committed the change.',
-          latestCommit: 'abc123',
-        },
-      ],
-      [{ approvedCommit: 'previous', noUnsettledFindings: true }],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Fix it.' });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.value).toBe('reviewFailed');
-    expect(snapshot.output).toEqual({
-      status: 'review-failed',
-      lastCodeCommit: 'abc123',
-      error: INVALID_REVIEW_ASSESSMENT,
-    });
-    expect(snapshot.context.reviewEvidence).toEqual({
-      playbookId: 'review',
-      status: 'ok',
-      output: { approvedCommit: 'previous', noUnsettledFindings: true },
-    });
-  });
-
-  it('reports a terminal authored failure from REVIEW', async () => {
-    const authoredFailure = Object.assign(new Error('REVIEW failed.'), {
+  it.each([
+    ['an unknown verdict', assessment('unknown'), 'UnknownReviewVerdict'],
+    ['null', null, 'InvalidReviewResult'],
+    ['a list', [assessment('clean')], 'InvalidReviewResult'],
+    ['a record without its verdict', { evaluatedRevision: CHECKED, reviewerOutput: 'Passed.' }, 'InvalidReviewResult'],
+    ['a record without its revision', { verdict: 'clean', reviewerOutput: 'Passed.' }, 'InvalidReviewResult'],
+    ['a record without its report', { verdict: 'clean', evaluatedRevision: CHECKED }, 'InvalidReviewResult'],
+    ['a key too many', { ...assessment('clean'), approved: true }, 'InvalidReviewResult'],
+    ['a number as revision', { ...assessment('clean'), evaluatedRevision: 7 }, 'InvalidReviewResult'],
+    ['a short revision', { ...assessment('clean'), evaluatedRevision: 'abc123' }, 'InvalidReviewResult'],
+    ['an uppercase revision', { ...assessment('clean'), evaluatedRevision: 'A'.repeat(40) }, 'InvalidReviewResult'],
+    ['a revision that is no hex', { ...assessment('clean'), evaluatedRevision: 'n'.repeat(40) }, 'InvalidReviewResult'],
+    ['a revision with a newline', { ...assessment('clean'), evaluatedRevision: `${CHECKED}\n` }, 'InvalidReviewResult'],
+    ['a blank report', { ...assessment('clean'), reviewerOutput: ' \n\t' }, 'InvalidReviewResult'],
+    ['an authored abort', authoredFailure, 'ReviewAborted'],
+    ['an authored failure', Object.assign(new Error('REVIEW failed.'), {
       result: {
-        status: 'error',
-        playbookId: 'review',
+        status: 'error', playbookId: 'review',
         error: { name: 'ReviewError', message: 'REVIEW failed.' },
       },
-    });
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'directCommit',
-          coderOutput: 'Committed the change.',
-          latestCommit: 'abc123',
-        },
-      ],
-      [authoredFailure],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Fix it.' });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.value).toBe('reviewFailed');
-    expect(snapshot.output).toEqual({
-      status: 'review-failed',
-      lastCodeCommit: 'abc123',
-      error: { name: 'ReviewError', message: 'REVIEW failed.' },
+    }), 'ReviewError'],
+  ] as const)('ends unfinished on %s from REVIEW', async (_label, output, name) => {
+    const workflow = createWorkflow([DIRECT], [output]);
+    const snapshot = await workflow.at('reviewFailed');
+    expect(snapshot.status).toBe('done');
+    expect(snapshot.output).toMatchObject({
+      status: 'review-failed', lastCodeCommit: CHECKED, error: { name },
     });
   });
 
   it('parks on an unstructured REVIEW control-plane failure', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'directCommit',
-          coderOutput: 'Committed the change.',
-          latestCommit: 'abc123',
-        },
-      ],
-      [new Error('REVIEW transport failed.')],
-    );
-    workflow.actor.send({ type: 'START_CODE', callerInput: 'Fix it.' });
-    const snapshot = await waitFor(workflow.actor, (value) =>
-      value.matches('failed'),
-    );
+    const workflow = createWorkflow([DIRECT], [new Error('REVIEW transport failed.')]);
+    const snapshot = await workflow.at('failed');
     expect(snapshot.status).toBe('active');
-    expect(snapshot.context.lastError).toMatchObject({
-      message: 'REVIEW transport failed.',
-    });
+    expect(snapshot.context.lastError).toMatchObject({ message: 'REVIEW transport failed.' });
   });
 
-  // playbook-13/-15: a resumed Coder call that fails leaves its working
-  // state without suspending for its own question, so the failure exit
-  // clears the pending question and Boss's reply rather than parking them in
-  // `failed`, and it records the failure as a JSON-safe error record.
+  // playbook-13/-15: a resumed Coder call that fails leaves its step without
+  // a question of its own, so the failure exit clears the answered one and
+  // records the failure as a JSON-safe error.
   it.each([
-    ['firstPhase', 'an actor error'],
-    ['firstPhase', 'a malformed result'],
-    ['irTaskPhase', 'an actor error'],
-    ['irTaskPhase', 'a malformed result'],
-  ] as const)(
-    'clears the answered question when the resumed %s call fails with %s',
-    async (stateId, failure) => {
-      const question: PlayerOutput = {
-        guard: 'needsBossReply',
-        question: 'Which branch?',
-      };
-      const failing =
-        failure === 'an actor error'
-          ? new Error('coder exploded')
-          : ({ guard: 'moreTasks', coderOutput: 'No commit.' } as unknown as PlayerOutput);
-      const workflow = createWorkflow(
-        stateId === 'firstPhase'
-          ? [question, failing]
-          : [
-              {
-                guard: 'irCommit',
-                coderOutput: 'Created IR-040.',
-                latestCommit: 'ir040',
-                irNumber: '040',
-              },
-              question,
-              failing,
-            ],
-        stateId === 'firstPhase' ? [] : [APPROVED],
-      );
-      workflow.actor.send({ type: 'START_CODE', callerInput: 'Implement it.' });
-      await waitFor(workflow.actor, (value) => value.matches('awaitBossReply'));
-      workflow.actor.send({
-        type: 'BOSS_REPLY',
-        questionId: stateId,
-        answer: 'Use the narrow branch.',
+    [FIRST, [], inOrder],
+    [TASK, [NEW_IR], inOrder],
+    [CORRECTION, [DIRECT], (input: ScriptInput) =>
+      input.stateId === CHECK ? refused(REFUSAL) : inOrder(input)],
+  ] as const)('resumes %s with the answer and clears it when the call then fails', async (state, before, script) => {
+    for (const [failing, error] of [
+      [new Error('coder exploded'), { name: 'Error', message: 'coder exploded' }],
+      [{ guard: 'moreTasks' } as unknown as PlayerOutput, { name: 'MalformedActorOutput' }],
+    ] as const) {
+      const workflow = createWorkflow([...before, QUESTION, failing], [], script);
+      await workflow.at('awaitBossReply');
+      workflow.answer(state);
+      const snapshot = await workflow.at('failed');
+      expect(workflow.playerInputs.at(-1)).toMatchObject({
+        stateId: state,
+        pendingBossQuestion: { question: 'Which branch?' },
+        bossReply: 'Use the narrow branch.',
       });
-      const snapshot = await waitFor(workflow.actor, (value) =>
-        value.matches('failed'),
-      );
-      const resumed = workflow.playerInputs.at(-1);
-      expect(resumed?.stateId).toBe(stateId);
-      expect(resumed?.pendingBossQuestion?.question).toBe('Which branch?');
-      expect(resumed?.bossReply).toBe('Use the narrow branch.');
       expect(snapshot.context.pendingBossQuestion).toBeUndefined();
       expect(snapshot.context.bossReply).toBeUndefined();
-      const lastError = snapshot.context.lastError;
-      expect(lastError).toMatchObject(
-        failure === 'an actor error'
-          ? { name: 'Error', message: 'coder exploded' }
-          : {
-              name: 'MalformedPlayerOutput',
-              message:
-                'Coder output did not match an outcome declared for the working state.',
-            },
-      );
+      const { lastError } = snapshot.context;
+      expect(lastError).toMatchObject(error);
       expect(JSON.parse(JSON.stringify(lastError))).toEqual(lastError);
-    },
-  );
+    }
+  });
 });

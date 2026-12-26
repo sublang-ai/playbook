@@ -26,7 +26,7 @@ Amends [DR-098](098-native-windows-private-storage.md).
 - Owner and descriptor facts that cannot be read whole, an absent descriptor, or an unsupported entry type still refuse.
 - A local volume is no longer required, as POSIX never required one.
 - Creation, links, special files, multi-link files, POSIX behavior and every other DR-098 decision stand.
-- This one rule serves every Windows caller of the private-entry implementation: session files, chunks, replay, assets, leases, repository claims and the machine identity.
+- This one rule serves every Windows caller of the private-entry implementation: session files, chunks, replay, assets, leases and the machine identity.
 
 ## Consequences
 

@@ -32,7 +32,7 @@ Because that reply is the children's instruction, the Analyst writes for the cod
   The called playbooks settle choices within the selected path, with DECIDE handling an open rule, concept, term, shape, or trade-off and CODE handling implementation.
 - A reply that chooses a path asks Boss nothing; a reply that asks Boss chooses no path.
 - The planning note identifies the intended delivery destination or the reason for local work under [DR-116](116-end-to-end-development.md).
-- DEV relays the accepted planning result verbatim to the called playbooks under the outcomes and repository governance of [DR-044](044-dev-planning-workflow.md).
+- DEV relays the accepted planning result verbatim to the called playbooks under the outcomes of [DR-044](044-dev-planning-workflow.md).
 
 ## Consequences
 

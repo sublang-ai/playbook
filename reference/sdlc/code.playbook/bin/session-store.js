@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createAssetStore, parseAssetUri, validateAssetRef, validateAssetRefs } from '../session-assets.js';
 import {
   SESSION_MANIFEST_VERSION, EMPTY_REPLAY_SHA256, sha256,
-  validateSessionManifest, recoveryFromManifest, manifestFromRecovery,
+  earlierManifestAsHistory, validateSessionManifest, recoveryFromManifest, manifestFromRecovery,
   contextFromRecovery, validateSessionContext, validateSessionHints, jobIds,
   projectRecovery, isRecordedAbsolutePath,
 } from './portable-codec.js';
@@ -34,16 +34,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { assertSupportedEffort } from '@sublang/cligent';
 import { KNOWN_PLAYER_ADAPTERS } from '@sublang/cligent/tmux-play';
 import {
-  assertPlaybookEffectLedger,
   assertPlaybookRuntimeSnapshot,
-  emptyPlaybookEffectLedger,
-  isPlaybookEffectLedgerMonotonicExtension,
   snapshotJsonValue,
+  validatePlayerResult,
 } from '../../../../src/xstate-runtime.js';
-import {
-  assertPlaybookCaptainShellSnapshot,
-  assertPlaybookCaptainUnresolvedEffects,
-} from '../playbook-captain.js';
+import { assertPlaybookCaptainShellSnapshot } from '../playbook-captain.js';
 import {
   classifyOwnerMachine,
   describeOwnerMachine,
@@ -54,19 +49,9 @@ import {
 import { sameFileIdentity, syncDirectory, tightenPrivateEntry, verifyPrivateEntry, needsTightening, mkdirPrivate, privatePermissions, renameWithRetry } from './private-paths.js';
 import { createSessionFiles, EMPTY_LOG_BINDING, SESSION_STORAGE_VERSION } from './session-files.js';
 
-export const CAPTAIN_SESSION_RECORD_SCHEMA_VERSION = 6;
 export const CAPTAIN_SESSION_RECORD_KIND = 'captain-session';
 export const RECORDS_STREAM_VERSION = 1;
-const LEGACY_CAPTAIN_SESSION_RECORD_SCHEMA_VERSION = 3;
-// The interrupted retention change emitted this required-member shape before
-// canonical writes returned to additive schema 3. Both pre-effect shapes and
-// the pre-unresolved-effects schema-5 shape are projected in memory only far
-// enough to validate malformed data before the effect-authority cutover
-// classifies them as nonresumable.
-const COMPATIBLE_RETENTION_RECORD_SCHEMA_VERSION = 4;
-const PRE_UNRESOLVED_EFFECTS_RECORD_SCHEMA_VERSION = 5;
-const CURRENT_ARTIFACT_SCHEMAS = new Set([3]);
-const PRE_EFFECT_ARTIFACT_SCHEMAS = new Set([2, 3]);
+const ARTIFACT_SCHEMA = 4;
 export const SESSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const CAPTAIN_SESSION_STRUCTURAL_PROJECTION_SCHEMA_VERSION = 1;
@@ -76,7 +61,7 @@ const PLAYER_ID_PATTERN = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/;
 const ROLE_ID_WHITESPACE_OR_CONTROL = /[\s\p{Cc}]/u;
 const RESERVED_ID = 'captain';
 // call-continuation-16: how a player exchange that delivered no output settled.
-const PLAYER_EXCHANGE_SETTLEMENTS = Object.freeze(['not-yet', 'none-can-fit', 'empty', 'contradicted', 'failed', 'aborted', 'held']);
+const PLAYER_EXCHANGE_SETTLEMENTS = Object.freeze(['not-yet', 'none-can-fit', 'empty', 'failed', 'aborted']);
 
 // PBCLI-4: a local role id is its source role name lowercased by Unicode case
 // mapping — nonempty, free of whitespace and control characters, and equal to
@@ -91,7 +76,6 @@ export function isCanonicalLocalRoleId(value) {
     !ROLE_ID_WHITESPACE_OR_CONTROL.test(value)
   );
 }
-const HOST_CAPABILITIES_OPTION_KEY = 'hostCapabilities';
 const KNOWN_ADAPTERS = new Set(KNOWN_PLAYER_ADAPTERS);
 
 const COMMON_RECORD_KEYS = [
@@ -105,42 +89,13 @@ const COMMON_RECORD_KEYS = [
   'structuralProjection',
   'lastAppliedExecutionProjection',
   'snapshot',
-  'effectLedger',
-  'unresolvedEffects',
 ];
-const LEGACY_COMMON_RECORD_KEYS = COMMON_RECORD_KEYS.filter(
-  (key) => key !== 'effectLedger' && key !== 'unresolvedEffects',
-);
 const UNCERTAIN_KEYS = [
   'baseUpdatedAt',
   'input',
   'attemptId',
-  'attemptNumber',
   'markedAt',
   'attemptedExecutionProjection',
-];
-const UNCERTAIN_ABANDONMENT_KEYS = [
-  'phase',
-  'rootPlaybookId',
-  'unresolvedEffects',
-];
-const RELEASED_SCHEMA_2_COMMON_RECORD_KEYS = [
-  'schemaVersion',
-  'kind',
-  'state',
-  'sessionId',
-  'createdAt',
-  'updatedAt',
-  'cwd',
-  'config',
-  'snapshot',
-];
-const RELEASED_SCHEMA_2_UNCERTAIN_KEYS = [
-  'baseUpdatedAt',
-  'input',
-  'attemptId',
-  'attemptNumber',
-  'markedAt',
 ];
 const LEASE_SCHEMA_VERSION = 1;
 const LEASE_KIND = 'captain-session-lease';
@@ -180,21 +135,15 @@ class ReplaySnapshotChangedError extends Error {
   }
 }
 
-class CaptainSessionRecordSchemaError extends Error {
-  constructor(schemaVersion, message, cause) {
+// A session that can be read and not continued: a history-only manifest, one an
+// earlier Playbook saved among them, or an earlier physical format.
+class CaptainSessionRecordNonresumableError extends Error {
+  constructor(schemaVersion, message, orderingBoundary, reason) {
     super(message);
-    this.name = 'CaptainSessionRecordSchemaError';
-    this.schemaVersion = schemaVersion;
-    this.cause = cause;
-  }
-}
-
-class CaptainSessionRecordNonresumableError extends
-  CaptainSessionRecordSchemaError {
-  constructor(schemaVersion, message, orderingBoundary, cause) {
-    super(schemaVersion, message, cause);
     this.name = 'CaptainSessionRecordNonresumableError';
+    this.schemaVersion = schemaVersion;
     this.orderingBoundary = orderingBoundary;
+    this.reason = reason;
   }
 }
 
@@ -524,12 +473,13 @@ export function createCaptainSessionStore(options = {}) {
     return fileStores.get(sessionId);
   };
   // DR-111: the store reads only schema 9; an earlier physical format is
-  // reported unsupported and left unchanged for the conversion command.
+  // reported unsupported and left unchanged for the conversion command. A
+  // manifest of the earlier number is read as history (DR-128).
   const decodeStoredRoot = async (text, sessionId) => {
     const storageVersion = JSON.parse(text)?.schemaVersion;
     if (storageVersion !== SESSION_STORAGE_VERSION) throw new UnsupportedSessionStorageError(storageVersion);
     const decoded = await filesFor(sessionId).decodeManifest(Buffer.from(text, 'utf8'));
-    return { value: decoded.manifest, storageVersion, log: decoded.log, parts: decoded.parts };
+    return { value: earlierManifestAsHistory(decoded.manifest), manifestVersion: decoded.manifest?.schemaVersion, log: decoded.log, parts: decoded.parts };
   };
   const assetStores = new Map();
   const assetStoreFor = (sessionId) => {
@@ -596,63 +546,30 @@ export function createCaptainSessionStore(options = {}) {
         { cause },
       );
     }
+    const context = `Captain session ${JSON.stringify(sessionId)} at ${JSON.stringify(path)}`;
     let value;
-    let storageVersion;
+    let manifestVersion;
     try {
-      ({ value, storageVersion } = await decodeStoredRoot(text, sessionId));
+      ({ value, manifestVersion } = await decodeStoredRoot(text, sessionId));
     } catch (cause) {
       if (cause instanceof UnsupportedSessionStorageError) {
-        const message = `Captain session ${JSON.stringify(sessionId)} at ${JSON.stringify(path)}: ${cause.message}`;
+        const message = `${context}: ${cause.message}`;
         // An earlier-format root with a well-formed summary is reported and
         // keeps its place in the predecessor order; any other is invalid.
         const boundary = cause.earlier ? earlierOrderingBoundary(text, sessionId) : undefined;
-        if (boundary !== undefined) throw new CaptainSessionRecordNonresumableError(cause.storageVersion, message, boundary, cause);
+        if (boundary !== undefined) throw new CaptainSessionRecordNonresumableError(cause.storageVersion, message, boundary, cause.message);
         throw new Error(message, { cause });
       }
       throw new Error(
-        `Captain session ${JSON.stringify(sessionId)} at ${JSON.stringify(path)} is not valid JSON: ${errorMessage(cause)}`,
+        `${context} is not valid JSON: ${errorMessage(cause)}`,
         { cause },
       );
     }
+    const history = value?.state === 'history-only';
     let record;
     try {
-      if (value.schemaVersion === SESSION_MANIFEST_VERSION && value.state === 'history-only') {
-        const manifest = validateSessionManifest(value);
-        throw new CaptainSessionRecordNonresumableError(7, manifest.reason, captainSessionOrderingBoundary(manifest));
-      }
-      record = value.schemaVersion === SESSION_MANIFEST_VERSION
-        ? recoveryFromManifest(value)
-        : validateCaptainSessionRecord(value);
+      record = history ? validateSessionManifest(value) : recoveryFromManifest(value);
     } catch (cause) {
-      const context =
-        `Captain session ${JSON.stringify(sessionId)} at ` +
-        `${JSON.stringify(path)}`;
-      if (cause instanceof CaptainSessionRecordSchemaError) {
-        const nonresumable =
-          cause instanceof CaptainSessionRecordNonresumableError;
-        if (
-          nonresumable &&
-          value.sessionId !== sessionId
-        ) {
-          throw new Error(
-            `Captain session file ${JSON.stringify(path)} contains record ` +
-              JSON.stringify(value.sessionId),
-          );
-        }
-        if (nonresumable) {
-          throw new CaptainSessionRecordNonresumableError(
-            cause.schemaVersion,
-            `${context}: ${cause.message}`,
-            cause.orderingBoundary,
-            cause,
-          );
-        }
-        throw new CaptainSessionRecordSchemaError(
-          cause.schemaVersion,
-          `${context}: ${cause.message}`,
-          cause,
-        );
-      }
       throw new Error(`${context} is invalid: ${errorMessage(cause)}`, {
         cause,
       });
@@ -662,6 +579,9 @@ export function createCaptainSessionStore(options = {}) {
         `Captain session file ${JSON.stringify(path)} contains record ` +
           JSON.stringify(record.sessionId),
       );
+    }
+    if (history) {
+      throw new CaptainSessionRecordNonresumableError(manifestVersion, `${context}: ${record.reason}`, captainSessionOrderingBoundary(record), record.reason);
     }
     return record;
   };
@@ -678,7 +598,7 @@ export function createCaptainSessionStore(options = {}) {
     catch (cause) { if (cause?.code === 'ENOENT') throw new CaptainSessionNotFoundError(sessionId, recordPathFor(sessionId)); throw cause; }
     const { value, log } = await decodeStoredRoot(bytes, sessionId);
     if (value.sessionId !== sessionId) throw new Error('session manifest identity does not match its filename');
-    return { manifest: value.schemaVersion === 7 ? validateSessionManifest(value) : value, log, bytes };
+    return { manifest: value.schemaVersion === SESSION_MANIFEST_VERSION ? validateSessionManifest(value) : value, log, bytes };
   };
   const readManifest = async (sessionId) => (await readStoredManifest(sessionId)).manifest;
   const prepare = async () => {
@@ -811,7 +731,7 @@ export function createCaptainSessionStore(options = {}) {
               sessionId,
               path: recordPathFor(sessionId),
               schemaVersion: error.schemaVersion,
-              reason: error.cause?.message ?? error.message,
+              reason: error.reason,
             }),
           );
           continue;
@@ -833,23 +753,29 @@ export function createCaptainSessionStore(options = {}) {
   };
 
   const latest = async ({ onLegacyRecord, preferredCwd } = {}) => {
+    let preferredPassedOver = false;
     const candidates = sortCaptainSessionRecords(
-      await listRecords({ onLegacyRecord }),
+      await listRecords({
+        onLegacyRecord,
+        onLegacyOrderingBoundary: ({ cwd }) => {
+          if (cwd === preferredCwd) preferredPassedOver = true;
+        },
+      }),
     );
+    const preferred = candidates.find(({ cwd }) => cwd === preferredCwd);
+    if (preferred !== undefined) return preferred;
+    // DR-041: another folder's session never stands in for one of this folder.
+    if (preferredPassedOver) {
+      throw new Error(`the sessions saved for ${preferredCwd} cannot be continued: begin a new one, or name another with --session <id>`);
+    }
     if (candidates.length === 0) {
       throw new Error('no resumable Captain session exists');
     }
-    return (
-      candidates.find((candidate) => candidate.cwd === preferredCwd) ??
-      candidates[0]
-    );
+    return candidates[0];
   };
 
-  const readSummary = async (sessionId) => {
-    const manifest = await readManifest(sessionId);
-    if (manifest.schemaVersion !== 7) validateCaptainSessionRecord(manifest);
-    return projectPlaybookSessionSummary(manifest);
-  };
+  const readSummary = async (sessionId) =>
+    projectPlaybookSessionSummary(validateSessionManifest(await readManifest(sessionId)));
 
   const listSummaries = async () => {
     const sessions = [], skipped = [];
@@ -1404,7 +1330,6 @@ export function createCaptainSessionStore(options = {}) {
         portableWriters,
         assetStore: assetStoreFor(sessionId),
         writeRecord,
-        syncRecordDirectory: () => syncDirectory(sessionsDir, fs),
         deleteRecord,
         scanAdoptionPredecessor,
         acquireSession: acquire,
@@ -1990,7 +1915,6 @@ async function createLease({
   portableWriters,
   assetStore,
   writeRecord,
-  syncRecordDirectory,
   deleteRecord,
   scanAdoptionPredecessor,
   acquireSession,
@@ -2001,11 +1925,10 @@ async function createLease({
 }) {
   let released = false;
   let operationTail = Promise.resolve();
-  let indeterminateEffectLedgerWrite;
   let releasing = false;
   const ownerChecks = new Set();
 
-  // All lifecycle, step and repository writes share one order, including
+  // All lifecycle and step writes share one order, including
   // calls from parallel players. A failed write does not poison the queue.
   const runExclusive = (operation) => {
     if (releasing) return Promise.reject(new Error('Captain session lease is releasing'));
@@ -2058,6 +1981,12 @@ async function createLease({
     // manifest cannot establish which bytes the writer may repair.
     if (!(cause instanceof CaptainSessionNotFoundError)) throw cause;
   }
+  // A history-only session and a manifest of another number take no write, so
+  // no writer is made: even opening the log would cut an unfinished last line.
+  if (previousManifest !== undefined && previousManifest.schemaVersion !== SESSION_MANIFEST_VERSION) {
+    throw new Error(`unsupported session manifest schema ${previousManifest.schemaVersion}`);
+  }
+  if (previousManifest?.state === 'history-only') throw new Error(previousManifest.reason);
 
   const replayWriter = await createLeaseReplayWriter({
     sessionId,
@@ -2242,7 +2171,7 @@ async function createLease({
     const createdAt = timestampFrom(now(), 'session timestamp');
     const updatedAt = nextTimestamp(now(), createdAt);
     return validateCaptainSessionRecord({
-      schemaVersion: CAPTAIN_SESSION_RECORD_SCHEMA_VERSION,
+      schemaVersion: SESSION_MANIFEST_VERSION,
       kind: CAPTAIN_SESSION_RECORD_KIND,
       state: 'settled',
       sessionId,
@@ -2252,8 +2181,6 @@ async function createLease({
       structuralProjection: initial.structuralProjection,
       lastAppliedExecutionProjection: applied,
       snapshot: initial.snapshot,
-      effectLedger: emptyPlaybookEffectLedger(),
-      unresolvedEffects: [],
       retainedGenerations: {},
     });
   };
@@ -2426,7 +2353,6 @@ async function createLease({
               source.structuralProjection,
               target.structuralProjection,
               retainedGenerations,
-              source.effectLedger,
             );
           } catch {
             return {
@@ -2454,10 +2380,6 @@ async function createLease({
             target,
             retainedGenerations,
             nextTimestamp(now(), targetTimestampFloor),
-            source.effectLedger,
-            // PBCLI-53: the target's turn-zero mirror names the evidence a
-            // reply of the source reported.
-            source.snapshot.reportedEvidence,
           );
 
           const inheritedAssets = new Map(Object.values(retainedGenerations).flatMap((generation) => generation.frames.flatMap((frame) => frame.attachments ?? [])).map((reference) => [reference.assetId, reference]));
@@ -2583,7 +2505,7 @@ async function createLease({
       }
       const timestamp = nextTimestamp(now(), prior.updatedAt);
       const record = validateCaptainSessionRecord({
-        schemaVersion: prior.schemaVersion,
+        schemaVersion: SESSION_MANIFEST_VERSION,
         kind: CAPTAIN_SESSION_RECORD_KIND,
         state: 'uncertain',
         sessionId,
@@ -2594,16 +2516,12 @@ async function createLease({
         lastAppliedExecutionProjection:
           prior.lastAppliedExecutionProjection,
         snapshot: prior.snapshot,
-        effectLedger: prior.effectLedger,
-        unresolvedEffects: prior.unresolvedEffects,
         ...retainedGenerationsMember(prior),
-        ...settledAbandonmentMember(prior),
         uncertain: {
           baseUpdatedAt: prior.updatedAt,
           input,
           ...(attachments?.length ? { attachments: validateAssetRefs(attachments) } : {}),
           attemptId,
-          attemptNumber: 1,
           markedAt: timestamp,
           attemptedExecutionProjection: attempted,
         },
@@ -2627,17 +2545,9 @@ async function createLease({
         await readRecord(sessionId, { missing: 'undefined' }),
         expectedAttemptId,
       );
-      if (Object.hasOwn(prior.uncertain, 'abandonment')) {
-        throw new Error(
-          'Captain session unresolved-effect abandonment must recover before retry',
-        );
-      }
-      if (!Number.isSafeInteger(prior.uncertain.attemptNumber + 1)) {
-        throw new Error('Captain session attempt number cannot be incremented');
-      }
       const timestamp = nextTimestamp(now(), prior.updatedAt);
       const record = validateCaptainSessionRecord({
-        schemaVersion: prior.schemaVersion,
+        schemaVersion: SESSION_MANIFEST_VERSION,
         kind: CAPTAIN_SESSION_RECORD_KIND,
         state: 'uncertain',
         sessionId,
@@ -2648,17 +2558,13 @@ async function createLease({
         lastAppliedExecutionProjection:
           prior.lastAppliedExecutionProjection,
         snapshot: prior.snapshot,
-        effectLedger: prior.effectLedger,
-        unresolvedEffects: prior.unresolvedEffects,
         ...retainedGenerationsMember(prior),
-        ...settledAbandonmentMember(prior),
         uncertain: {
           baseUpdatedAt: prior.uncertain.baseUpdatedAt,
           ...(prior.uncertain.progress === undefined ? {} : { progress: prior.uncertain.progress }),
           input: prior.uncertain.input,
           ...(prior.uncertain.attachments === undefined ? {} : { attachments: prior.uncertain.attachments }),
           attemptId: nextAttemptId,
-          attemptNumber: prior.uncertain.attemptNumber + 1,
           markedAt: timestamp,
           attemptedExecutionProjection:
             prior.uncertain.attemptedExecutionProjection,
@@ -2670,282 +2576,23 @@ async function createLease({
       return record;
     });
 
-  const requireAbandonmentSettlement = (
-    abandonment,
-    unresolvedEffects,
-    retentionUpdates,
-    snapshot,
-    retainedGenerations,
-  ) => {
-    if (
-      !isDeepStrictEqual(
-        abandonment.unresolvedEffects,
-        unresolvedEffects,
-      )
-    ) {
-      throw new Error(
-        'Captain session abandonment settlement differs from its durable unresolved effects',
-      );
-    }
-    if (
-      !retentionUpdates.some(
-        (update) =>
-          update.kind === 'clear' &&
-          update.rootPlaybookId === abandonment.rootPlaybookId,
-      ) ||
-      retentionUpdates.some(
-        (update) =>
-          update.kind !== 'clear' ||
-          (update.rootPlaybookId !== abandonment.rootPlaybookId &&
-            Object.hasOwn(retainedGenerations, update.rootPlaybookId)),
-      )
-    ) {
-      throw new Error(
-        'Captain session abandonment settlement must clear its durable root without changing another retained generation',
-      );
-    }
-    if (
-      snapshot.mode !== 'chat' ||
-      (snapshot.lastAction !== 'runtime' && snapshot.lastAction !== 'dismiss') ||
-      snapshot.lastSettlementStatus !== 'ok'
-    ) {
-      throw new Error(
-        'Captain session abandonment settlement requires a successful host-disposal snapshot',
-      );
-    }
-  };
-
-  const unresolvedEffectAbandonmentInput = (value) => {
-    const input = requireRecord(
-      snapshotJsonValue(value, 'Captain unresolved-effect abandonment'),
-      'Captain unresolved-effect abandonment',
-    );
-    rejectUnknownOrMissingKeys(
-      input,
-      ['rootPlaybookId', 'unresolvedEffects'],
-      'Captain unresolved-effect abandonment',
-    );
-    const rootPlaybookId = requireCanonicalNonblank(
-      input.rootPlaybookId,
-      'Captain unresolved-effect abandonment.rootPlaybookId',
-    );
-    const unresolvedEffects = assertPlaybookCaptainUnresolvedEffects(
-      input.unresolvedEffects,
-    );
-    if (unresolvedEffects.length === 0) {
-      throw new Error(
-        'Captain unresolved-effect abandonment requires nonempty unresolved effects',
-      );
-    }
-    return { rootPlaybookId, unresolvedEffects };
-  };
-
-  const beginUnresolvedEffectAbandonment = (value) =>
-    runExclusive(async () => {
-      const input = unresolvedEffectAbandonmentInput(value);
-      await assertOwnerUnchecked();
-      const prior = await requireUncertainRecord(
-        await readRecord(sessionId, { missing: 'undefined' }),
-      );
-      if (Object.hasOwn(prior.uncertain, 'abandonment')) {
-        const existing = prior.uncertain.abandonment;
-        if (
-          existing.phase === 'started' &&
-          existing.rootPlaybookId === input.rootPlaybookId &&
-          isDeepStrictEqual(existing.unresolvedEffects, input.unresolvedEffects)
-        ) {
-          await assertOwnerUnchecked();
-          await syncRecordDirectory();
-          await assertOwnerUnchecked();
-          return prior;
-        }
-        throw new Error(
-          'Captain session unresolved-effect abandonment is already in progress',
-        );
-      }
-      if (
-        prior.snapshot.mode !== 'engaged.parked' ||
-        prior.snapshot.frames[0]?.playbookId !== input.rootPlaybookId
-      ) {
-        throw new Error(
-          'Captain session unresolved-effect abandonment root does not match its durable engagement',
-        );
-      }
-      const record = validateCaptainSessionRecord({
-        ...prior,
-        uncertain: {
-          ...prior.uncertain,
-          abandonment: {
-            phase: 'started',
-            rootPlaybookId: input.rootPlaybookId,
-            unresolvedEffects: input.unresolvedEffects,
-          },
-        },
-      });
-      await assertOwnerUnchecked();
-      await writeRecord(record, { noReplace: false });
-      await assertOwnerUnchecked();
-      return record;
-    });
-
-  const completeUnresolvedEffectAbandonment = (value) =>
-    runExclusive(async () => {
-      const input = unresolvedEffectAbandonmentInput(value);
-      await assertOwnerUnchecked();
-      const prior = await requireUncertainRecord(
-        await readRecord(sessionId, { missing: 'undefined' }),
-      );
-      const abandonment = prior.uncertain.abandonment;
-      if (
-        abandonment === undefined ||
-        abandonment.rootPlaybookId !== input.rootPlaybookId ||
-        !isDeepStrictEqual(
-          abandonment.unresolvedEffects,
-          input.unresolvedEffects,
-        )
-      ) {
-        throw new Error(
-          'Captain session unresolved-effect abandonment completion differs from its durable start',
-        );
-      }
-      if (abandonment.phase === 'disposed') {
-        await assertOwnerUnchecked();
-        await syncRecordDirectory();
-        await assertOwnerUnchecked();
-        return prior;
-      }
-      const record = validateCaptainSessionRecord({
-        ...prior,
-        unresolvedEffects: input.unresolvedEffects,
-        retainedGenerations: applyRetainedGenerationUpdates(
-          prior.retainedGenerations ?? {},
-          [{ kind: 'clear', rootPlaybookId: input.rootPlaybookId }],
-          prior.structuralProjection,
-        ),
-        uncertain: {
-          ...prior.uncertain,
-          abandonment: {
-            phase: 'disposed',
-            rootPlaybookId: input.rootPlaybookId,
-            unresolvedEffects: input.unresolvedEffects,
-          },
-        },
-      });
-      await assertOwnerUnchecked();
-      await writeRecord(record, { noReplace: false });
-      await assertOwnerUnchecked();
-      return record;
-    });
-
-  const recoverUnresolvedEffectAbandonment = () =>
-    runExclusive(async () => {
-      await assertOwnerUnchecked();
-      const prior = await readRecord(sessionId, { missing: 'undefined' });
-      if (
-        prior === undefined ||
-        prior.state !== 'uncertain' ||
-        !Object.hasOwn(prior.uncertain, 'abandonment')
-      ) {
-        await assertOwnerUnchecked();
-        if (
-          prior?.state === 'settled' &&
-          Object.hasOwn(prior, 'settledAbandonment')
-        ) {
-          await syncRecordDirectory();
-          await assertOwnerUnchecked();
-        }
-        return prior;
-      }
-      const abandonment = prior.uncertain.abandonment;
-      const {
-        frames: _frames,
-        retainedEffectReconciliation: _retainedEffectReconciliation,
-        pendingBossQuestions: _pendingBossQuestions,
-        lastError: _lastError,
-        ...snapshotCommon
-      } = prior.snapshot;
-      const snapshot = assertPlaybookCaptainShellSnapshot({
-        ...snapshotCommon,
-        effectLedger: prior.effectLedger,
-        mode: 'chat',
-        lastAction: 'runtime',
-        lastSettlementStatus: 'ok',
-      });
-      const retainedGenerations = applyRetainedGenerationUpdates(
-        prior.retainedGenerations ?? {},
-        [{ kind: 'clear', rootPlaybookId: abandonment.rootPlaybookId }],
-        prior.structuralProjection,
-      );
-      const timestamp = nextTimestamp(now(), prior.updatedAt);
-      const record = validateCaptainSessionRecord({
-        schemaVersion: CAPTAIN_SESSION_RECORD_SCHEMA_VERSION,
-        kind: CAPTAIN_SESSION_RECORD_KIND,
-        state: 'settled',
-        sessionId,
-        createdAt: prior.createdAt,
-        updatedAt: timestamp,
-        cwd: prior.cwd,
-        structuralProjection: prior.structuralProjection,
-        lastAppliedExecutionProjection:
-          prior.uncertain.attemptedExecutionProjection,
-        snapshot,
-        effectLedger: prior.effectLedger,
-        unresolvedEffects: abandonment.unresolvedEffects,
-        retainedGenerations,
-        settledAbandonment: {
-          phase: 'recovered',
-          attemptId: prior.uncertain.attemptId,
-          rootPlaybookId: abandonment.rootPlaybookId,
-          unresolvedEffects: abandonment.unresolvedEffects,
-        },
-      });
-      await assertOwnerUnchecked();
-      await writeRecord(record, { noReplace: false });
-      await assertOwnerUnchecked();
-      return record;
-    });
-
-  const settle = ({
-    attemptId,
-    snapshot,
-    unresolvedEffects,
-    retentionUpdates = [],
-  } = {}) =>
+  const settle = ({ attemptId, snapshot, retentionUpdates = [] } = {}) =>
     runExclusive(async () => {
       assertUuid(attemptId, 'Captain session attempt id');
-      const rawUpdates = validateRetainedGenerationUpdates(retentionUpdates);
-      const settledUnresolvedEffects = assertPlaybookCaptainUnresolvedEffects(
-        unresolvedEffects,
-      );
+      const updates = validateRetainedGenerationUpdates(retentionUpdates);
       await assertOwnerUnchecked();
-      const current = await readRecord(sessionId, { missing: 'undefined' });
-      const settledAbandonment =
-        current?.state === 'settled' &&
-        Object.hasOwn(current, 'settledAbandonment')
-          ? current.settledAbandonment
-          : undefined;
-      const prior =
-        settledAbandonment === undefined
-          ? await requireUncertainRecord(current, attemptId)
-          : undefined;
-      if (
-        settledAbandonment !== undefined &&
-        settledAbandonment.attemptId !== attemptId
-      ) {
-        throw new Error(
-          'Captain session abandonment settlement attempt differs from its durable marker',
-        );
-      }
-      // Compare durable recovery forms, not provider-local continuation hints.
+      const prior = await requireUncertainRecord(
+        await readRecord(sessionId, { missing: 'undefined' }),
+        attemptId,
+      );
       // Validate before projection so removing a token cannot legalize bad input.
       const rawSnapshot = assertPlaybookCaptainShellSnapshot(snapshot);
       const rawRetained = applyRetainedGenerationUpdates(
-        current.retainedGenerations ?? {}, rawUpdates, current.structuralProjection);
-      validateRetainedGenerations(rawRetained, current.structuralProjection, current.effectLedger);
-      const projected = projectRecovery({ ...current, snapshot: rawSnapshot,
+        prior.retainedGenerations ?? {}, updates, prior.structuralProjection);
+      validateRetainedGenerations(rawRetained, prior.structuralProjection);
+      const projected = projectRecovery({ ...prior, snapshot: rawSnapshot,
         retainedGenerations: rawRetained,
       });
-      const settledSnapshot = assertPlaybookCaptainShellSnapshot(projected.snapshot);
       // Acknowledgement proves a token exists. Settlement decides whether
       // the Captain can still use it, needs journal catch-up or must reseed.
       const onPublished = () => {
@@ -2960,134 +2607,19 @@ async function createLease({
           delete eligible.captain;
         }
       };
-      const updates = rawUpdates.map((update) => update.kind === 'retain'
-        ? { ...update, generation: projected.retainedGenerations[update.rootPlaybookId] }
-        : update);
-      if (settledAbandonment !== undefined) {
-        requireAbandonmentSettlement(
-          settledAbandonment,
-          settledUnresolvedEffects,
-          updates,
-          settledSnapshot,
-          current.retainedGenerations ?? {},
-        );
-        if (
-          !isDeepStrictEqual(
-            settledSnapshot.effectLedger,
-            current.effectLedger,
-          )
-        ) {
-          throw new Error(
-            'Captain session settlement snapshot effect ledger differs from its durable ledger',
-          );
-        }
-        const retainedGenerations = applyRetainedGenerationUpdates(
-          current.retainedGenerations ?? {},
-          updates,
-          current.structuralProjection,
-        );
-        const settlementIsExact =
-          isDeepStrictEqual(current.snapshot, settledSnapshot) &&
-          isDeepStrictEqual(
-            current.unresolvedEffects,
-            settledUnresolvedEffects,
-          ) &&
-          isDeepStrictEqual(
-            current.retainedGenerations ?? {},
-            retainedGenerations,
-          );
-        if (
-          settledAbandonment.phase === 'final' &&
-          settlementIsExact
-        ) {
-          await assertOwnerUnchecked();
-          await syncRecordDirectory();
-          await assertOwnerUnchecked();
-          return finishSettlement(current);
-        }
-        if (settledAbandonment.phase === 'final') {
-          throw new Error(
-            'Captain session abandonment settlement differs from its finalized durable record',
-          );
-        }
-        const record = validateCaptainSessionRecord({
-          schemaVersion: CAPTAIN_SESSION_RECORD_SCHEMA_VERSION,
-          kind: CAPTAIN_SESSION_RECORD_KIND,
-          state: 'settled',
-          sessionId,
-          createdAt: current.createdAt,
-          updatedAt: nextTimestamp(now(), current.updatedAt),
-          cwd: current.cwd,
-          structuralProjection: current.structuralProjection,
-          lastAppliedExecutionProjection:
-            current.lastAppliedExecutionProjection,
-          snapshot: settledSnapshot,
-          effectLedger: current.effectLedger,
-          unresolvedEffects: settledUnresolvedEffects,
-          retainedGenerations,
-          settledAbandonment: {
-            ...settledAbandonment,
-            phase: 'final',
-          },
-        });
-        await assertOwnerUnchecked();
-        await replayWriter.seal();
-        await writeRecord(record, { noReplace: false, onPublished });
-        await assertOwnerUnchecked();
-        return finishSettlement(record);
-      }
-      if (Object.hasOwn(prior.uncertain, 'abandonment')) {
-        const abandonment = prior.uncertain.abandonment;
-        if (abandonment.phase !== 'disposed') {
-          throw new Error(
-            'Captain session unresolved-effect abandonment has not completed disposal',
-          );
-        }
-        requireAbandonmentSettlement(
-          abandonment,
-          settledUnresolvedEffects,
-          updates,
-          settledSnapshot,
-          prior.retainedGenerations ?? {},
-        );
-      }
-      if (!isDeepStrictEqual(settledSnapshot.effectLedger, prior.effectLedger)) {
-        throw new Error(
-          'Captain session settlement snapshot effect ledger differs from its durable ledger',
-        );
-      }
-      const timestamp = nextTimestamp(now(), prior.updatedAt);
       const record = validateCaptainSessionRecord({
-        schemaVersion: CAPTAIN_SESSION_RECORD_SCHEMA_VERSION,
+        schemaVersion: SESSION_MANIFEST_VERSION,
         kind: CAPTAIN_SESSION_RECORD_KIND,
         state: 'settled',
         sessionId,
         createdAt: prior.createdAt,
-        updatedAt: timestamp,
+        updatedAt: nextTimestamp(now(), prior.updatedAt),
         cwd: prior.cwd,
         structuralProjection: prior.structuralProjection,
         lastAppliedExecutionProjection:
           prior.uncertain.attemptedExecutionProjection,
-        snapshot: settledSnapshot,
-        effectLedger: prior.effectLedger,
-        unresolvedEffects: settledUnresolvedEffects,
-        retainedGenerations: applyRetainedGenerationUpdates(
-          prior.retainedGenerations ?? {},
-          updates,
-          prior.structuralProjection,
-        ),
-        ...(Object.hasOwn(prior.uncertain, 'abandonment')
-          ? {
-              settledAbandonment: {
-                phase: 'final',
-                attemptId: prior.uncertain.attemptId,
-                rootPlaybookId:
-                  prior.uncertain.abandonment.rootPlaybookId,
-                unresolvedEffects:
-                  prior.uncertain.abandonment.unresolvedEffects,
-              },
-            }
-          : {}),
+        snapshot: projected.snapshot,
+        retainedGenerations: projected.retainedGenerations,
       });
       await assertOwnerUnchecked();
       // DR-111: turn settlement seals the open replay segment.
@@ -3097,103 +2629,20 @@ async function createLease({
       return finishSettlement(record);
     });
 
-  const writeEffectLedger = (authorityValue, commandsValue) =>
-    runExclusive(async () => {
-      await assertOwnerUnchecked();
-      const prior = await readRecord(sessionId, { missing: 'undefined' });
-      if (prior === undefined) {
-        throw new Error('Captain session does not exist for effect-ledger write-ahead');
-      }
-      const settledRecovery =
-        prior.state === 'settled' &&
-        prior.snapshot.mode === 'chat' &&
-        (Object.keys(prior.retainedGenerations ?? {}).length > 0 ||
-          prior.unresolvedEffects.length > 0);
-      if (prior.state !== 'uncertain' && !settledRecovery) {
-        throw new Error(
-          'Captain session effect-ledger write-ahead requires an uncertain turn or a settled chat recovery boundary',
-        );
-      }
-      const authority = validateEffectLedgerAuthority(
-        authorityValue,
-        prior,
-        owner,
-      );
-      const commands = snapshotJsonValue(
-        commandsValue,
-        'effect-ledger write commands',
-      );
-      if (settledRecovery) assertSettledEffectRecoveryCommands(commands);
-      if (
-        indeterminateEffectLedgerWrite !== undefined &&
-        isDeepStrictEqual(commands, indeterminateEffectLedgerWrite.commands) &&
-        isDeepStrictEqual(
-          prior.effectLedger,
-          indeterminateEffectLedgerWrite.ledger,
-        )
-      ) {
-        await assertOwnerUnchecked();
-        await syncRecordDirectory();
-        await assertOwnerUnchecked();
-        indeterminateEffectLedgerWrite = undefined;
-        return prior.effectLedger;
-      }
-      indeterminateEffectLedgerWrite = undefined;
-      const nextLedger = applyEffectLedgerCommands(
-        prior.effectLedger,
-        authority,
-        prior.uncertain,
-        commands,
-      );
-      if (isDeepStrictEqual(nextLedger, prior.effectLedger)) {
-        await assertOwnerUnchecked();
-        return prior.effectLedger;
-      }
-      const record = validateCaptainSessionRecord({
-        ...prior,
-        effectLedger: nextLedger,
-        ...(settledRecovery
-          ? { snapshot: { ...prior.snapshot, effectLedger: nextLedger } }
-          : {}),
-      });
-      indeterminateEffectLedgerWrite = {
-        commands,
-        ledger: record.effectLedger,
-      };
-      await assertOwnerUnchecked();
-      await writeRecord(record, { noReplace: false });
-      await assertOwnerUnchecked();
-      indeterminateEffectLedgerWrite = undefined;
-      return record.effectLedger;
-    });
-
   const recordProgress = (value) => runExclusive(async () => {
     const change = requireRecord(snapshotJsonValue(value, 'Captain progress change'), 'Captain progress change');
-    exactOptionalKeys(change, [], ['snapshot', 'step', 'priorDelivery'], 'Captain progress change');
+    exactOptionalKeys(change, [], ['snapshot', 'step'], 'Captain progress change');
     const writesSnapshot = Object.hasOwn(change, 'snapshot');
-    const hasPriorDelivery = Object.hasOwn(change, 'priorDelivery');
-    if (hasPriorDelivery && (!writesSnapshot || change.snapshot !== null)) {
-      throw new Error('Captain progress priorDelivery requires snapshot: null');
-    }
     await assertOwnerUnchecked();
     const prior = await readRecord(sessionId, { missing: 'undefined' });
-    if (prior?.state !== 'uncertain' || prior.uncertain.abandonment) {
+    if (prior?.state !== 'uncertain') {
       throw new Error('Saving progress requires an active uncertain turn');
     }
     const progress = structuredClone(prior.uncertain.progress ?? { snapshot: null, steps: [], positionStepId: null });
-    const newStepStart = change.step && !Object.hasOwn(change.step, 'result') && !progress.steps.some(({ id }) => id === change.step.id);
+    const newStepStart = change.step && !Object.hasOwn(change.step, 'result') && !Object.hasOwn(change.step, 'reply') && !progress.steps.some(({ id }) => id === change.step.id);
     if (writesSnapshot) {
-      if (change.snapshot !== null && !isDeepStrictEqual(change.snapshot.effectLedger, prior.effectLedger)) {
-        throw new Error('Saved progress must contain the current effect ledger');
-      }
       progress.snapshot = change.snapshot;
       progress.positionStepId = change.snapshot !== null && newStepStart ? change.step.id : null;
-      delete progress.priorDelivery;
-      if (hasPriorDelivery) {
-        // Check the closed shape before portable projection can strip fields.
-        validatePriorDelivery(change.priorDelivery, prior.snapshot.frames ?? []);
-        progress.priorDelivery = change.priorDelivery;
-      }
     }
     if (change.step !== undefined) {
       const step = snapshotJsonValue(change.step, 'Captain step');
@@ -3201,13 +2650,18 @@ async function createLease({
       if (index < 0) {
         if (!writesSnapshot) throw new Error('A step start requires its position or explicit null');
         if (Object.hasOwn(step, 'result') && !['completion', 'answer'].includes(step.kind)) throw new Error('A step result requires its saved start');
+        if (Object.hasOwn(step, 'reply')) throw new Error('A step reply requires its saved start');
         progress.steps.push(step);
       } else {
-        const { result, workerEvidence, ...start } = step;
-        const saved = progress.steps[index];
-        const { result: priorResult, workerEvidence: priorEvidence, ...priorStart } = saved;
+        // Each fact of a step is added by a save of its own, in order: the
+        // reply after the start, the result last.
+        const { result, reply, backgroundTasks, workerEvidence, ...start } = step;
+        const { result: priorResult, reply: priorReply, backgroundTasks: priorTasks, workerEvidence: priorEvidence, ...priorStart } = progress.steps[index];
+        const addsReply = priorReply === undefined && reply !== undefined;
         if (!isDeepStrictEqual(start, priorStart) ||
-            (priorResult !== undefined && (!isDeepStrictEqual(priorResult, result) || !isDeepStrictEqual(priorEvidence, workerEvidence)))) {
+            (addsReply ? result !== undefined || priorResult !== undefined
+              : reply !== priorReply || !isDeepStrictEqual(priorTasks, backgroundTasks) || !isDeepStrictEqual(priorEvidence, workerEvidence)) ||
+            (priorResult !== undefined && !isDeepStrictEqual(priorResult, result))) {
           throw new Error('A saved step cannot be replaced');
         }
         progress.steps[index] = step;
@@ -3229,24 +2683,13 @@ async function createLease({
         await readRecord(sessionId, { missing: 'undefined' }),
         attemptId,
       );
-      if (Object.hasOwn(prior.uncertain, 'abandonment')) {
-        throw new Error(
-          'Captain session unresolved-effect abandonment must recover before discard',
-        );
-      }
       if (!isUncertainTurnDiscardable(prior)) {
-        throw new Error('Recorded work or changed repository evidence must be restored and reported; the turn cannot be discarded');
+        throw new Error('Recorded work must be restored and reported; the turn cannot be discarded');
       }
       await assertOwnerUnchecked();
-      if (prior.uncertain.baseUpdatedAt === null) {
-        await replayWriter.closeLog();
-        await deleteRecord(sessionId);
-        await assertOwnerUnchecked();
-        return undefined;
-      }
       // Restore the prior recovery baseline while retaining attempt history.
       const record = validateCaptainSessionRecord({
-        schemaVersion: prior.schemaVersion,
+        schemaVersion: SESSION_MANIFEST_VERSION,
         kind: CAPTAIN_SESSION_RECORD_KIND,
         state: 'settled',
         sessionId,
@@ -3257,10 +2700,7 @@ async function createLease({
         lastAppliedExecutionProjection:
           prior.lastAppliedExecutionProjection,
         snapshot: prior.snapshot,
-        effectLedger: prior.effectLedger,
-        unresolvedEffects: prior.unresolvedEffects,
         ...retainedGenerationsMember(prior),
-        ...settledAbandonmentMember(prior),
       });
       await writeRecord(record, { noReplace: false });
       await assertOwnerUnchecked();
@@ -3314,10 +2754,6 @@ async function createLease({
     abandonFreshSettled,
     beginTurn,
     beginRetry,
-    beginUnresolvedEffectAbandonment,
-    completeUnresolvedEffectAbandonment,
-    recoverUnresolvedEffectAbandonment,
-    writeEffectLedger,
     recordProgress,
     settle,
     discard,
@@ -3346,24 +2782,8 @@ export function validateCaptainSessionExecutionProjection(
   value,
   path = 'Captain session execution projection',
 ) {
-  return validateCaptainSessionExecutionProjectionWithSchemas(
-    value,
-    path,
-    CURRENT_ARTIFACT_SCHEMAS,
-  );
-}
-
-function validateCaptainSessionExecutionProjectionWithSchemas(
-  value,
-  path,
-  artifactSchemas,
-) {
   const projection = requireRecord(snapshotJsonValue(value, path), path);
-  validateCaptainSessionProjection(projection, {
-    path,
-    structural: false,
-    artifactSchemas,
-  });
+  validateCaptainSessionProjection(projection, { path, structural: false });
   return projection;
 }
 
@@ -3371,40 +2791,13 @@ export function validateCaptainSessionStructuralProjection(
   value,
   path = 'Captain session structural projection',
 ) {
-  return validateCaptainSessionStructuralProjectionWithSchemas(
-    value,
-    path,
-    CURRENT_ARTIFACT_SCHEMAS,
-  );
-}
-
-function validateCaptainSessionStructuralProjectionWithSchemas(
-  value,
-  path,
-  artifactSchemas,
-) {
   const projection = requireRecord(snapshotJsonValue(value, path), path);
-  validateCaptainSessionProjection(projection, {
-    path,
-    structural: true,
-    artifactSchemas,
-  });
+  validateCaptainSessionProjection(projection, { path, structural: true });
   return projection;
 }
 
 export function projectCaptainSessionStructure(value) {
-  return projectCaptainSessionStructureWithSchemas(
-    value,
-    CURRENT_ARTIFACT_SCHEMAS,
-  );
-}
-
-function projectCaptainSessionStructureWithSchemas(value, artifactSchemas) {
-  const execution = validateCaptainSessionExecutionProjectionWithSchemas(
-    value,
-    'Captain session execution projection',
-    artifactSchemas,
-  );
+  const execution = validateCaptainSessionExecutionProjection(value);
   const fixedAgent = (agent) => ({
     adapter: agent.adapter,
     ...(agent.instruction === undefined
@@ -3414,7 +2807,7 @@ function projectCaptainSessionStructureWithSchemas(value, artifactSchemas) {
       ? {}
       : { permissions: agent.permissions }),
   });
-  return validateCaptainSessionStructuralProjectionWithSchemas(
+  return validateCaptainSessionStructuralProjection(
     {
       schemaVersion: CAPTAIN_SESSION_STRUCTURAL_PROJECTION_SCHEMA_VERSION,
       ...(execution.scopedWorkflowId === undefined ? {} : { scopedWorkflowId: execution.scopedWorkflowId }),
@@ -3446,8 +2839,6 @@ function projectCaptainSessionStructureWithSchemas(value, artifactSchemas) {
         ]),
       ),
     },
-    'Captain session structural projection',
-    artifactSchemas,
   );
 }
 
@@ -3455,33 +2846,13 @@ export function assertCaptainSessionExecutionCompatible(
   structuralProjection,
   executionProjection,
 ) {
-  return assertCaptainSessionExecutionCompatibleWithSchemas(
+  const structural = validateCaptainSessionStructuralProjection(
     structuralProjection,
+  );
+  const execution = validateCaptainSessionExecutionProjection(
     executionProjection,
-    CURRENT_ARTIFACT_SCHEMAS,
   );
-}
-
-function assertCaptainSessionExecutionCompatibleWithSchemas(
-  structuralProjection,
-  executionProjection,
-  artifactSchemas,
-) {
-  const structural = validateCaptainSessionStructuralProjectionWithSchemas(
-    structuralProjection,
-    'Captain session structural projection',
-    artifactSchemas,
-  );
-  const execution = validateCaptainSessionExecutionProjectionWithSchemas(
-    executionProjection,
-    'Captain session execution projection',
-    artifactSchemas,
-  );
-  const projected = projectCaptainSessionStructureWithSchemas(
-    execution,
-    artifactSchemas,
-  );
-  if (!isDeepStrictEqual(projected, structural)) {
+  if (!isDeepStrictEqual(projectCaptainSessionStructure(execution), structural)) {
     throw new Error(
       'Captain session execution projection does not reproduce the stored structural projection',
     );
@@ -3498,74 +2869,6 @@ export function captainSessionSelectedMembers(value) {
     },
     'Captain session selected members',
   );
-}
-
-export function validateCaptainSessionRecord(value) {
-  if (value?.schemaVersion === 7) return recoveryFromManifest(value);
-  const record = requireRecord(
-    snapshotJsonValue(value, 'Captain session record'),
-    'Captain session record',
-  );
-  if (record.schemaVersion === 2) {
-    assertReleasedSchema2CaptainSessionRecord(record);
-    throw new CaptainSessionRecordNonresumableError(
-      record.schemaVersion,
-      'Captain session record schema 2 has incompatible root-owned player identity; schema 6 is required',
-      captainSessionOrderingBoundary(record),
-    );
-  }
-  if (
-    record.schemaVersion === LEGACY_CAPTAIN_SESSION_RECORD_SCHEMA_VERSION ||
-    record.schemaVersion === COMPATIBLE_RETENTION_RECORD_SCHEMA_VERSION
-  ) {
-    const projectedRecord = validateCanonicalCaptainSessionRecord(
-      projectPreEffectCaptainSessionRecordForValidation(record),
-      PRE_EFFECT_ARTIFACT_SCHEMAS,
-    );
-    throw new CaptainSessionRecordNonresumableError(
-      record.schemaVersion,
-      `Captain session record schema ${record.schemaVersion} predates the artifact-schema-3 effect-authority cutover and is not resumable`,
-      captainSessionOrderingBoundary(projectedRecord),
-    );
-  }
-  if (
-    record.schemaVersion === PRE_UNRESOLVED_EFFECTS_RECORD_SCHEMA_VERSION
-  ) {
-    const hasUnresolvedEffects = Object.hasOwn(record, 'unresolvedEffects');
-    if (
-      !hasUnresolvedEffects &&
-      (Object.hasOwn(record, 'settledAbandonment') ||
-        (typeof record.uncertain === 'object' &&
-          record.uncertain !== null &&
-          Object.hasOwn(record.uncertain, 'abandonment')))
-    ) {
-      throw new Error(
-        'Captain session record schema 5 pre-unresolved-effects shape has an unknown abandonment field',
-      );
-    }
-    const projectedRecord = validateCanonicalCaptainSessionRecord(
-      {
-        ...record,
-        schemaVersion: CAPTAIN_SESSION_RECORD_SCHEMA_VERSION,
-        ...(hasUnresolvedEffects ? {} : { unresolvedEffects: [] }),
-      },
-      hasUnresolvedEffects
-        ? CURRENT_ARTIFACT_SCHEMAS
-        : PRE_EFFECT_ARTIFACT_SCHEMAS,
-    );
-    throw new CaptainSessionRecordNonresumableError(
-      record.schemaVersion,
-      'Captain session record schema 5 predates the canonical schema-6 unresolved-effect settlement boundary for the artifact-schema-3 effect-authority cutover and is not resumable',
-      captainSessionOrderingBoundary(projectedRecord),
-    );
-  }
-  if (record.schemaVersion !== CAPTAIN_SESSION_RECORD_SCHEMA_VERSION) {
-    throw new CaptainSessionRecordSchemaError(
-      record.schemaVersion,
-      `Captain session record schema ${JSON.stringify(record.schemaVersion)} is not supported`,
-    );
-  }
-  return validateCanonicalCaptainSessionRecord(record);
 }
 
 // DR-111: an earlier-format session keeps its place in the same-directory
@@ -3589,14 +2892,11 @@ function captainSessionOrderingBoundary(record) {
   });
 }
 
-function validateCanonicalCaptainSessionRecord(
-  record,
-  artifactSchemas = CURRENT_ARTIFACT_SCHEMAS,
-) {
-  record = withReportedEvidence(requireRecord(
-    snapshotJsonValue(record, 'Captain session record'),
+export function validateCaptainSessionRecord(value) {
+  const record = requireRecord(
+    snapshotJsonValue(value, 'Captain session record'),
     'Captain session record',
-  ));
+  );
   if (record.state !== 'settled' && record.state !== 'uncertain') {
     throw new Error('Captain session record state is not supported');
   }
@@ -3605,12 +2905,13 @@ function validateCanonicalCaptainSessionRecord(
     record.state === 'uncertain'
       ? [...COMMON_RECORD_KEYS, 'uncertain']
       : COMMON_RECORD_KEYS,
-    ['retainedGenerations', 'settledAbandonment'],
+    ['retainedGenerations'],
     'Captain session record',
   );
-  if (record.schemaVersion !== CAPTAIN_SESSION_RECORD_SCHEMA_VERSION) {
+  // The record is the manifest without its portable metadata: one number.
+  if (record.schemaVersion !== SESSION_MANIFEST_VERSION) {
     throw new Error(
-      `Captain session record schemaVersion must be ${CAPTAIN_SESSION_RECORD_SCHEMA_VERSION}`,
+      `Captain session record schemaVersion must be ${SESSION_MANIFEST_VERSION}`,
     );
   }
   if (record.kind !== CAPTAIN_SESSION_RECORD_KIND) {
@@ -3628,51 +2929,18 @@ function validateCanonicalCaptainSessionRecord(
     );
   }
   if (!isRecordedAbsolutePath(record.cwd)) throw new Error('Captain session record cwd must be a normalized absolute path');
-  const structural = validateCaptainSessionStructuralProjectionWithSchemas(
+  const structural = validateCaptainSessionStructuralProjection(
     record.structuralProjection,
     'Captain session record structuralProjection',
-    artifactSchemas,
   );
-  const lastApplied = assertCaptainSessionExecutionCompatibleWithSchemas(
+  assertCaptainSessionExecutionCompatible(
     structural,
     record.lastAppliedExecutionProjection,
-    artifactSchemas,
   );
-  void lastApplied;
   const snapshot = assertPlaybookCaptainShellSnapshot(record.snapshot);
-  assertSnapshotMatchesStructure(snapshot, structural, artifactSchemas);
-  const effectLedger = assertPlaybookEffectLedger(
-    record.effectLedger,
-    'Captain session record effectLedger',
-  );
-  const unresolvedEffects = assertPlaybookCaptainUnresolvedEffects(
-    record.unresolvedEffects,
-  );
-  void unresolvedEffects;
-  assertEffectLedgerMatchesCatalog(effectLedger, structural.catalog);
-  if (record.state === 'settled') {
-    if (!isDeepStrictEqual(effectLedger, snapshot.effectLedger)) {
-      throw new Error(
-        'settled Captain session effect ledger differs from its shell snapshot mirror',
-      );
-    }
-  } else if (
-    !isPlaybookEffectLedgerMonotonicExtension(
-      snapshot.effectLedger,
-      effectLedger,
-    )
-  ) {
-    throw new Error(
-      'uncertain Captain session effect ledger is not a monotonic extension of its pre-turn shell snapshot mirror',
-    );
-  }
+  assertSnapshotMatchesStructure(snapshot, structural);
   if (Object.hasOwn(record, 'retainedGenerations')) {
-    validateRetainedGenerations(
-      record.retainedGenerations,
-      structural,
-      effectLedger,
-      artifactSchemas,
-    );
+    validateRetainedGenerations(record.retainedGenerations, structural);
   }
   if (
     snapshot.captain.sessionId === record.sessionId ||
@@ -3691,70 +2959,20 @@ function validateCanonicalCaptainSessionRecord(
     exactOptionalKeys(
       uncertain,
       UNCERTAIN_KEYS,
-      ['abandonment', 'progress', 'attachments'],
+      ['progress', 'attachments'],
       'Captain session record uncertain',
     );
-    if (uncertain.baseUpdatedAt !== null) {
-      canonicalTimestamp(uncertain.baseUpdatedAt, 'uncertain.baseUpdatedAt');
-      if (
-        Date.parse(uncertain.baseUpdatedAt) <= Date.parse(createdAt) ||
-        Date.parse(uncertain.baseUpdatedAt) >= Date.parse(updatedAt)
-      ) {
-        throw new Error(
-          'Captain session uncertain baseUpdatedAt must identify an earlier settled boundary',
-        );
-      }
-    } else {
-      const isFirstAttempt = uncertain.attemptNumber === 1;
-      if (isFirstAttempt !== (updatedAt === createdAt)) {
-        throw new Error(
-          'fresh Captain session retry timestamps must match the attempt boundary',
-        );
-      }
+    canonicalTimestamp(uncertain.baseUpdatedAt, 'uncertain.baseUpdatedAt');
+    if (
+      Date.parse(uncertain.baseUpdatedAt) <= Date.parse(createdAt) ||
+      Date.parse(uncertain.baseUpdatedAt) >= Date.parse(updatedAt)
+    ) {
+      throw new Error(
+        'Captain session uncertain baseUpdatedAt must identify an earlier settled boundary',
+      );
     }
     assertAcceptedInput(uncertain.input, uncertain.attachments);
     assertUuid(uncertain.attemptId, 'Captain session attempt id');
-    if (
-      !Number.isSafeInteger(uncertain.attemptNumber) ||
-      uncertain.attemptNumber <= 0
-    ) {
-      throw new Error('Captain session attempt number must be a positive integer');
-    }
-    const newBoundaries = effectLedger.boundaries.slice(
-      snapshot.effectLedger.boundaries.length,
-    );
-    const attemptIds = new Map();
-    const attemptNumbersById = new Map();
-    for (const boundary of newBoundaries) {
-      if (boundary.attemptNumber > uncertain.attemptNumber) {
-        throw new Error(
-          'Captain session post-checkpoint effect boundary names a future uncertain attempt',
-        );
-      }
-      const priorId = attemptIds.get(boundary.attemptNumber);
-      if (priorId !== undefined && priorId !== boundary.attemptId) {
-        throw new Error(
-          'Captain session post-checkpoint effect boundaries use inconsistent ids for one attempt number',
-        );
-      }
-      const priorNumber = attemptNumbersById.get(boundary.attemptId);
-      if (priorNumber !== undefined && priorNumber !== boundary.attemptNumber) {
-        throw new Error(
-          'Captain session post-checkpoint effect attempts reuse one id across attempt numbers',
-        );
-      }
-      attemptIds.set(boundary.attemptNumber, boundary.attemptId);
-      attemptNumbersById.set(boundary.attemptId, boundary.attemptNumber);
-      if (
-        boundary.attemptNumber === uncertain.attemptNumber
-          ? boundary.attemptId !== uncertain.attemptId
-          : boundary.attemptId === uncertain.attemptId
-      ) {
-        throw new Error(
-          'Captain session post-checkpoint effect boundary attempt identity conflicts with the current uncertain marker',
-        );
-      }
-    }
     const markedAt = canonicalTimestamp(
       uncertain.markedAt,
       'uncertain.markedAt',
@@ -3764,26 +2982,18 @@ function validateCanonicalCaptainSessionRecord(
         'Captain session uncertain markedAt must equal updatedAt',
       );
     }
-    const attempted = assertCaptainSessionExecutionCompatibleWithSchemas(
+    assertCaptainSessionExecutionCompatible(
       structural,
       uncertain.attemptedExecutionProjection,
-      artifactSchemas,
     );
     if (uncertain.progress !== undefined) {
       const progress = requireRecord(uncertain.progress, 'Captain progress');
-      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId', 'priorDelivery'], 'Captain progress');
-      if (Object.hasOwn(progress, 'priorDelivery')) {
-        if (progress.snapshot !== null) {
-          throw new Error('Captain progress priorDelivery requires snapshot: null');
-        }
-        validatePriorDelivery(progress.priorDelivery, snapshot.frames ?? []);
-      }
+      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId'], 'Captain progress');
       if (!Array.isArray(progress.steps)) throw new Error('Captain steps must be an array');
       const ids = new Set();
-      const workerBoundaryIds = new Set();
       const exchangeOrdinals = new Map();
       for (const step of progress.steps) {
-        exactOptionalKeys(requireRecord(step, 'Captain step'), ['id', 'kind', 'stateId', 'runtimeSessionId', 'playbookId'], ['result', 'workerEvidence', 'exchange'], 'Captain step');
+        exactOptionalKeys(requireRecord(step, 'Captain step'), ['id', 'kind', 'stateId', 'runtimeSessionId', 'playbookId'], ['result', 'reply', 'backgroundTasks', 'workerEvidence', 'exchange'], 'Captain step');
         assertUuid(step.id, 'Captain step id');
         assertUuid(step.runtimeSessionId, 'Captain step runtime');
         if (ids.has(step.id)) throw new Error('Captain step ids must be unique');
@@ -3827,21 +3037,23 @@ function validateCanonicalCaptainSessionRecord(
         }
         requireCanonicalNonblank(step.stateId, 'Captain step state');
         if (!Object.hasOwn(structural.catalog, step.playbookId)) throw new Error('Captain step names an unknown playbook');
+        if (step.reply !== undefined) {
+          // recovery-18: only an exchange returns a reply, and no result is
+          // accepted from an empty one.
+          if (typeof step.reply !== 'string' || step.exchange === undefined) throw new Error('A step reply must be the text an exchange returned');
+          if (!step.reply.trim() && typeof step.result?.guard === 'string') throw new Error('No result is accepted from an empty reply');
+        }
+        if (step.backgroundTasks !== undefined) {
+          if (step.reply === undefined) throw new Error('Work left running belongs to a returned reply');
+          validatePlayerResult({ status: 'ok', backgroundTasks: step.backgroundTasks }, 'Captain step');
+        }
         if (step.workerEvidence !== undefined) {
+          if (step.reply === undefined) throw new Error('Worker evidence belongs to a returned reply');
           const evidence = requireRecord(step.workerEvidence, 'Worker evidence');
-          exactOptionalKeys(evidence, ['boundaryId', 'playerId'], [], 'Worker evidence');
-          assertUuid(evidence.boundaryId, 'Worker evidence boundary');
-          requireCanonicalNonblank(evidence.playerId, 'Worker evidence player');
-          const boundary = record.effectLedger.boundaries.find((entry) => entry.boundaryId === evidence.boundaryId);
-          if (step.kind !== 'player' || !step.result || typeof step.result !== 'object' || Array.isArray(step.result) ||
-              !boundary || boundary.playbookId !== step.playbookId || boundary.sourceStateId !== step.stateId ||
-              workerBoundaryIds.has(evidence.boundaryId) || isDeepStrictEqual(boundary, record.snapshot.effectLedger.boundaries[boundary.sequence - 1]) ||
-              !boundary.physicalReceipt || !boundary.finalText?.trim() ||
-              boundary.semanticCandidate?.guard !== step.result.guard || typeof step.result.guard !== 'string' || step.result.guard === 'needsBossReply' ||
-              structural.catalog[step.playbookId]?.roles?.[boundary.roleId]?.playerId !== evidence.playerId) {
-            throw new Error('Worker evidence must name its accepted player boundary');
+          exactOptionalKeys(evidence, ['playerId'], [], 'Worker evidence');
+          if (!Object.values(structural.catalog[step.playbookId].roles ?? {}).some(({ playerId }) => playerId === evidence.playerId)) {
+            throw new Error('Worker evidence must name a player of its playbook');
           }
-          workerBoundaryIds.add(evidence.boundaryId);
         }
         if (step.exchange !== undefined) {
           // recovery-18 / call-continuation-16: a player exchange names its
@@ -3868,1214 +3080,17 @@ function validateCanonicalCaptainSessionRecord(
       if (progress.snapshot === null && progress.positionStepId != null) throw new Error('Captain progress positionStepId requires a saved position');
       if (progress.snapshot !== null) {
         const prepared = assertPlaybookCaptainShellSnapshot(progress.snapshot);
-        assertSnapshotMatchesStructure(prepared, structural, artifactSchemas);
-        if (!isDeepStrictEqual(prepared.reportedEvidence, snapshot.reportedEvidence) ||
-            !isDeepStrictEqual(prepared.captain, snapshot.captain) ||
+        assertSnapshotMatchesStructure(prepared, structural);
+        if (!isDeepStrictEqual(prepared.captain, snapshot.captain) ||
             !isDeepStrictEqual(prepared.journal, snapshot.journal) ||
-            !isDeepStrictEqual(prepared.sequences, snapshot.sequences) ||
-            !isPlaybookEffectLedgerMonotonicExtension(snapshot.effectLedger, prepared.effectLedger) ||
-            !isPlaybookEffectLedgerMonotonicExtension(prepared.effectLedger, effectLedger)) {
-          throw new Error('Saved progress must retain the settled controller and current work');
-        }
-
-      }
-    }
-    if (uncertain.baseUpdatedAt === null) {
-      if (!isDeepStrictEqual(lastApplied, attempted)) {
-        throw new Error(
-          'fresh Captain session baseline and attempted execution projections must match',
-        );
-      }
-      assertTurnZeroSnapshot(
-        snapshot,
-        'fresh Captain session record snapshot',
-      );
-    }
-    if (Object.hasOwn(uncertain, 'abandonment')) {
-      const abandonment = requireRecord(
-        uncertain.abandonment,
-        'Captain session record uncertain.abandonment',
-      );
-      rejectUnknownOrMissingKeys(
-        abandonment,
-        UNCERTAIN_ABANDONMENT_KEYS,
-        'Captain session record uncertain.abandonment',
-      );
-      if (abandonment.phase !== 'started' && abandonment.phase !== 'disposed') {
-        throw new Error(
-          'Captain session record uncertain.abandonment.phase must be "started" or "disposed"',
-        );
-      }
-      const rootPlaybookId = requireCanonicalNonblank(
-        abandonment.rootPlaybookId,
-        'Captain session record uncertain.abandonment.rootPlaybookId',
-      );
-      if (!Object.hasOwn(structural.catalog, rootPlaybookId)) {
-        throw new Error(
-          `Captain session unresolved-effect abandonment names unknown stored playbook ${JSON.stringify(rootPlaybookId)}`,
-        );
-      }
-      if (
-        snapshot.mode !== 'engaged.parked' ||
-        snapshot.frames[0]?.playbookId !== rootPlaybookId
-      ) {
-        throw new Error(
-          'Captain session unresolved-effect abandonment root differs from its durable engagement',
-        );
-      }
-      const abandonmentEffects = assertPlaybookCaptainUnresolvedEffects(
-        abandonment.unresolvedEffects,
-      );
-      if (abandonmentEffects.length === 0) {
-        throw new Error(
-          'Captain session unresolved-effect abandonment requires nonempty unresolved effects',
-        );
-      }
-      if (abandonment.phase === 'disposed') {
-        if (!isDeepStrictEqual(unresolvedEffects, abandonmentEffects)) {
-          throw new Error(
-            'Captain session disposed abandonment unresolved effects differ from the record settlement evidence',
-          );
-        }
-        if (Object.hasOwn(record.retainedGenerations ?? {}, rootPlaybookId)) {
-          throw new Error(
-            'Captain session disposed abandonment retained its cleared root generation',
-          );
+            !isDeepStrictEqual(prepared.sequences, snapshot.sequences)) {
+          throw new Error('Saved progress must retain the settled controller');
         }
       }
-    }
-  }
-  if (Object.hasOwn(record, 'settledAbandonment')) {
-    const settledAbandonment = requireRecord(
-      record.settledAbandonment,
-      'Captain session record settledAbandonment',
-    );
-    rejectUnknownOrMissingKeys(
-      settledAbandonment,
-      ['phase', 'attemptId', 'rootPlaybookId', 'unresolvedEffects'],
-      'Captain session record settledAbandonment',
-    );
-    if (
-      settledAbandonment.phase !== 'recovered' &&
-      settledAbandonment.phase !== 'final'
-    ) {
-      throw new Error(
-        'Captain session record settledAbandonment.phase must be "recovered" or "final"',
-      );
-    }
-    assertUuid(
-      settledAbandonment.attemptId,
-      'Captain session record settledAbandonment.attemptId',
-    );
-    const rootPlaybookId = requireCanonicalNonblank(
-      settledAbandonment.rootPlaybookId,
-      'Captain session record settledAbandonment.rootPlaybookId',
-    );
-    if (!Object.hasOwn(structural.catalog, rootPlaybookId)) {
-      throw new Error(
-        `Captain session recovered unresolved-effect abandonment names unknown stored playbook ${JSON.stringify(rootPlaybookId)}`,
-      );
-    }
-    const settledEffects = assertPlaybookCaptainUnresolvedEffects(
-      settledAbandonment.unresolvedEffects,
-    );
-    if (
-      settledEffects.length === 0 ||
-      !isDeepStrictEqual(unresolvedEffects, settledEffects)
-    ) {
-      throw new Error(
-        'Captain session settled unresolved-effect abandonment must preserve its nonempty settlement evidence',
-      );
-    }
-    if (
-      snapshot.mode !== 'chat' ||
-      (snapshot.lastAction !== 'runtime' && snapshot.lastAction !== 'dismiss') ||
-      snapshot.lastSettlementStatus !== 'ok' ||
-      Object.hasOwn(record.retainedGenerations ?? {}, rootPlaybookId)
-    ) {
-      throw new Error(
-        'Captain session settled unresolved-effect abandonment must carry a successful host-disposal chat snapshot with its root generation cleared',
-      );
     }
   }
 
   return record;
-}
-
-function validatePriorDelivery(value, frames) {
-  const label = 'Captain progress priorDelivery';
-  const witness = requireRecord(value, label);
-  rejectUnknownOrMissingKeys(witness, ['ownerSessionId', 'path'], label);
-  // The owner may be a live descendant whose step or effect is still to be recorded.
-  assertUuid(witness.ownerSessionId, `${label}.ownerSessionId`);
-  const { path } = witness;
-  if (!Array.isArray(path) || path.length === 0 || path.length > frames.length) {
-    throw new Error(`${label}.path must be a nonempty prefix of the pre-turn frames`);
-  }
-  for (const [index, item] of path.entries()) {
-    const entryLabel = `${label}.path[${index}]`;
-    const entry = requireRecord(item, entryLabel);
-    exactOptionalKeys(entry, ['scopeId'], ['relay'], entryLabel);
-    assertUuid(entry.scopeId, `${entryLabel}.scopeId`);
-    const frame = frames[index];
-    if (frame.runtime.delivery && entry.scopeId !== frame.runtime.delivery.scopeId) {
-      throw new Error(`${entryLabel}.scopeId must match the pre-turn frame's delivery scope`);
-    }
-    if (Object.hasOwn(entry, 'relay')) {
-      if (entry.relay !== true) throw new Error(`${entryLabel}.relay must be true`);
-      if (index + 1 === path.length) throw new Error(`${entryLabel}.relay requires another path entry`);
-      const child = frames[index + 1];
-      const call = frame.runtime.suspendedCall;
-      if (!call || child.parentSessionId !== frame.sessionId ||
-          call.callId !== child.parentCallId || call.playbookId !== child.playbookId ||
-          call.childSessionId !== child.sessionId) {
-        throw new Error(`${entryLabel}.relay must match the pre-turn suspended call and child`);
-      }
-    }
-  }
-}
-
-// PBCLI-51 (DR-115 §3): a record whose settled snapshot holds no
-// `reportedEvidence`, as a release before it wrote, takes the one CAPTAIN-41
-// reads from that snapshot's `presentedEffectPrefix` against its own ledger
-// as stored, and every snapshot of the record, saved progress included,
-// holds that in the prefix's place, so reporting history comes from the last
-// settled turn alone.
-function withReportedEvidence(record) {
-  const settled = record.snapshot;
-  if (
-    settled === null ||
-    typeof settled !== 'object' ||
-    Array.isArray(settled) ||
-    Object.hasOwn(settled, 'reportedEvidence')
-  ) {
-    return record;
-  }
-  const { reportedEvidence } = assertPlaybookCaptainShellSnapshot(settled);
-  const converted = (snapshot) => {
-    const { presentedEffectPrefix: _prefix, ...rest } = snapshot;
-    return { ...rest, reportedEvidence };
-  };
-  const progress = record.uncertain?.progress;
-  return {
-    ...record,
-    snapshot: converted(settled),
-    ...(progress?.snapshot !== null &&
-    typeof progress?.snapshot === 'object' &&
-    !Array.isArray(progress.snapshot)
-      ? {
-          uncertain: {
-            ...record.uncertain,
-            progress: { ...progress, snapshot: converted(progress.snapshot) },
-          },
-        }
-      : {}),
-  };
-}
-
-function projectPreEffectCaptainSessionRecordForValidation(record) {
-  if (record.state !== 'settled' && record.state !== 'uncertain') {
-    throw new Error('Captain session record state is not supported');
-  }
-  const recordKeys =
-    record.schemaVersion === COMPATIBLE_RETENTION_RECORD_SCHEMA_VERSION
-      ? [...LEGACY_COMMON_RECORD_KEYS, 'retainedGenerations']
-      : LEGACY_COMMON_RECORD_KEYS;
-  exactOptionalKeys(
-    record,
-    record.state === 'uncertain'
-      ? [...recordKeys, 'uncertain']
-      : recordKeys,
-    record.schemaVersion === LEGACY_CAPTAIN_SESSION_RECORD_SCHEMA_VERSION
-      ? ['retainedGenerations']
-      : [],
-    'Captain session record',
-  );
-  validateCaptainSessionStructuralProjectionWithSchemas(
-    record.structuralProjection,
-    'Captain session record structuralProjection',
-    PRE_EFFECT_ARTIFACT_SCHEMAS,
-  );
-  const effectLedger = emptyPlaybookEffectLedger();
-  const migrated = {
-    ...record,
-    schemaVersion: CAPTAIN_SESSION_RECORD_SCHEMA_VERSION,
-    snapshot: migratePreEffectShellSnapshot(record.snapshot, effectLedger),
-    effectLedger,
-    unresolvedEffects: [],
-    ...(Object.hasOwn(record, 'retainedGenerations')
-      ? {
-          retainedGenerations: migratePreEffectRetainedGenerations(
-            record.retainedGenerations,
-          ),
-        }
-      : {}),
-  };
-  return migrated;
-}
-
-function migratePreEffectShellSnapshot(value, effectLedger) {
-  const snapshot = requireRecord(value, 'legacy Captain shell snapshot');
-  if (snapshot.schemaVersion !== 3) {
-    throw new CaptainSessionRecordSchemaError(
-      snapshot.schemaVersion,
-      `legacy Captain shell snapshot schema ${JSON.stringify(snapshot.schemaVersion)} cannot migrate to schema 4`,
-    );
-  }
-  if (Object.hasOwn(snapshot, 'effectLedger')) {
-    throw new CaptainSessionRecordSchemaError(
-      snapshot.schemaVersion,
-      'legacy Captain shell snapshot must not contain an effect ledger',
-    );
-  }
-  const captain = requireRecord(
-    snapshot.captain,
-    'legacy Captain shell snapshot.captain',
-  );
-  const frames =
-    snapshot.frames === undefined
-      ? undefined
-      : Array.isArray(snapshot.frames)
-        ? snapshot.frames.map((frame, index) => {
-            const captured = requireRecord(
-              frame,
-              `legacy Captain shell snapshot.frames[${index}]`,
-            );
-            return {
-              ...captured,
-              runtime: migratePreEffectRuntimeSnapshot(
-                captured.runtime,
-                `legacy Captain shell snapshot.frames[${index}].runtime`,
-              ),
-            };
-          })
-        : snapshot.frames;
-  return {
-    ...snapshot,
-    schemaVersion: 4,
-    captain: {
-      ...captain,
-      runtime: migratePreEffectRuntimeSnapshot(
-        captain.runtime,
-        'legacy Captain shell snapshot.captain.runtime',
-      ),
-    },
-    effectLedger,
-    ...(frames === undefined ? {} : { frames }),
-  };
-}
-
-function migratePreEffectRuntimeSnapshot(value, path) {
-  const snapshot = requireRecord(value, path);
-  if (snapshot.schemaVersion !== 3) {
-    throw new CaptainSessionRecordSchemaError(
-      snapshot.schemaVersion,
-      `${path} schema ${JSON.stringify(snapshot.schemaVersion)} cannot migrate to schema 4`,
-    );
-  }
-  if (Object.hasOwn(snapshot, 'effectLedger')) {
-    throw new CaptainSessionRecordSchemaError(
-      snapshot.schemaVersion,
-      `${path} must not contain an effect ledger`,
-    );
-  }
-  return {
-    ...snapshot,
-    schemaVersion: 4,
-    effectLedger: emptyPlaybookEffectLedger(),
-  };
-}
-
-function migratePreEffectRetainedGenerations(value) {
-  const retained = requireRecord(
-    value,
-    'legacy Captain session retainedGenerations',
-  );
-  return Object.fromEntries(
-    Object.entries(retained).map(([rootPlaybookId, rawGeneration]) => {
-      const path =
-        'legacy Captain session retainedGenerations' +
-        `[${JSON.stringify(rootPlaybookId)}]`;
-      const generation = requireRecord(rawGeneration, path);
-      if (
-        Object.hasOwn(generation, 'effectLedger') ||
-        Object.hasOwn(generation, 'retainedEffectReconciliation')
-      ) {
-        throw new Error(
-          `${path} must not contain pre-migration effect evidence`,
-        );
-      }
-      if (!Array.isArray(generation.frames)) {
-        return [
-          rootPlaybookId,
-          { ...generation, effectLedger: emptyPlaybookEffectLedger() },
-        ];
-      }
-      return [
-        rootPlaybookId,
-        {
-          ...generation,
-          effectLedger: emptyPlaybookEffectLedger(),
-          frames: generation.frames.map((rawFrame, index) => {
-            const frame = requireRecord(rawFrame, `${path}.frames[${index}]`);
-            return {
-              ...frame,
-              runtime: migratePreEffectRuntimeSnapshot(
-                frame.runtime,
-                `${path}.frames[${index}].runtime`,
-              ),
-            };
-          }),
-        },
-      ];
-    }),
-  );
-}
-
-const EFFECT_AUTHORITY_KEYS = [
-  'playbookId',
-  'artifactSchema',
-  'cwd',
-  'sessionId',
-  'leaseOwnerToken',
-  'canonicalWorktree',
-  'requiredRoleIds',
-  'concurrentRoleSets',
-];
-const EFFECT_BOUNDARY_START_KEYS = [
-  'boundaryId',
-  'playbookId',
-  'runtimeSessionId',
-  'turnId',
-  'callId',
-  'roleId',
-  'sourceStateId',
-  'sourceOutcomeSchema',
-  'dispositions',
-  'canonicalWorktree',
-  'baseline',
-  'correctionBudget',
-];
-const EFFECT_BOUNDARY_IDENTITY_KEYS = [
-  'sequence',
-  'boundaryId',
-  'attemptId',
-  'attemptNumber',
-  'playbookId',
-  'runtimeSessionId',
-  'turnId',
-  'callId',
-  'roleId',
-  'sourceStateId',
-  'sourceOutcomeSchema',
-  'dispositions',
-  'canonicalWorktree',
-  'baseline',
-];
-const EFFECT_BOUNDARY_OPTIONAL_KEYS = [
-  'after',
-  'physicalReceipt',
-  'restored',
-  'finalText',
-  'semanticCandidate',
-  'initialSemanticCandidate',
-  'cohortId',
-  'logicalOperationId',
-  'check',
-  'callReceipt',
-  'namedCommit',
-];
-const EFFECT_LOGICAL_START_KEYS = [
-  'operationId',
-  'playbookId',
-  'runtimeSessionId',
-  'boundaryIds',
-  'originalBaseline',
-  'checkpointRestorationEligible',
-];
-const EFFECT_LOGICAL_OPTIONAL_KEYS = [
-  'checkpoint',
-  'pendingQuestion',
-  'playerContinuation',
-  'logicalReceipt',
-];
-
-function assertEffectLedgerMatchesCatalog(ledger, catalog) {
-  const cohorts = new Map();
-  for (const boundary of ledger.boundaries) {
-    const entry = catalog[boundary.playbookId];
-    if (
-      entry?.artifactSchema !== 3 ||
-      !entry.requiredRoleIds.includes(boundary.roleId)
-    ) {
-      throw new Error(
-        `Captain session effect boundary ${JSON.stringify(boundary.boundaryId)} does not match its stored schema-3 catalog role`,
-      );
-    }
-    if (boundary.cohortId === undefined) continue;
-    const members = cohorts.get(boundary.cohortId) ?? [];
-    members.push(boundary);
-    cohorts.set(boundary.cohortId, members);
-  }
-  for (const [cohortId, members] of cohorts) {
-    const entry = catalog[members[0].playbookId];
-    const roles = members.map((boundary) => boundary.roleId);
-    if (
-      !members.every(
-        (boundary) => boundary.playbookId === members[0].playbookId,
-      ) ||
-      !entry.concurrentRoleSets.some((candidate) =>
-        isDeepStrictEqual(candidate, roles),
-      )
-    ) {
-      throw new Error(
-        `Captain session effect cohort ${JSON.stringify(cohortId)} is not one stored declared concurrent role set`,
-      );
-    }
-  }
-}
-
-function validateEffectLedgerAuthority(value, record, owner) {
-  const authority = requireRecord(
-    snapshotJsonValue(value, 'effect-ledger write authority'),
-    'effect-ledger write authority',
-  );
-  rejectUnknownOrMissingKeys(
-    authority,
-    EFFECT_AUTHORITY_KEYS,
-    'effect-ledger write authority',
-  );
-  const identity = requireRecord(
-    authority.canonicalWorktree,
-    'effect-ledger write authority.canonicalWorktree',
-  );
-  rejectUnknownOrMissingKeys(
-    identity,
-    ['worktree', 'gitDir'],
-    'effect-ledger write authority.canonicalWorktree',
-  );
-  const entry = record.structuralProjection.catalog[authority.playbookId];
-  if (
-    authority.artifactSchema !== 3 ||
-    authority.sessionId !== record.sessionId ||
-    authority.sessionId !== owner.sessionId ||
-    authority.leaseOwnerToken !== owner.ownerToken ||
-    authority.cwd !== record.cwd ||
-    entry?.artifactSchema !== 3 ||
-    entry.id !== authority.playbookId ||
-    !isDeepStrictEqual(authority.requiredRoleIds, entry.requiredRoleIds) ||
-    !isDeepStrictEqual(
-      authority.concurrentRoleSets,
-      entry.concurrentRoleSets,
-    )
-  ) {
-    throw new Error(
-      'effect-ledger write authority does not match the current Captain session lease and stored schema-3 playbook',
-    );
-  }
-  for (const [key, path] of [
-    ['worktree', 'effect-ledger write authority canonical worktree'],
-    ['gitDir', 'effect-ledger write authority canonical Git directory'],
-  ]) {
-    if (
-      typeof identity[key] !== 'string' ||
-      !isAbsolute(identity[key]) ||
-      resolve(identity[key]) !== identity[key]
-    ) {
-      throw new Error(`${path} must be a normalized absolute path`);
-    }
-  }
-  return authority;
-}
-
-// Exported for the private worktree host-capability constructor in
-// repository-effects.js, so an external host's in-memory ledger applies the
-// exact command semantics the durable Captain record applies.
-export function applyEffectLedgerCommands(
-  ledgerValue,
-  authority,
-  uncertain,
-  commandsValue,
-) {
-  const previous = assertPlaybookEffectLedger(
-    ledgerValue,
-    'Captain session effect ledger',
-  );
-  const commands = requireNonemptyBatch(
-    snapshotJsonValue(commandsValue, 'effect-ledger write commands'),
-    'effect-ledger write commands',
-  );
-  let candidate = previous;
-  for (const [index, commandValue] of commands.entries()) {
-    candidate = applyEffectLedgerCommand(
-      candidate,
-      authority,
-      uncertain,
-      commandValue,
-      `effect-ledger write commands[${index}]`,
-    );
-  }
-  if (isDeepStrictEqual(candidate, previous)) return previous;
-  return validateNextEffectLedger(previous, {
-    ...candidate,
-    revision: previous.revision + 1,
-  });
-}
-
-function assertSettledEffectRecoveryCommands(commands) {
-  if (!Array.isArray(commands) || commands.length === 0) {
-    throw new Error(
-      'settled Captain session effect-ledger recovery requires boundary completion evidence',
-    );
-  }
-  for (const command of commands) {
-    if (
-      command === null ||
-      typeof command !== 'object' ||
-      Array.isArray(command) ||
-      command.kind !== 'replace-boundaries' ||
-      !Array.isArray(command.replacements) ||
-      command.replacements.length === 0
-    ) {
-      throw new Error(
-        'settled Captain session effect-ledger recovery may only complete existing physical boundaries',
-      );
-    }
-    for (const replacement of command.replacements) {
-      const expected = replacement?.expected;
-      const next = replacement?.next;
-      if (
-        expected === null ||
-        typeof expected !== 'object' ||
-        Array.isArray(expected) ||
-        next === null ||
-        typeof next !== 'object' ||
-        Array.isArray(next) ||
-        expected.physicalReceipt !== undefined ||
-        next.physicalReceipt === undefined
-      ) {
-        throw new Error(
-          'settled Captain session effect-ledger recovery requires one new physical receipt for each incomplete boundary',
-        );
-      }
-      // playbook-cli-63: the batch adds `after`, `physicalReceipt`, and a
-      // `callReceipt` where the boundary takes one, and nothing else.
-      const preserved = { ...next };
-      delete preserved.after;
-      delete preserved.physicalReceipt;
-      if (expected.callReceipt === undefined) delete preserved.callReceipt;
-      if (!isDeepStrictEqual(preserved, expected)) {
-        throw new Error(
-          'settled Captain session effect-ledger recovery cannot change boundary semantics or identity',
-        );
-      }
-    }
-  }
-}
-
-function applyEffectLedgerCommand(
-  ledger,
-  authority,
-  uncertain,
-  commandValue,
-  path,
-) {
-  const command = requireRecord(
-    commandValue,
-    path,
-  );
-  if (command.kind === 'start-boundaries') {
-    rejectUnknownOrMissingKeys(
-      command,
-      ['kind', 'boundaries'],
-      path,
-    );
-    return startEffectBoundaries(ledger, authority, uncertain, command.boundaries);
-  }
-  if (command.kind === 'replace-boundaries') {
-    rejectUnknownOrMissingKeys(
-      command,
-      ['kind', 'replacements'],
-      path,
-    );
-    return replaceEffectBoundaries(ledger, authority, command.replacements);
-  }
-  if (command.kind === 'append-logical-operations') {
-    rejectUnknownOrMissingKeys(
-      command,
-      ['kind', 'operations'],
-      path,
-    );
-    return appendEffectLogicalOperations(
-      ledger,
-      authority,
-      command.operations,
-    );
-  }
-  if (command.kind === 'replace-logical-operations') {
-    rejectUnknownOrMissingKeys(
-      command,
-      ['kind', 'replacements'],
-      path,
-    );
-    return replaceEffectLogicalOperations(
-      ledger,
-      authority,
-      command.replacements,
-    );
-  }
-  throw new Error(
-    `${path}.kind ${JSON.stringify(command.kind)} is not supported`,
-  );
-}
-
-function requireNonemptyBatch(value, path) {
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new Error(`${path} must be a nonempty array`);
-  }
-  return value;
-}
-
-function startEffectBoundaries(ledger, authority, uncertain, value) {
-  const inputs = requireNonemptyBatch(
-    value,
-    'effect-ledger start command boundaries',
-  ).map((raw, index) => {
-    const path = `effect-ledger start command boundaries[${index}]`;
-    const input = requireRecord(raw, path);
-    exactOptionalKeys(
-      input,
-      EFFECT_BOUNDARY_START_KEYS,
-      ['cohortId', 'logicalOperationId'],
-      path,
-    );
-    assertBoundaryAuthority(input, authority, path);
-    return input;
-  });
-  assertDistinctCommandIdentities(inputs, 'boundaryId', 'boundary start');
-  const existingById = new Map(
-    ledger.boundaries.map((boundary) => [boundary.boundaryId, boundary]),
-  );
-  const existing = inputs.map((input) => existingById.get(input.boundaryId));
-  if (existing.some((boundary) => boundary !== undefined)) {
-    if (
-      existing.every((boundary) => boundary !== undefined) &&
-      existing.every((boundary, index) => {
-        const payload = { ...boundary };
-        const sequence = payload.sequence;
-        delete payload.sequence;
-        delete payload.attemptId;
-        delete payload.attemptNumber;
-        return (
-          sequence === ledger.boundaries.length - inputs.length + index + 1 &&
-          isDeepStrictEqual(payload, inputs[index])
-        );
-      })
-    ) {
-      return ledger;
-    }
-    throw new Error(
-      'effect-ledger boundary start reuses an existing boundary id with different data',
-    );
-  }
-  const cohorts = new Map();
-  for (const input of inputs) {
-    if (input.cohortId === undefined) continue;
-    const members = cohorts.get(input.cohortId) ?? [];
-    members.push(input);
-    cohorts.set(input.cohortId, members);
-  }
-  for (const [cohortId, members] of cohorts) {
-    if (
-      members.length < 2 ||
-      !authority.concurrentRoleSets.some((roles) =>
-        isDeepStrictEqual(
-          roles,
-          members.map((boundary) => boundary.roleId),
-        ),
-      ) ||
-      ledger.boundaries.some((boundary) => boundary.cohortId === cohortId)
-    ) {
-      throw new Error(
-        `effect-ledger boundary cohort ${JSON.stringify(cohortId)} is not one new declared concurrent role set`,
-      );
-    }
-  }
-  let sequence = ledger.boundaries.at(-1)?.sequence ?? 0;
-  const additions = inputs.map((input) => ({
-    sequence: ++sequence,
-    boundaryId: input.boundaryId,
-    attemptId: uncertain.attemptId,
-    attemptNumber: uncertain.attemptNumber,
-    playbookId: input.playbookId,
-    runtimeSessionId: input.runtimeSessionId,
-    turnId: input.turnId,
-    callId: input.callId,
-    roleId: input.roleId,
-    sourceStateId: input.sourceStateId,
-    sourceOutcomeSchema: input.sourceOutcomeSchema,
-    dispositions: input.dispositions,
-    canonicalWorktree: input.canonicalWorktree,
-    baseline: input.baseline,
-    correctionBudget: input.correctionBudget,
-    ...(input.cohortId === undefined ? {} : { cohortId: input.cohortId }),
-    ...(input.logicalOperationId === undefined
-      ? {}
-      : { logicalOperationId: input.logicalOperationId }),
-  }));
-  return {
-    ...ledger,
-    boundaries: [...ledger.boundaries, ...additions],
-  };
-}
-
-function replaceEffectBoundaries(ledger, authority, value) {
-  const replacements = captureReplacements(
-    value,
-    'boundaryId',
-    'effect-ledger boundary replacement command',
-  );
-  const byId = new Map(
-    ledger.boundaries.map((boundary, index) => [
-      boundary.boundaryId,
-      { boundary, index },
-    ]),
-  );
-  let alreadyApplied = true;
-  const nextBoundaries = [...ledger.boundaries];
-  for (const [index, replacement] of replacements.entries()) {
-    const path = `effect-ledger boundary replacement command.replacements[${index}]`;
-    assertBoundaryCommandShape(replacement.expected, `${path}.expected`);
-    assertBoundaryCommandShape(replacement.next, `${path}.next`);
-    assertBoundaryAuthority(replacement.expected, authority, `${path}.expected`);
-    assertBoundaryAuthority(replacement.next, authority, `${path}.next`);
-    assertMonotonicBoundaryReplacement(
-      replacement.expected,
-      replacement.next,
-      path,
-    );
-    const current = byId.get(replacement.expected.boundaryId);
-    if (current === undefined) {
-      throw new Error(`${path} names an absent boundary`);
-    }
-    if (!isDeepStrictEqual(current.boundary, replacement.expected)) {
-      throw new Error(`${path}.expected does not match the durable boundary`);
-    }
-    if (isDeepStrictEqual(current.boundary, replacement.next)) continue;
-    alreadyApplied = false;
-    nextBoundaries[current.index] = replacement.next;
-  }
-  if (alreadyApplied) return ledger;
-  return {
-    ...ledger,
-    boundaries: nextBoundaries,
-  };
-}
-
-function appendEffectLogicalOperations(ledger, authority, value) {
-  const inputs = requireNonemptyBatch(
-    value,
-    'effect-ledger logical-operation append command operations',
-  ).map((raw, index) => {
-    const path = `effect-ledger logical-operation append command operations[${index}]`;
-    const input = requireRecord(raw, path);
-    exactOptionalKeys(
-      input,
-      EFFECT_LOGICAL_START_KEYS,
-      EFFECT_LOGICAL_OPTIONAL_KEYS,
-      path,
-    );
-    assertLogicalOperationAuthority(input, authority, path);
-    return input;
-  });
-  assertDistinctCommandIdentities(
-    inputs,
-    'operationId',
-    'logical-operation append',
-  );
-  const existingById = new Map(
-    ledger.logicalOperations.map((operation) => [
-      operation.operationId,
-      operation,
-    ]),
-  );
-  const existing = inputs.map((input) => existingById.get(input.operationId));
-  if (existing.some((operation) => operation !== undefined)) {
-    if (
-      existing.every((operation) => operation !== undefined) &&
-      existing.every((operation, index) => {
-        const { sequence, ...payload } = operation;
-        return (
-          sequence ===
-            ledger.logicalOperations.length - inputs.length + index + 1 &&
-          isDeepStrictEqual(payload, inputs[index])
-        );
-      })
-    ) {
-      return ledger;
-    }
-    throw new Error(
-      'effect-ledger logical-operation append reuses an existing operation id with different data',
-    );
-  }
-  let sequence = ledger.logicalOperations.at(-1)?.sequence ?? 0;
-  const additions = inputs.map((input) => ({ sequence: ++sequence, ...input }));
-  return {
-    ...ledger,
-    logicalOperations: [...ledger.logicalOperations, ...additions],
-  };
-}
-
-function replaceEffectLogicalOperations(ledger, authority, value) {
-  const replacements = captureReplacements(
-    value,
-    'operationId',
-    'effect-ledger logical-operation replacement command',
-  );
-  const byId = new Map(
-    ledger.logicalOperations.map((operation, index) => [
-      operation.operationId,
-      { operation, index },
-    ]),
-  );
-  let alreadyApplied = true;
-  const nextOperations = [...ledger.logicalOperations];
-  for (const [index, replacement] of replacements.entries()) {
-    const path = `effect-ledger logical-operation replacement command.replacements[${index}]`;
-    assertLogicalOperationCommandShape(
-      replacement.expected,
-      `${path}.expected`,
-    );
-    assertLogicalOperationCommandShape(replacement.next, `${path}.next`);
-    assertLogicalOperationAuthority(
-      replacement.expected,
-      authority,
-      `${path}.expected`,
-    );
-    assertLogicalOperationAuthority(
-      replacement.next,
-      authority,
-      `${path}.next`,
-    );
-    assertMonotonicLogicalReplacement(
-      replacement.expected,
-      replacement.next,
-      path,
-    );
-    const current = byId.get(replacement.expected.operationId);
-    if (current === undefined) {
-      throw new Error(`${path} names an absent logical operation`);
-    }
-    if (!isDeepStrictEqual(current.operation, replacement.expected)) {
-      throw new Error(`${path}.expected does not match the durable logical operation`);
-    }
-    if (isDeepStrictEqual(current.operation, replacement.next)) continue;
-    alreadyApplied = false;
-    nextOperations[current.index] = replacement.next;
-  }
-  if (alreadyApplied) return ledger;
-  return {
-    ...ledger,
-    logicalOperations: nextOperations,
-  };
-}
-
-function captureReplacements(value, identityKey, path) {
-  const replacements = requireNonemptyBatch(value, `${path}.replacements`).map(
-    (raw, index) => {
-      const replacementPath = `${path}.replacements[${index}]`;
-      const replacement = requireRecord(raw, replacementPath);
-      rejectUnknownOrMissingKeys(
-        replacement,
-        ['expected', 'next'],
-        replacementPath,
-      );
-      const expected = requireRecord(
-        replacement.expected,
-        `${replacementPath}.expected`,
-      );
-      const next = requireRecord(replacement.next, `${replacementPath}.next`);
-      if (expected[identityKey] !== next[identityKey]) {
-        throw new Error(
-          `${replacementPath} cannot change ${identityKey}`,
-        );
-      }
-      return { expected, next };
-    },
-  );
-  assertDistinctCommandIdentities(
-    replacements.map(({ expected }) => expected),
-    identityKey,
-    path,
-  );
-  return replacements;
-}
-
-function assertBoundaryAuthority(boundary, authority, path) {
-  if (
-    boundary.playbookId !== authority.playbookId ||
-    !isDeepStrictEqual(
-      boundary.canonicalWorktree,
-      authority.canonicalWorktree,
-    ) ||
-    !authority.requiredRoleIds.includes(boundary.roleId)
-  ) {
-    throw new Error(`${path} does not match its schema-3 host authority`);
-  }
-}
-
-function assertBoundaryCommandShape(boundary, path) {
-  exactOptionalKeys(
-    boundary,
-    [...EFFECT_BOUNDARY_IDENTITY_KEYS, 'correctionBudget'],
-    EFFECT_BOUNDARY_OPTIONAL_KEYS,
-    path,
-  );
-}
-
-function assertLogicalOperationAuthority(operation, authority, path) {
-  if (operation.playbookId !== authority.playbookId) {
-    throw new Error(`${path} does not match its schema-3 host authority`);
-  }
-}
-
-function assertLogicalOperationCommandShape(operation, path) {
-  exactOptionalKeys(
-    operation,
-    ['sequence', ...EFFECT_LOGICAL_START_KEYS],
-    EFFECT_LOGICAL_OPTIONAL_KEYS,
-    path,
-  );
-}
-
-function assertDistinctCommandIdentities(values, key, label) {
-  const identities = values.map((value) => value[key]);
-  if (new Set(identities).size !== identities.length) {
-    throw new Error(`effect-ledger ${label} contains duplicate ${key}`);
-  }
-}
-
-function assertMonotonicBoundaryReplacement(expected, next, path) {
-  for (const key of EFFECT_BOUNDARY_IDENTITY_KEYS) {
-    if (!isDeepStrictEqual(expected[key], next[key])) {
-      throw new Error(`${path}.next cannot change boundary field ${key}`);
-    }
-  }
-  for (const key of [
-    'after',
-    'physicalReceipt',
-    'restored',
-    'finalText',
-    'initialSemanticCandidate',
-    'check',
-    'callReceipt',
-    'namedCommit',
-  ]) {
-    if (
-      expected[key] !== undefined &&
-      !isDeepStrictEqual(expected[key], next[key])
-    ) {
-      throw new Error(`${path}.next cannot remove or replace boundary field ${key}`);
-    }
-  }
-  // DR-115: the check and call receipt are written with the physical receipt
-  // in the same replacement; namedCommit alone may follow it once.
-  for (const key of ['check', 'callReceipt']) {
-    if (
-      expected.physicalReceipt !== undefined &&
-      expected[key] === undefined &&
-      next[key] !== undefined
-    ) {
-      throw new Error(
-        `${path}.next cannot add boundary field ${key} to a complete boundary`,
-      );
-    }
-  }
-  if (
-    expected.cohortId !== next.cohortId
-  ) {
-    throw new Error(`${path}.next cannot change boundary field cohortId`);
-  }
-  if (
-    expected.logicalOperationId !== undefined &&
-    expected.logicalOperationId !== next.logicalOperationId
-  ) {
-    throw new Error(
-      `${path}.next cannot remove or replace boundary field logicalOperationId`,
-    );
-  }
-  const expectedBudget = requireRecord(
-    expected.correctionBudget,
-    `${path}.expected.correctionBudget`,
-  );
-  const nextBudget = requireRecord(
-    next.correctionBudget,
-    `${path}.next.correctionBudget`,
-  );
-  if (
-    expectedBudget.limit !== nextBudget.limit ||
-    (expectedBudget.spent === true && nextBudget.spent !== true)
-  ) {
-    throw new Error(`${path}.next cannot replenish its correction budget`);
-  }
-  const candidateChanged =
-    expected.semanticCandidate !== undefined &&
-    !isDeepStrictEqual(
-      expected.semanticCandidate,
-      next.semanticCandidate,
-    );
-  if (expected.semanticCandidate === undefined) {
-    if (next.initialSemanticCandidate !== undefined) {
-      throw new Error(
-        `${path}.next cannot add initialSemanticCandidate without replacing a prior candidate`,
-      );
-    }
-  } else if (!candidateChanged) {
-    if (
-      expected.initialSemanticCandidate === undefined &&
-      next.initialSemanticCandidate !== undefined
-    ) {
-      throw new Error(
-        `${path}.next cannot add initialSemanticCandidate without replacing semanticCandidate`,
-      );
-    }
-  } else if (
-    next.semanticCandidate === undefined ||
-    expected.initialSemanticCandidate !== undefined ||
-    expectedBudget.spent !== true ||
-    nextBudget.spent !== true ||
-    !isDeepStrictEqual(
-      next.initialSemanticCandidate,
-      expected.semanticCandidate,
-    )
-  ) {
-    throw new Error(
-      `${path}.next cannot replace semanticCandidate without its spent one-way correction provenance`,
-    );
-  }
-}
-
-function assertMonotonicLogicalReplacement(expected, next, path) {
-  for (const key of [
-    'sequence',
-    'operationId',
-    'playbookId',
-    'runtimeSessionId',
-    'originalBaseline',
-  ]) {
-    if (!isDeepStrictEqual(expected[key], next[key])) {
-      throw new Error(`${path}.next cannot change logical-operation field ${key}`);
-    }
-  }
-  if (
-    !Array.isArray(expected.boundaryIds) ||
-    !Array.isArray(next.boundaryIds) ||
-    expected.boundaryIds.some(
-      (boundaryId, index) => next.boundaryIds[index] !== boundaryId,
-    )
-  ) {
-    throw new Error(
-      `${path}.next boundaryIds must preserve the existing ordered prefix`,
-    );
-  }
-  if (
-    expected.logicalReceipt !== undefined &&
-    !isDeepStrictEqual(expected.logicalReceipt, next.logicalReceipt)
-  ) {
-    throw new Error(`${path}.next cannot remove or replace logicalReceipt`);
-  }
-}
-
-function validateNextEffectLedger(previous, candidate) {
-  if (!Number.isSafeInteger(previous.revision + 1)) {
-    throw new Error('Captain session effect-ledger revision cannot advance');
-  }
-  const next = assertPlaybookEffectLedger(
-    candidate,
-    'Captain session next effect ledger',
-  );
-  if (!isPlaybookEffectLedgerMonotonicExtension(previous, next)) {
-    throw new Error(
-      'Captain session next effect ledger is not a monotonic extension',
-    );
-  }
-  return next;
-}
-
-function assertReleasedSchema2CaptainSessionRecord(record) {
-  if (record.state !== 'settled' && record.state !== 'uncertain') {
-    throw new Error('Captain session record state is not supported');
-  }
-  rejectUnknownOrMissingKeys(
-    record,
-    record.state === 'uncertain'
-      ? [...RELEASED_SCHEMA_2_COMMON_RECORD_KEYS, 'uncertain']
-      : RELEASED_SCHEMA_2_COMMON_RECORD_KEYS,
-    'Captain session record',
-  );
-  if (record.kind !== CAPTAIN_SESSION_RECORD_KIND) {
-    throw new Error('Captain session record kind is not supported');
-  }
-  assertSessionId(record.sessionId);
-  const createdAt = canonicalTimestamp(record.createdAt, 'createdAt');
-  const updatedAt = canonicalTimestamp(record.updatedAt, 'updatedAt');
-  if (Date.parse(updatedAt) < Date.parse(createdAt)) {
-    throw new Error('Captain session record updatedAt precedes createdAt');
-  }
-  if (record.state === 'settled' && updatedAt === createdAt) {
-    throw new Error(
-      'settled Captain session updatedAt must follow its creation marker',
-    );
-  }
-  if (!isRecordedAbsolutePath(record.cwd)) throw new Error('Captain session record cwd must be a normalized absolute path');
-  requireRecord(record.config, 'Captain session record config');
-  requireRecord(record.snapshot, 'Captain session record snapshot');
-
-  if (record.state !== 'uncertain') return;
-  const uncertain = requireRecord(
-    record.uncertain,
-    'Captain session record uncertain',
-  );
-  rejectUnknownOrMissingKeys(
-    uncertain,
-    RELEASED_SCHEMA_2_UNCERTAIN_KEYS,
-    'Captain session record uncertain',
-  );
-  if (uncertain.baseUpdatedAt !== null) {
-    canonicalTimestamp(uncertain.baseUpdatedAt, 'uncertain.baseUpdatedAt');
-    if (
-      Date.parse(uncertain.baseUpdatedAt) < Date.parse(createdAt) ||
-      Date.parse(uncertain.baseUpdatedAt) >= Date.parse(updatedAt)
-    ) {
-      throw new Error(
-        'Captain session uncertain baseUpdatedAt must identify an earlier settled boundary',
-      );
-    }
-  } else {
-    const isFirstAttempt = uncertain.attemptNumber === 1;
-    if (isFirstAttempt !== (updatedAt === createdAt)) {
-      throw new Error(
-        'fresh Captain session retry timestamps must match the attempt boundary',
-      );
-    }
-  }
-  assertAcceptedInput(uncertain.input, uncertain.attachments);
-  assertUuid(uncertain.attemptId, 'Captain session attempt id');
-  if (
-    !Number.isSafeInteger(uncertain.attemptNumber) ||
-    uncertain.attemptNumber <= 0
-  ) {
-    throw new Error('Captain session attempt number must be a positive integer');
-  }
-  const markedAt = canonicalTimestamp(
-    uncertain.markedAt,
-    'uncertain.markedAt',
-  );
-  if (markedAt !== updatedAt) {
-    throw new Error(
-      'Captain session uncertain markedAt must equal updatedAt',
-    );
-  }
 }
 
 function validateFreshBoundary(value) {
@@ -5117,7 +3132,7 @@ function assertTurnZeroSnapshot(snapshot, path) {
 
 function validateCaptainSessionProjection(
   projection,
-  { path, structural, artifactSchemas },
+  { path, structural },
 ) {
   exactOptionalKeys(
     projection,
@@ -5224,24 +3239,8 @@ function validateCaptainSessionProjection(
     if (typeof item.intent !== 'string') {
       throw new Error(`${itemPath}.intent must be a string`);
     }
-    if (!artifactSchemas.has(item.artifactSchema)) {
-      const expected = artifactSchemas === CURRENT_ARTIFACT_SCHEMAS
-        ? '3'
-        : '2 or 3';
-      throw new Error(`${itemPath}.artifactSchema must be ${expected}`);
-    }
-    if (
-      item.options !== null &&
-      typeof item.options === 'object' &&
-      !Array.isArray(item.options) &&
-      Object.prototype.hasOwnProperty.call(
-        item.options,
-        HOST_CAPABILITIES_OPTION_KEY,
-      )
-    ) {
-      throw new Error(
-        `${itemPath}.options.${HOST_CAPABILITIES_OPTION_KEY} is host-owned and cannot be persisted`,
-      );
+    if (item.artifactSchema !== ARTIFACT_SCHEMA) {
+      throw new Error(`${itemPath}.artifactSchema must be ${ARTIFACT_SCHEMA}`);
     }
     const requiredRoleIds = validateRoleIds(
       item.requiredRoleIds,
@@ -5496,11 +3495,7 @@ function referencedPlayerIds(catalog) {
   return ids;
 }
 
-function assertSnapshotMatchesStructure(
-  snapshot,
-  structural,
-  artifactSchemas = CURRENT_ARTIFACT_SCHEMAS,
-) {
+function assertSnapshotMatchesStructure(snapshot, structural) {
   if (!isDeepStrictEqual(snapshot.captain.agent, structural.captain)) {
     throw new Error(
       'Captain session snapshot Captain envelope differs from structuralProjection',
@@ -5545,16 +3540,6 @@ function assertSnapshotMatchesStructure(
     if (!isDeepStrictEqual(frame.roleBindings, roleBindings)) {
       throw new Error(
         `Captain session snapshot frame ${JSON.stringify(frame.playbookId)} role bindings differ from structuralProjection`,
-      );
-    }
-    const expectedLedger =
-      artifactSchemas === PRE_EFFECT_ARTIFACT_SCHEMAS &&
-      item.artifactSchema === 2
-        ? emptyPlaybookEffectLedger()
-        : snapshot.effectLedger;
-    if (!isDeepStrictEqual(frame.runtime.effectLedger, expectedLedger)) {
-      throw new Error(
-        `Captain session snapshot frame ${JSON.stringify(frame.playbookId)} effect ledger differs from its structural schema authority`,
       );
     }
   }
@@ -5631,12 +3616,6 @@ function retainedGenerationsMember(record) {
     : {};
 }
 
-function settledAbandonmentMember(record) {
-  return Object.hasOwn(record, 'settledAbandonment')
-    ? { settledAbandonment: record.settledAbandonment }
-    : {};
-}
-
 function sortCaptainSessionRecords(records) {
   return [...records].sort((left, right) => {
     const byUpdated = Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
@@ -5675,9 +3654,7 @@ function assertAdoptionTransferEnvelope(
   sourceStructural,
   targetStructural,
   retainedGenerations,
-  effectLedger,
 ) {
-  assertEffectLedgerMatchesCatalog(effectLedger, targetStructural.catalog);
   for (const [rootPlaybookId, generation] of Object.entries(
     retainedGenerations,
   )) {
@@ -5726,40 +3703,14 @@ function settledRecordWithRetainedGenerations(
   record,
   retainedGenerations,
   updatedAt,
-  effectLedger = record.effectLedger,
-  reportedEvidence = record.snapshot.reportedEvidence,
 ) {
   if (record.state !== 'settled') {
     throw new Error('Captain session adoption exchange requires settled records');
   }
-  return validateCaptainSessionRecord({
-    schemaVersion: CAPTAIN_SESSION_RECORD_SCHEMA_VERSION,
-    kind: record.kind,
-    state: record.state,
-    sessionId: record.sessionId,
-    createdAt: record.createdAt,
-    updatedAt,
-    cwd: record.cwd,
-    structuralProjection: record.structuralProjection,
-    lastAppliedExecutionProjection: record.lastAppliedExecutionProjection,
-    snapshot: isDeepStrictEqual(record.snapshot.effectLedger, effectLedger)
-      ? record.snapshot
-      : { ...record.snapshot, effectLedger, reportedEvidence },
-    effectLedger,
-    unresolvedEffects: record.unresolvedEffects,
-    retainedGenerations,
-    ...(Object.hasOwn(record, 'settledAbandonment')
-      ? { settledAbandonment: record.settledAbandonment }
-      : {}),
-  });
+  return validateCaptainSessionRecord({ ...record, updatedAt, retainedGenerations });
 }
 
-function validateRetainedGenerations(
-  value,
-  structural,
-  authoritativeLedger,
-  artifactSchemas = CURRENT_ARTIFACT_SCHEMAS,
-) {
+function validateRetainedGenerations(value, structural) {
   const retained = requireRecord(
     value,
     'Captain session record retainedGenerations',
@@ -5777,8 +3728,8 @@ function validateRetainedGenerations(
     const generation = requireRecord(value, path);
     exactOptionalKeys(
       generation,
-      ['effectLedger', 'frames'],
-      ['retainedEffectReconciliation', 'rootStateDescription', 'playerResumeTokens'],
+      ['frames'],
+      ['rootStateDescription', 'playerResumeTokens'],
       path,
     );
     if (generation.playerResumeTokens !== undefined) {
@@ -5788,48 +3739,6 @@ function validateRetainedGenerations(
           throw new Error(`${path} contains an invalid player hint`);
         }
       }
-    }
-    const generationLedger = assertPlaybookEffectLedger(
-      generation.effectLedger,
-      `${path}.effectLedger`,
-    );
-    if (
-      generationLedger.boundaries.some(
-        ({ physicalReceipt }) => physicalReceipt === undefined,
-      )
-    ) {
-      throw new Error(
-        `${path}.effectLedger contains an incomplete physical boundary`,
-      );
-    }
-    assertEffectLedgerMatchesCatalog(generationLedger, structural.catalog);
-    if (
-      !isPlaybookEffectLedgerMonotonicExtension(
-        generationLedger,
-        authoritativeLedger,
-      )
-    ) {
-      throw new Error(
-        `${path}.effectLedger is not a monotonic checkpoint of the authoritative Captain session effect ledger`,
-      );
-    }
-    const generationReconciliation =
-      generation.retainedEffectReconciliation === undefined
-        ? undefined
-        : requireRecord(
-            generation.retainedEffectReconciliation,
-            `${path}.retainedEffectReconciliation`,
-          );
-    if (generationReconciliation !== undefined) {
-      rejectUnknownOrMissingKeys(
-        generationReconciliation,
-        ['sourceGenerationId'],
-        `${path}.retainedEffectReconciliation`,
-      );
-      assertUuid(
-        generationReconciliation.sourceGenerationId,
-        `${path}.retainedEffectReconciliation.sourceGenerationId`,
-      );
     }
     if (generation.rootStateDescription !== undefined) {
       requireNonblank(
@@ -5846,48 +3755,10 @@ function validateRetainedGenerations(
         index,
         rootPlaybookId,
         structural,
-        generationLedger,
-        authoritativeLedger,
         sessionIds,
         `${path}.frames[${index}]`,
-        artifactSchemas,
       ),
     );
-    const schema3Frames = frames.filter(
-      ({ playbookId }) =>
-        structural.catalog[playbookId].artifactSchema === 3,
-    );
-    const markedFrames = frames.filter(
-      ({ runtime }) =>
-        runtime.retainedEffectReconciliation !== undefined,
-    );
-    const markedCaptureLedger = markedFrames[0]?.runtime.effectLedger;
-    const sourceGenerationId =
-      generationReconciliation?.sourceGenerationId;
-    if (
-      markedCaptureLedger !== undefined &&
-      markedFrames.some(
-        ({ runtime }) =>
-          !isDeepStrictEqual(runtime.effectLedger, markedCaptureLedger),
-      )
-    ) {
-      throw new Error(
-        `${path} schema-3 frames differ from the marked generation capture mirror`,
-      );
-    }
-    if (
-      (sourceGenerationId === undefined && markedFrames.length !== 0) ||
-      (sourceGenerationId !== undefined &&
-        markedFrames.length !== schema3Frames.length) ||
-      (sourceGenerationId !== undefined &&
-        structural.catalog[frames[0].playbookId].artifactSchema === 3 &&
-        frames[0].runtime.retainedEffectReconciliation?.sourceSessionId !==
-          sourceGenerationId)
-    ) {
-      throw new Error(
-        `${path}.retainedEffectReconciliation is inconsistent with its schema-3 frame markers`,
-      );
-    }
     validateRetainedGenerationPath(frames, rootPlaybookId, path);
   }
   return retained;
@@ -5898,11 +3769,8 @@ function validateRetainedGenerationFrame(
   index,
   rootPlaybookId,
   structural,
-  generationLedger,
-  authoritativeLedger,
   sessionIds,
   path,
-  artifactSchemas = CURRENT_ARTIFACT_SCHEMAS,
 ) {
   const frame = requireRecord(value, path);
   exactOptionalKeys(
@@ -5973,37 +3841,6 @@ function validateRetainedGenerationFrame(
     throw new Error(`${path}.runtime is invalid: ${errorMessage(cause)}`, {
       cause,
     });
-  }
-  const runtimeReconciliation = runtime.retainedEffectReconciliation;
-  if (
-    artifactSchemas === PRE_EFFECT_ARTIFACT_SCHEMAS &&
-    catalogItem.artifactSchema === 2 &&
-    (!isDeepStrictEqual(runtime.effectLedger, emptyPlaybookEffectLedger()) ||
-      runtimeReconciliation !== undefined ||
-      runtime.retainedEffectSourceSessionId !== undefined)
-  ) {
-    throw new Error(
-      `${path}.runtime schema-2 effect state must be empty`,
-    );
-  } else if (
-    runtimeReconciliation === undefined &&
-    !isDeepStrictEqual(runtime.effectLedger, generationLedger)
-  ) {
-    throw new Error(
-      `${path}.runtime effect ledger differs from its retained-generation checkpoint`,
-    );
-  } else if (
-    runtimeReconciliation !== undefined &&
-    (!isDeepStrictEqual(runtimeReconciliation.checkpoint, generationLedger) ||
-      isDeepStrictEqual(runtime.effectLedger, generationLedger) ||
-      !isPlaybookEffectLedgerMonotonicExtension(
-        runtime.effectLedger,
-        authoritativeLedger,
-      ))
-  ) {
-    throw new Error(
-      `${path}.runtime retained-effect evidence differs from its generation checkpoint or capture-time authority`,
-    );
   }
   if (
     runtime.state.status !== 'active' ||
@@ -6549,7 +4386,7 @@ export async function validateSessionHistory({ sessionId, manifest, history, con
   if (history.pendingTail) reasons.push('session replay has an unfinished final record');
   // DR-111: the manifest binds its prefix segment by segment.
   if (!history.bound.ok) { integrityValid = false; reasons.push(`session replay log differs from its manifest: ${history.bound.reason}`); }
-  if (manifest.schemaVersion !== 7) reasons.push(`unsupported session schema ${manifest.schemaVersion}`);
+  if (manifest.schemaVersion !== SESSION_MANIFEST_VERSION) reasons.push(`unsupported session schema ${manifest.schemaVersion}`);
   else {
     if (history.bound.ok && history.bound.lines !== manifest.replay.seq) { integrityValid = false; reasons.push('session replay log binding differs from its checkpoint sequence'); }
     if (history.entries.some(({ record }) => !isDeepStrictEqual(record, sanitizeReplayRecord(record)))) {
@@ -6565,15 +4402,14 @@ export async function validateSessionHistory({ sessionId, manifest, history, con
     if (manifest.state === 'history-only') reasons.push(manifest.reason);
     if (manifest.replay.incomplete || history.incomplete) reasons.push('session replay is incomplete');
     if (history.digests[manifest.replay.seq] !== manifest.replay.sha256) { integrityValid = false; reasons.push('session replay checkpoint digest does not match'); }
-    if (manifest.contextSeq !== null) {
+    // Only a continued session needs the context its checkpoint names.
+    if (manifest.state !== 'history-only') {
       const contextRecord = history.entries.find((entry) => entry.seq === manifest.contextSeq)?.record;
       try {
         const supported = validateSessionContext(contextRecord);
-        if (manifest.state !== 'history-only') {
-          const execution = manifest.state === 'uncertain'
-            ? manifest.uncertain.attemptedExecutionProjection : manifest.lastAppliedExecutionProjection;
-          if (!isDeepStrictEqual(supported.configuration, execution) || supported.captainId !== manifest.snapshot.captain.sessionId) { integrityValid = false; reasons.push('required session context differs from checkpoint recovery'); }
-        }
+        const execution = manifest.state === 'uncertain'
+          ? manifest.uncertain.attemptedExecutionProjection : manifest.lastAppliedExecutionProjection;
+        if (!isDeepStrictEqual(supported.configuration, execution) || supported.captainId !== manifest.snapshot.captain.sessionId) { integrityValid = false; reasons.push('required session context differs from checkpoint recovery'); }
       } catch { reasons.push('required session context is absent or unsupported'); }
     }
     if (!isAbsolute(manifest.cwd) || resolve(manifest.cwd) !== manifest.cwd) reasons.push('recorded working directory is not native; checkpoint relocation is unsupported');
@@ -6630,7 +4466,6 @@ async function writePrivateBytes(path, bytes, fs) {
 
 /** One shared decision for discard controls and durable rollback. */
 export function isUncertainTurnDiscardable(record) {
-  return record?.state === 'uncertain' && !record.uncertain.abandonment &&
-    (record.uncertain.progress?.steps.length ?? 0) === 0 &&
-    isDeepStrictEqual(record.effectLedger, record.snapshot.effectLedger);
+  return record?.state === 'uncertain' &&
+    (record.uncertain.progress?.steps.length ?? 0) === 0;
 }

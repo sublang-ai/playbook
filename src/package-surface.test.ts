@@ -31,14 +31,12 @@ const SLC_ASSETS = [
   "link.md",
   "gears2fsm.md",
   "text2gears.md",
-  "optimize.md",
   "prefix.md",
   "prefix-prompts.mjs",
   "materialize-link.mjs",
   "scaffold-fsm.mjs",
   "experiments/fsm-scaffold-guidance.md",
   "slc.pin-inputs.json",
-  "workflow-contracts.json",
 ];
 const CLIGENT_DEP = "@sublang/cligent";
 const LOCAL_OVERRIDE = new URL("../pnpm-workspace.yaml", import.meta.url);
@@ -61,6 +59,11 @@ const CAPTAIN_GENERATED_BUNDLE = [
   `${CAPTAIN_BASE}.slc-verify/verify.d.ts`,
   `${CAPTAIN_BASE}.slc-verify/verify-coverage.js`,
   `${CAPTAIN_BASE}.slc-verify/verify-coverage.d.ts`,
+  `${CAPTAIN_BASE}.slc-verify/verify-literal-child.js`,
+  `${CAPTAIN_BASE}.slc-verify/verify-literal-child.d.ts`,
+  `${CAPTAIN_BASE}.slc-verify/controller-contract-value.js`,
+  `${CAPTAIN_BASE}.slc-verify/controller-contract-value.d.ts`,
+  `${CAPTAIN_BASE}.slc-verify/captain.fsm.ts.controller-contract.json`,
 ] as const;
 const BUNDLED_WORKFLOW_IDS = [
   "code",
@@ -724,7 +727,6 @@ describe("public XState runtime surface (RELEASE-15)", () => {
         validateCaptainResult,
         validatePlayerResult,
         waitForPlaybookQuiescence,
-        emptyPlaybookEffectLedger,
         RUNTIME_ABI,
         SUPPORTED_ARTIFACT_SCHEMAS,
       } from '@sublang/playbook/xstate-runtime';
@@ -773,7 +775,7 @@ describe("public XState runtime surface (RELEASE-15)", () => {
         !Array.isArray(SUPPORTED_ARTIFACT_SCHEMAS) ||
         !Object.isFrozen(SUPPORTED_ARTIFACT_SCHEMAS) ||
         SUPPORTED_ARTIFACT_SCHEMAS.length !== 1 ||
-        SUPPORTED_ARTIFACT_SCHEMAS[0] !== 3
+        SUPPORTED_ARTIFACT_SCHEMAS[0] !== 4
       ) {
         throw new Error('unexpected SUPPORTED_ARTIFACT_SCHEMAS');
       }
@@ -792,24 +794,12 @@ describe("public XState runtime surface (RELEASE-15)", () => {
         }),
         {
           label: 'probe',
-          compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+          compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
           snapshotOptions: (value) => value ?? {},
           roleStates: {},
           outcomeAuthority: { governedPlayerStates: {} },
         },
-      )({
-        configuredOptions: {},
-        hostCapabilities: {
-          repository: {
-            runExclusive() { throw new Error('unused'); },
-            runDeferred() { throw new Error('unused'); },
-          },
-          effectLedger: {
-            snapshot: () => emptyPlaybookEffectLedger(),
-            writeAhead: async () => emptyPlaybookEffectLedger(),
-          },
-        },
-      });
+      )({});
       if (
         typeof probeRuntime.describe !== 'function' ||
         typeof probeRuntime.apply !== 'function'
@@ -841,13 +831,14 @@ describe("canonical Captain compiler bundle (CAPPLAY-11)", () => {
 });
 
 describe("artifact schema cutover (RELEASE-15)", () => {
-  it("keeps every shipped runtime and registry sibling on schema 3", () => {
-    // A materialized module declares its spec as JSON, with the key quoted.
-    const schemaDeclaration = /"?artifactSchema"?:\s*3/;
-    const legacyDeclaration =
-      /"?artifactSchema"?:\s*2|SchemaV2|RegistryEntryV2/;
+  // A materialized module declares its spec as JSON, with the key quoted.
+  const schemaDeclaration = /"?artifactSchema"?:\s*4/;
+  const legacyDeclaration =
+    /"?artifactSchema"?:\s*[23]|SchemaV[23]|RegistryEntryV[23]/;
 
-    for (const id of BUNDLED_WORKFLOW_IDS) {
+  it.each(BUNDLED_WORKFLOW_IDS)(
+    "keeps the shipped %s runtime and registry siblings on schema 4",
+    (id) => {
       const base = `reference/${id}/playbooks/${id}/${id}.playbook/`;
       const runtimeSource = readFileSync(
         join(repoRoot, `${base}${id}.playbook.ts`),
@@ -867,16 +858,16 @@ describe("artifact schema cutover (RELEASE-15)", () => {
       ] as const) {
         expect(
           contents,
-          `${id} ${kind} runtime omits its artifact-schema-3 contract`,
+          `${id} ${kind} runtime omits its artifact-schema-4 contract`,
         ).toMatch(schemaDeclaration);
         expect(
           contents,
-          `${id} ${kind} runtime retains artifact schema 2`,
+          `${id} ${kind} runtime retains an earlier artifact schema`,
         ).not.toMatch(legacyDeclaration);
       }
       expect(runtimeDeclaration).not.toMatch(legacyDeclaration);
       expect(runtimeDeclaration).toMatch(
-        /XStatePlaybookRuntimeFactory<[\s\S]*, 3>;/,
+        /XStatePlaybookRuntimeFactory<[\s\S]*, 4>;/,
       );
 
       for (const extension of ["ts", "js", "d.ts"] as const) {
@@ -886,12 +877,14 @@ describe("artifact schema cutover (RELEASE-15)", () => {
         );
         expect(
           registry,
-          `${id} registry.${extension} omits artifact schema 3`,
+          `${id} registry.${extension} omits artifact schema 4`,
         ).toMatch(schemaDeclaration);
         expect(registry).not.toMatch(legacyDeclaration);
       }
-    }
+    },
+  );
 
+  it("keeps the shipped Captain runtime siblings on schema 4", () => {
     for (const extension of ["ts", "js"] as const) {
       const captain = readFileSync(
         join(repoRoot, `${CAPTAIN_BASE}captain.playbook.${extension}`),
@@ -899,8 +892,8 @@ describe("artifact schema cutover (RELEASE-15)", () => {
       );
       expect(
         captain,
-        `Captain ${extension} runtime omits artifact schema 3`,
-      ).toMatch(schemaDeclaration);
+        `Captain ${extension} runtime omits artifact schema 4`,
+      ).toMatch(/artifactSchema:\s*4/);
       expect(captain).not.toMatch(legacyDeclaration);
     }
     const captainDeclaration = readFileSync(
@@ -908,7 +901,7 @@ describe("artifact schema cutover (RELEASE-15)", () => {
       "utf8",
     );
     expect(captainDeclaration).toContain(
-      "createPlaybookRuntime(options: PlaybookRuntimeOptions)",
+      "createPlaybookRuntime: XStatePlaybookRuntimeFactory<PlaybookRuntimeOptions, 4>",
     );
     expect(captainDeclaration).not.toMatch(legacyDeclaration);
   });
@@ -952,9 +945,6 @@ describe("packed tarball contents (RELEASE-18)", () => {
         "src/recovery-checkpoint.ts",
         "src/recovery-checkpoint.js",
         "src/recovery-checkpoint.d.ts",
-        "src/preparation-change.ts",
-        "src/preparation-change.js",
-        "src/preparation-change.d.ts",
         "src/xstate-runtime.js",
         "src/xstate-runtime.d.ts",
         "src/xstate-playbook-runtime.js",
@@ -1367,18 +1357,11 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PLAYER_FOLLOW_UP_INSTRUCTION",
       "PLAYER_GO_ON_REQUEST",
       "captainFollowUpBlock",
-      "playbookObservedReceiptLabel",
-      "playbookRepositoryFailureCause",
-      "playbookRequiredDispositionLabel",
-      "playerContradictionFinding",
-      "playerReceiptAccount",
       "RUNTIME_ABI",
       "SUPPORTED_ARTIFACT_SCHEMAS",
       "activePlaybookStateMetadata",
-      "adjudicatePlayerOutput",
       "assertJsonSafe",
       "assertPlaybookDeliveryRecord",
-      "assertPlaybookEffectLedger",
       "assertPlaybookRuntimeSnapshot",
       "attachPlaybookFailureCause",
       "combineAbortSignals",
@@ -1388,19 +1371,15 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "createPlayerBridge",
       "createXStatePlaybookRuntime",
       "defaultBuildCaptainJudgePrompt",
-      "defaultBuildJudgePrompt",
       "defaultComposeCaptainPrompt",
       "defaultComposePlayerPrompt",
       "defaultExtractRequiredFields",
       "describePlaybookSemanticValueShape",
       "detachPersistedMachineSnapshot",
-      "effectAuthorizedPreExistingBlock",
-      "emptyPlaybookEffectLedger",
       "extractJsonValue",
       "governedSettlementCause",
       "hiddenControlEnvelope",
       "inferSemanticValueShapes",
-      "isPlaybookEffectLedgerMonotonicExtension",
       "normalizeError",
       "normalizeErrorCompact",
       "normalizeErrorFull",
@@ -1424,7 +1403,12 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "validatePlayerResult",
       "waitForPlaybookQuiescence",
     ],
-    "./captain/playbook": ["_internal", "createPlaybookRuntime", "default"],
+    "./captain/playbook": [
+      "_internal",
+      "createPlaybookRuntime",
+      "default",
+      "validateOptions",
+    ],
     "./code/playbook": ["_internal", "default", "validateOptions"],
     "./code/registry": [
       "codeCopyPasteGuardNames",
@@ -1437,9 +1421,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
     ],
     "./playbook-captain": [
       "_internal",
-      "assertPlaybookCaptainUnresolvedEffects",
       "assertPlaybookCaptainShellSnapshot",
-      "projectUnresolvedEffects",
       "createPlaybookCaptainShell",
       "isUltracodeSupported",
       "default",
@@ -1457,15 +1439,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "validateCaptainSessionStructuralProjection",
       "validateSessionContext",
       "validateSessionManifest",
-    ],
-    "./host-capabilities": [
-      "REPOSITORY_RECEIPT_CLASSIFICATIONS",
-      "captureRepositoryReceipt",
-      "classifyRepositoryReceipt",
-      "createFailClosedHostCapabilities",
-      "createWorktreeHostCapabilities",
-      "observeGitRepository",
-      "prepareRepositoryEntry",
     ],
     // DR-087 / playbook-cli-98: the machine-identity facade.
     "./machine-identity": [
@@ -1595,26 +1568,16 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PLAYBOOK_FAILURE_CODES",
       "PLAYBOOK_NO_OUTCOME_REPLIES",
       "PlaybookControlAction",
-      "PlaybookControlActionReason",
       "PlaybookControlReceipt",
-      "PlaybookControlStanding",
       "PlaybookControlView",
       "PlaybookDeliveryIdentifier",
       "PlaybookDeliveryMilestone",
       "PlaybookDeliveryRecord",
       "PlaybookDeliveryView",
-      "PlaybookEffectBoundary",
-      "PlaybookEffectBoundaryStart",
-      "PlaybookEffectLedger",
-      "PlaybookEffectLedgerCapability",
-      "PlaybookEffectLedgerCommand",
-      "PlaybookEffectLedgerCommandBatch",
-      "PlaybookEffectLogicalOperation",
       "PlaybookFailureCause",
       "PlaybookFailureCode",
       "PlaybookFailureErrorEvidence",
       "PlaybookFailureEvidence",
-      "PlaybookFailurePaths",
       "PlaybookNoOutcomeReply",
       "PlaybookRecoveryCheckpoint",
       "PlaybookRecoveryOffer",
@@ -1627,10 +1590,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookRuntimeFactory",
       "PlaybookRuntimeSnapshot",
       "PlaybookRoleBinding",
-      "PlaybookRepositoryDisposition",
-      "PlaybookRepositoryObservation",
-      "PlaybookRepositoryPreExistingChanges",
-      "PlaybookRepositoryReceipt",
       "PlaybookSession",
       "PlaybookStepRecord",
       "PlaybookState",
@@ -1666,13 +1625,11 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookPlayerInput",
       "PlaybookRuntimeSnapshotValidationOptions",
       "PlaybookReconciledSemanticOutput",
-      "PlaybookRetainedSemanticEvidence",
       "PlaybookSemanticCandidateStructureError",
       "PlaybookSemanticEvidenceInput",
       "PlaybookSemanticFieldAuthority",
       "PlaybookSemanticOutcomeSpec",
       "PlaybookSemanticReconciliation",
-      "PlaybookSemanticReconciliationReason",
       "PlaybookSemanticValueShape",
       "PlaybookSemanticValueShapes",
       "PlaybookScriptInput",
@@ -1683,17 +1640,10 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PLAYER_FOLLOW_UP_INSTRUCTION",
       "PLAYER_GO_ON_REQUEST",
       "captainFollowUpBlock",
-      "playbookObservedReceiptLabel",
-      "playbookRepositoryFailureCause",
-      "playbookRequiredDispositionLabel",
-      "playerContradictionFinding",
-      "playerReceiptAccount",
       "GovernedReadingEvidence",
       "OpenPlayerCall",
-      "PlaybookSemanticContradiction",
       "PlaybookSemanticReading",
       "PlayerCallExchange",
-      "PlayerAdjudicationSpec",
       "RUNTIME_ABI",
       "RuntimeBoundaryCalls",
       "SUPPORTED_ARTIFACT_SCHEMAS",
@@ -1708,21 +1658,14 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "XStateGovernedOutcomeSpec",
       "XStateOutcomeAuthoritySpec",
       "XStateOutcomeFieldAuthority",
-      "XStatePlaybookRuntimeConstruction",
       "XStatePlaybookRuntimeFactory",
-      "XStatePlaybookRuntimeFactoryOptions",
-      "XStatePlaybookRuntimeSpecV3",
       "XStatePromptIdentity",
       "XStateRoleStateStatus",
       "XStatePlaybookRuntimeCompat",
       "XStatePlaybookRuntimeSpec",
-      "XStateRepositoryCapability",
-      "XStateRepositoryDisposition",
       "activePlaybookStateMetadata",
-      "adjudicatePlayerOutput",
       "assertJsonSafe",
       "assertPlaybookDeliveryRecord",
-      "assertPlaybookEffectLedger",
       "assertPlaybookRuntimeSnapshot",
       "attachPlaybookFailureCause",
       "combineAbortSignals",
@@ -1732,19 +1675,15 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "createPlayerBridge",
       "createXStatePlaybookRuntime",
       "defaultBuildCaptainJudgePrompt",
-      "defaultBuildJudgePrompt",
       "defaultComposeCaptainPrompt",
       "defaultComposePlayerPrompt",
       "defaultExtractRequiredFields",
       "describePlaybookSemanticValueShape",
       "detachPersistedMachineSnapshot",
-      "effectAuthorizedPreExistingBlock",
-      "emptyPlaybookEffectLedger",
       "extractJsonValue",
       "governedSettlementCause",
       "hiddenControlEnvelope",
       "inferSemanticValueShapes",
-      "isPlaybookEffectLedgerMonotonicExtension",
       "normalizeError",
       "normalizeErrorCompact",
       "normalizeErrorFull",
@@ -1770,40 +1709,32 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
     ],
     "./captain/playbook": [
       "CaptainCallOptions",
-      "CaptainControllerInput",
       "CaptainControllerPort",
       "CaptainControllerSelection",
       "CaptainParsedResolution",
       "CaptainResult",
-      "DecisionAction",
       "EnabledPlaybook",
-      "JsonValue",
-      "NormalizedError",
-      "ParsedActingDecision",
       "PlaybookCallRequest",
       "PlaybookCallResult",
       "PlaybookCallStart",
-      "PlaybookControlReceipt",
-      "PlaybookControlView",
-      "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
       "PlaybookRuntime",
       "PlaybookRuntimeFactory",
       "PlaybookRuntimeOptions",
-      "PlaybookRuntimeSnapshot",
       "PlaybookSession",
       "PlaybookState",
       "PlaybookStateValue",
       "PlaybookTraceEvent",
-      "PlaybookTraceType",
       "PlayerCallOptions",
       "PlayerResult",
+      "PlayerSessionStore",
       "SettlementEvidence",
       "SettlementReceiptEvidence",
       "_internal",
       "createPlaybookRuntime",
       "default",
+      "validateOptions",
     ],
     "./code/playbook": [
       "CaptainCallOptions",
@@ -1815,7 +1746,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookCallStart",
       "PlaybookControlReceipt",
       "PlaybookControlView",
-      "PlaybookHostCapabilities",
       "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
@@ -1854,19 +1784,13 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "InterruptedReport",
       "PlaybookCaptainFrameSnapshot",
       "PlaybookCaptainRegistryEntry",
-      "PlaybookCaptainRegistryEntryV3",
       "PlaybookCaptainRuntimeProfile",
       "PlaybookCaptainRetainedGeneration",
       "PlaybookCaptainRetentionUpdate",
       "PlaybookCaptainSettlement",
       "PlaybookCaptainShell",
       "PlaybookCaptainShellSnapshot",
-      "PlaybookCaptainUnresolvedEffect",
-      "PlaybookCaptainUnresolvedEffectReference",
-      "PlaybookHostConstructionCapabilities",
-      "assertPlaybookCaptainUnresolvedEffects",
       "assertPlaybookCaptainShellSnapshot",
-      "projectUnresolvedEffects",
       "createPlaybookCaptainShell",
       "isUltracodeSupported",
       "default",
@@ -1893,7 +1817,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "ReplayStreamReadResult",
       "ReplayStreamStatus",
       "SessionContext",
-      "SessionEffectLedger",
       "SessionExecutionProjection",
       "SessionFreshBoundary",
       "SessionGraph",
@@ -1902,13 +1825,11 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "SessionManifest",
       "SessionRecovery",
       "SessionStep",
-      "SessionPriorDelivery",
       "SessionProgressChange",
       "SessionReplayCheckpoint",
       "SessionRetentionUpdate",
       "SessionSnapshot",
       "SessionStructuralProjection",
-      "SessionUnresolvedEffect",
       "SessionValidation",
       "SharedSessionStore",
       "SkippedPlaybookSession",
@@ -1935,46 +1856,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
     ],
     // DR-096 / playbook-cli-100: the seed-config facade.
     "./seed-config": ["SeedConfigOptions", "SeedConfigText", "seedConfigText"],
-    // DR-046: the worktree host-capability facade. Its ledger, receipt,
-    // observation, and question types are re-declared name for name from
-    // `./runtime` so the declaration stays self-contained.
-    "./host-capabilities": [
-      "EffectBoundarySeed",
-      "HostCapabilities",
-      "JsonValue",
-      "PlaybookEffectBoundary",
-      "PlaybookEffectBoundaryStart",
-      "PlaybookEffectLedger",
-      "PlaybookEffectLedgerCapability",
-      "PlaybookEffectLedgerCommand",
-      "PlaybookEffectLedgerCommandBatch",
-      "PlaybookEffectLogicalOperation",
-      "PlaybookPendingBossQuestion",
-      "PlaybookRepositoryDisposition",
-      "PlaybookRepositoryObservation",
-      "PlaybookRepositoryPreExistingChanges",
-      "PlaybookRepositoryReceipt",
-      "REPOSITORY_RECEIPT_CLASSIFICATIONS",
-      "RepositoryCapability",
-      "RepositoryCompletionEvidence",
-      "RepositoryEntryEffects",
-      "RepositoryEntryOptions",
-      "RepositoryEntryResult",
-      "RepositoryExclusiveCompletion",
-      "RepositoryExclusiveResult",
-      "RepositoryIdentity",
-      "RepositoryReceiptClassification",
-      "RepositoryReceiptOptions",
-      "WorktreeHostCapabilities",
-      "WorktreeHostCapabilitiesOptions",
-      "WorktreeRepositoryCapability",
-      "captureRepositoryReceipt",
-      "classifyRepositoryReceipt",
-      "createFailClosedHostCapabilities",
-      "createWorktreeHostCapabilities",
-      "observeGitRepository",
-      "prepareRepositoryEntry",
-    ],
     "./review/playbook": [
       "CaptainCallOptions",
       "CaptainResult",
@@ -1985,7 +1866,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookCallStart",
       "PlaybookControlReceipt",
       "PlaybookControlView",
-      "PlaybookHostCapabilities",
       "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
@@ -2027,7 +1907,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookCallStart",
       "PlaybookControlReceipt",
       "PlaybookControlView",
-      "PlaybookHostCapabilities",
       "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
@@ -2069,7 +1948,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookCallStart",
       "PlaybookControlReceipt",
       "PlaybookControlView",
-      "PlaybookHostCapabilities",
       "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
@@ -2111,7 +1989,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookCallStart",
       "PlaybookControlReceipt",
       "PlaybookControlView",
-      "PlaybookHostCapabilities",
       "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
@@ -2153,7 +2030,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookCallStart",
       "PlaybookControlReceipt",
       "PlaybookControlView",
-      "PlaybookHostCapabilities",
       "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
@@ -2195,7 +2071,6 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookCallStart",
       "PlaybookControlReceipt",
       "PlaybookControlView",
-      "PlaybookHostCapabilities",
       "PlaybookPendingCall",
       "PlaybookPorts",
       "PlaybookRunResult",
@@ -2555,230 +2430,6 @@ void [version, store, appendResult, status, consume];
     SUBPROCESS_TIMEOUT_MS,
   );
 
-  // DR-046 / playbook-cli-87: the host-capabilities declaration is
-  // self-contained and strict — a consumer with `skipLibCheck: false` and only
-  // Node's globals must compile the exact declared usage and be refused every
-  // member the facade deliberately omits.
-  it(
-    "publishes a self-contained strict host-capabilities declaration",
-    () => {
-      const declaration = declarationSourceOf("./host-capabilities");
-      expect(declaration).not.toMatch(/^\s*import\b/m);
-      expect(declaration).not.toMatch(/\bfrom\s+['"]/);
-      expect(declaration).not.toMatch(/\/\/\/\s*<reference/);
-
-      const scratch = mkdtempSync(
-        join(tmpdir(), "playbook-host-capability-types-"),
-      );
-      try {
-        mkdirSync(join(scratch, "node_modules", "@sublang"), {
-          recursive: true,
-        });
-        symlinkSync(
-          repoRoot,
-          join(scratch, "node_modules", "@sublang", "playbook"),
-          "junction",
-        );
-        writeFileSync(join(scratch, "package.json"), '{"type":"module"}\n');
-        const fixture = join(scratch, "consumer.ts");
-        writeFileSync(
-          fixture,
-          `// @ts-expect-error the facade has no default export
-import hostCapabilitiesDefault, {
-  REPOSITORY_RECEIPT_CLASSIFICATIONS,
-  captureRepositoryReceipt,
-  classifyRepositoryReceipt,
-  createFailClosedHostCapabilities,
-  createWorktreeHostCapabilities,
-  observeGitRepository,
-  prepareRepositoryEntry,
-  type EffectBoundarySeed,
-  type HostCapabilities,
-  type PlaybookEffectLedger,
-  type PlaybookRepositoryObservation,
-  type PlaybookRepositoryReceipt,
-  type RepositoryCompletionEvidence,
-  type RepositoryEntryEffects,
-  type RepositoryEntryOptions,
-  type RepositoryEntryResult,
-  type RepositoryExclusiveCompletion,
-  type WorktreeHostCapabilities,
-} from '@sublang/playbook/host-capabilities';
-
-void hostCapabilitiesDefault;
-declare const seed: EffectBoundarySeed;
-declare const signal: AbortSignal;
-interface Outcome {
-  readonly baselineHead: string;
-  readonly gitDir: string;
-}
-
-const classifications: readonly string[] = REPOSITORY_RECEIPT_CLASSIFICATIONS;
-const closed: HostCapabilities = createFailClosedHostCapabilities();
-// @ts-expect-error a fail-closed capability observes no worktree
-closed.repository.observe;
-
-function describeEntry(result: RepositoryEntryResult): string {
-  const effects: RepositoryEntryEffects = result.effects;
-  const initialized: boolean = effects.initialized;
-  const worktree: string | undefined = effects.worktree;
-  const emptyRoot: string | undefined = effects.emptyRoot;
-  void [initialized, worktree, emptyRoot];
-  if (result.status === 'ready') {
-    return result.identity.worktree + result.identity.gitDir + result.head;
-  }
-  const phase: 'resolve' | 'claim' | 'init' | 'root' | 'target' | 'cancelled' = result.cause.phase;
-  return phase + result.cause.reason;
-}
-
-async function consume(): Promise<void> {
-  const capabilities: WorktreeHostCapabilities =
-    await createWorktreeHostCapabilities({
-      cwd: '/repo',
-      playbookId: 'workflow',
-      requiredRoleIds: ['coder'],
-      concurrentRoleSets: [],
-      effectLedger: {
-        schemaVersion: 1,
-        revision: 0,
-        boundaries: [],
-        logicalOperations: [],
-      },
-    });
-  const entryOptions: RepositoryEntryOptions = { cwd: '/repo', mode: 'new-work', signal };
-  describeEntry(await prepareRepositoryEntry(entryOptions));
-  describeEntry(await capabilities.repository.prepareEntry('existing-work', signal));
-  // @ts-expect-error a standalone entry requires a declared mode
-  await prepareRepositoryEntry({ cwd: '/repo', mode: 'repair' });
-  // @ts-expect-error a bound entry requires the active signal
-  await capabilities.repository.prepareEntry('new-work');
-  const worktree: string = capabilities.repository.identity.worktree;
-  const observation: PlaybookRepositoryObservation =
-    await capabilities.repository.observe();
-  const head: string = observation.head;
-  const ledger: PlaybookEffectLedger = capabilities.effectLedger.snapshot();
-  const revision: number = ledger.revision;
-  const result = await capabilities.repository.runExclusive({
-    signal,
-    effectBoundary: seed,
-    operation: async ({ baseline, identity }): Promise<Outcome> => ({
-      baselineHead: baseline.head,
-      gitDir: identity.gitDir,
-    }),
-    completeEffectBoundary: (
-      completion: RepositoryExclusiveCompletion<Outcome>,
-    ): RepositoryCompletionEvidence => {
-      const spent: boolean = completion.boundary.correctionBudget.spent;
-      const detail: string =
-        completion.operation.status === 'fulfilled'
-          ? completion.operation.value.gitDir
-          : String(completion.operation.reason);
-      void [spent, detail, completion.outcomeReceipt.classification];
-      return { finalText: 'done', semanticCandidate: { guard: 'done' } };
-    },
-  });
-  const commitOid: string | undefined = result.receipt.commitOid;
-  const value: Outcome | undefined =
-    result.operation.status === 'fulfilled' ? result.operation.value : undefined;
-  const parked = await capabilities.repository.runDeferred({
-    mode: 'park',
-    operationId: '00000000-0000-4000-8000-000000000001',
-  });
-  const parkedStatus: 'parked' | 'restored' | 'checkpoint-mismatch' | 'ineligible' =
-    parked.status;
-  const widened: HostCapabilities = capabilities;
-  await widened.repository.prepareEntry?.('new-work', signal);
-  const captured: PlaybookRepositoryReceipt = await captureRepositoryReceipt(
-    observation,
-    { allowedDispositions: ['unchanged'] },
-  );
-  const classified: PlaybookRepositoryReceipt = await classifyRepositoryReceipt(
-    observation,
-    observation,
-    { allowedDispositions: ['one-descendant-commit', 'deferred'] },
-  );
-  const observed: PlaybookRepositoryObservation =
-    await observeGitRepository('/repo');
-  // @ts-expect-error a receipt classification is not a declared disposition
-  await captureRepositoryReceipt(observation, { allowedDispositions: ['multiple-commits'] });
-  const claim = await capabilities.repository.acquire({ signal });
-  await claim.assertOwner();
-  await claim.release();
-  // @ts-expect-error the facade carries no cohort transaction
-  capabilities.repository.runCohort;
-  // @ts-expect-error the facade carries no session lease
-  await createWorktreeHostCapabilities({ cwd: '/repo', playbookId: 'workflow', requiredRoleIds: ['coder'], sessionLease: {} });
-  void [worktree, head, revision, commitOid, value, parkedStatus, widened, captured, classified, observed];
-}
-void [classifications, closed, consume];
-`,
-        );
-        const program = ts.createProgram([fixture], {
-          module: ts.ModuleKind.NodeNext,
-          moduleResolution: ts.ModuleResolutionKind.NodeNext,
-          target: ts.ScriptTarget.ES2022,
-          strict: true,
-          noEmit: true,
-          skipLibCheck: false,
-          types: ["node"],
-          typeRoots: [join(repoRoot, "node_modules", "@types")],
-        });
-        expect(
-          ts
-            .getPreEmitDiagnostics(program)
-            .map((diagnostic) =>
-              ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
-            ),
-        ).toEqual([]);
-      } finally {
-        rmSync(scratch, { recursive: true, force: true });
-      }
-    },
-    SUBPROCESS_TIMEOUT_MS,
-  );
-
-  it("publishes unresolved-effect as an exact state-only run result", () => {
-    const runtimeDeclaration = declarationSourceOf("./runtime");
-    const runResult = runtimeDeclaration.match(
-      /export type PlaybookRunResult\s*=([\s\S]*?\n};)\n/,
-    )?.[1];
-    expect(runResult).toBeDefined();
-    const unresolvedEffect = runResult!.match(
-      /\{[^{}]*outcome:\s*'unresolved-effect';[^{}]*\}/,
-    )?.[0];
-    expect(unresolvedEffect?.replace(/\s+/g, "")).toBe(
-      "{outcome:'unresolved-effect';state:PlaybookState;}",
-    );
-    expect(unresolvedEffect).not.toMatch(
-      /stateDescription|output|pendingCall|error|effectLedger|receipt|unresolvedEffects|semanticCandidate/,
-    );
-  });
-
-  it("publishes exact bounded unresolved-effect Captain settlements", () => {
-    const declaration = declarationSourceOf("./playbook-captain");
-    const evidence = declaration.match(
-      /export interface PlaybookCaptainUnresolvedEffect\s*\{([\s\S]*?)\n\}/,
-    )?.[1];
-    expect(evidence).toBeDefined();
-    expect(evidence!.replace(/\s+/g, "")).toBe(
-      "readonlyclassification:'one-descendant-commit'|'multiple-commits'|'rewritten-or-non-descendant'|'worktree-only-change'|'concurrent-or-foreign-change'|'observation-ambiguous'|'incomplete';readonlybaselineHead:string;readonlyafterHead?:string;readonlycommitOid?:string;",
-    );
-    expect(evidence).not.toMatch(
-      /path|projection|digest|boundary|operation|call|session|player|semantic|budget|prose/i,
-    );
-
-    const settlement = declaration.match(
-      /export interface PlaybookCaptainSettlement\s*\{([\s\S]*?)\n\}/,
-    )?.[1];
-    expect(settlement).toBeDefined();
-    expect(settlement).toMatch(
-      /readonly unresolvedEffects:\s*readonly PlaybookCaptainUnresolvedEffect\[\];/,
-    );
-    expect(declaration).toMatch(
-      /export declare function assertPlaybookCaptainUnresolvedEffects\(value: unknown[^)]*\): readonly PlaybookCaptainUnresolvedEffect\[\];/,
-    );
-  });
-
   it(
     "declares validated Captain shell snapshots recursively readonly",
     () => {
@@ -2836,7 +2487,7 @@ if (snapshot.mode === 'engaged.parked') {
   );
 
   it(
-    "discriminates schema-gated factory and registry construction types",
+    "declares the schema-4 factory and registry construction types",
     () => {
       const scratch = mkdtempSync(join(tmpdir(), "playbook-schema-types-"));
       try {
@@ -2847,220 +2498,85 @@ if (snapshot.mode === 'engaged.parked') {
           `import {
   createXStatePlaybookRuntime,
   type XStatePlaybookRuntimeSpec,
-  type XStatePlaybookRuntimeSpecV3,
-  type XStateRepositoryCapability,
 } from '@sublang/playbook/xstate-runtime';
 import { isUltracodeSupported } from '@sublang/playbook/playbook-captain';
 const supportsUltracode: boolean = isUltracodeSupported('claude');
 import type {
-  PlaybookCaptainDeps,
-  PlaybookCaptainRegistryEntryV3,
+  PlaybookCaptainRegistryEntry,
   PlaybookCaptainRuntimeProfile,
-  PlaybookHostConstructionCapabilities,
 } from '@sublang/playbook/playbook-captain';
-import type {
-  PlaybookEffectBoundaryStart,
-  PlaybookEffectLedgerCapability,
-  PlaybookPorts,
-} from '@sublang/playbook/runtime';
-import { codePlaybookRegistryEntry } from '@sublang/playbook/code/registry';
-import type { PlaybookHostCapabilities as CodePlaybookHostCapabilities } from '@sublang/playbook/code/playbook';
-import { reviewPlaybookRegistryEntry } from '@sublang/playbook/review/registry';
-import type { PlaybookHostCapabilities as ReviewPlaybookHostCapabilities } from '@sublang/playbook/review/playbook';
-import { decidePlaybookRegistryEntry } from '@sublang/playbook/decide/registry';
-import type { PlaybookHostCapabilities as DecideModuleHostCapabilities } from '@sublang/playbook/decide/playbook';
-type DecidePlaybookHostCapabilities = PlaybookHostConstructionCapabilities &
-  DecideModuleHostCapabilities;
-import { devPlaybookRegistryEntry } from '@sublang/playbook/dev/registry';
-import type { PlaybookHostCapabilities as DevPlaybookHostCapabilities } from '@sublang/playbook/dev/playbook';
-import { branchPlaybookRegistryEntry } from '@sublang/playbook/branch/registry';
-import type { PlaybookHostCapabilities as BranchPlaybookHostCapabilities } from '@sublang/playbook/branch/playbook';
-import { prPlaybookRegistryEntry } from '@sublang/playbook/pr/registry';
-import type { PlaybookHostCapabilities as PrPlaybookHostCapabilities } from '@sublang/playbook/pr/playbook';
-import { inspectPlaybookRegistryEntry } from '@sublang/playbook/inspect/registry';
-import type { PlaybookHostCapabilities as InspectPlaybookHostCapabilities } from '@sublang/playbook/inspect/playbook';
-import type {
-  HostCapabilities as FacadeHostCapabilities,
-  WorktreeHostCapabilities,
-} from '@sublang/playbook/host-capabilities';
+import { createPlaybookCaptainShell } from '@sublang/playbook/playbook-captain';
 
 interface Options { readonly mode: string }
-interface Capabilities {
-  readonly observe: () => string;
-  readonly effectLedger: PlaybookEffectLedgerCapability;
-}
 declare const machine: any;
-declare const boundaryStart: PlaybookEffectBoundaryStart;
-declare const effectLedger: PlaybookEffectLedgerCapability;
-declare const repository: XStateRepositoryCapability;
-declare const canonicalSpec: XStatePlaybookRuntimeSpec<Options>;
-declare const v3Spec: XStatePlaybookRuntimeSpecV3<Options>;
+declare const spec: XStatePlaybookRuntimeSpec<Options>;
 
-// @ts-expect-error a start command cannot carry completion evidence
-boundaryStart.finalText;
+const factory = createXStatePlaybookRuntime<Options>(machine, spec);
+factory({ mode: 'safe' });
+const factorySchema: 4 = factory.compat.artifactSchema;
+// @ts-expect-error the factory takes the configured options and nothing else
+factory({ configuredOptions: { mode: 'safe' }, hostCapabilities: {} });
+const inferredFactory = createXStatePlaybookRuntime(machine, spec);
+inferredFactory({ mode: 'safe' });
 
-type ExclusiveOperation = Parameters<XStateRepositoryCapability['runExclusive']>[0]['operation'];
-const exclusiveOperation: ExclusiveOperation = async ({ baseline, identity }) => {
-  const head: string = baseline.head;
-  void head;
-  void identity;
-};
-declare const resumeShapedOperation: (resume?: string | false) => Promise<void>;
-// @ts-expect-error repository context cannot bind to a resume-token parameter
-const invalidExclusiveOperation: ExclusiveOperation = resumeShapedOperation;
-void exclusiveOperation;
-void invalidExclusiveOperation;
-
-const canonicalFactory = createXStatePlaybookRuntime<Options, Capabilities>(machine, canonicalSpec);
-canonicalFactory({ configuredOptions: { mode: 'safe' }, hostCapabilities: { observe: () => 'head', repository, effectLedger } });
-const canonicalFactorySchema: 3 = canonicalFactory.compat.artifactSchema;
-// @ts-expect-error the schema-3-only factory rejects raw configured options
-canonicalFactory({ mode: 'safe' });
-
-const v3Factory = createXStatePlaybookRuntime<Options, Capabilities>(machine, v3Spec);
-v3Factory({ configuredOptions: { mode: 'safe' }, hostCapabilities: { observe: () => 'head', repository, effectLedger } });
-const v3FactorySchema: 3 = v3Factory.compat.artifactSchema;
-// @ts-expect-error schema 3 requires the disjoint construction object
-v3Factory({ mode: 'safe' });
-// @ts-expect-error schema 3 requires repository serialization around governed calls
-v3Factory({ configuredOptions: { mode: 'safe' }, hostCapabilities: { observe: () => 'head', effectLedger } });
-// @ts-expect-error live host capabilities must use an object type
-createXStatePlaybookRuntime<Options, number>(machine, v3Spec);
-
-const inferredV3Factory = createXStatePlaybookRuntime(machine, v3Spec);
-inferredV3Factory({ configuredOptions: { mode: 'safe' }, hostCapabilities: { repository, effectLedger } });
-// @ts-expect-error inferred schema 3 still rejects raw configured options
-inferredV3Factory({ mode: 'safe' });
-// @ts-expect-error inferred schema 3 still requires an object capability
-inferredV3Factory({ configuredOptions: { mode: 'safe' }, hostCapabilities: 1 });
-
-// DR-046: the self-contained facade declarations are assignable, member for
-// member, to the engine's own construction and capability contracts.
-declare const facadeCapabilities: WorktreeHostCapabilities;
-declare const facadeClosed: FacadeHostCapabilities;
-inferredV3Factory({ configuredOptions: { mode: 'safe' }, hostCapabilities: facadeCapabilities });
-inferredV3Factory({ configuredOptions: { mode: 'safe' }, hostCapabilities: facadeClosed });
-const facadeRepository: XStateRepositoryCapability = facadeCapabilities.repository;
-const facadeLedger: PlaybookEffectLedgerCapability = facadeCapabilities.effectLedger;
-void [facadeRepository, facadeLedger];
-
-// @ts-expect-error schema 3 requires outcome authority metadata
-const wrongV3: XStatePlaybookRuntimeSpecV3<Options> = { snapshotOptions: () => ({ mode: 'safe' }), compat: { artifactSchema: 3, runtimeAbi: 1 } };
-void wrongV3;
+// @ts-expect-error schema 4 requires outcome authority metadata
+const withoutAuthority: XStatePlaybookRuntimeSpec<Options> = { snapshotOptions: () => ({ mode: 'safe' }), compat: { artifactSchema: 4, runtimeAbi: 1 } };
+void withoutAuthority;
 
 declare const configuredOptions: unknown;
-declare const hostCapabilities: PlaybookHostConstructionCapabilities;
-declare const decideHostCapabilities: DecidePlaybookHostCapabilities;
-// The materialized modules type authority as opaque; each registry entry takes
-// the Captain's construction capabilities alongside it (CODE, REVIEW, DEV,
-// and BRANCH for the governed worktree, PR for the script working directory).
-declare const codeHostCapabilities: PlaybookHostConstructionCapabilities &
-  CodePlaybookHostCapabilities;
-declare const reviewHostCapabilities: PlaybookHostConstructionCapabilities &
-  ReviewPlaybookHostCapabilities;
-declare const devHostCapabilities: PlaybookHostConstructionCapabilities &
-  DevPlaybookHostCapabilities;
-declare const branchHostCapabilities: PlaybookHostConstructionCapabilities &
-  BranchPlaybookHostCapabilities;
-declare const prHostCapabilities: PlaybookHostConstructionCapabilities &
-  PrPlaybookHostCapabilities;
-declare const inspectHostCapabilities: PlaybookHostConstructionCapabilities &
-  InspectPlaybookHostCapabilities;
-declare const ports: PlaybookPorts;
-declare const v3Entry: PlaybookCaptainRegistryEntryV3;
-declare const deps: PlaybookCaptainDeps;
-const hostRepository = deps.hostCapabilities!.code!.repository;
-void hostRepository.prepareEntry?.('new-work', new AbortController().signal);
-// @ts-expect-error the shell binds this adapter when constructing the frame
-deps.hostCapabilities!.code!.preparePlayerEntry;
-void hostCapabilities.preparePlayerEntry?.({ sourceStateId: 'firstPhase', signal: new AbortController().signal });
-const codeEntryMode: 'new-work' = codePlaybookRegistryEntry.repositoryEntry.firstPhase;
-// @ts-expect-error live construction capabilities are not runtime ports
-ports.hostCapabilities;
-const v3Profile: PlaybookCaptainRuntimeProfile = v3Entry.runtimeProfile;
-// @ts-expect-error schema 3 registry construction requires capabilities
-v3Entry.createRuntime(configuredOptions);
-v3Entry.createRuntime(configuredOptions, hostCapabilities);
-const codeSchema: 3 = codePlaybookRegistryEntry.artifactSchema;
-const codeProfile: PlaybookCaptainRuntimeProfile = codePlaybookRegistryEntry.runtimeProfile;
-const codeEntry: PlaybookCaptainRegistryEntryV3 = codePlaybookRegistryEntry;
-const codeCapabilities: PlaybookHostConstructionCapabilities = codeHostCapabilities;
-codePlaybookRegistryEntry.createRuntime({}, codeHostCapabilities);
-// @ts-expect-error CODE is schema 3 and requires current-host capabilities
-codePlaybookRegistryEntry.createRuntime({});
-const reviewSchema: 3 = reviewPlaybookRegistryEntry.artifactSchema;
-const reviewProfile: PlaybookCaptainRuntimeProfile = reviewPlaybookRegistryEntry.runtimeProfile;
-const reviewEntry: PlaybookCaptainRegistryEntryV3 = reviewPlaybookRegistryEntry;
-const reviewCapabilities: PlaybookHostConstructionCapabilities = reviewHostCapabilities;
-reviewPlaybookRegistryEntry.createRuntime({}, reviewHostCapabilities);
-// @ts-expect-error REVIEW is schema 3 and requires current-host capabilities
-reviewPlaybookRegistryEntry.createRuntime({});
-const decideSchema: 3 = decidePlaybookRegistryEntry.artifactSchema;
-const decideProfile: PlaybookCaptainRuntimeProfile = decidePlaybookRegistryEntry.runtimeProfile;
-const decideEntry: PlaybookCaptainRegistryEntryV3 = decidePlaybookRegistryEntry;
-const decideCapabilities: PlaybookHostConstructionCapabilities = decideHostCapabilities;
-decidePlaybookRegistryEntry.createRuntime({}, decideHostCapabilities);
-// @ts-expect-error DECIDE is schema 3 and requires current-host capabilities
-decidePlaybookRegistryEntry.createRuntime({});
-const devSchema: 3 = devPlaybookRegistryEntry.artifactSchema;
-const devProfile: PlaybookCaptainRuntimeProfile = devPlaybookRegistryEntry.runtimeProfile;
-const devEntry: PlaybookCaptainRegistryEntryV3 = devPlaybookRegistryEntry;
-const devCapabilities: PlaybookHostConstructionCapabilities = devHostCapabilities;
-devPlaybookRegistryEntry.createRuntime({}, devHostCapabilities);
-// @ts-expect-error DEV is schema 3 and requires current-host capabilities
-devPlaybookRegistryEntry.createRuntime({});
-const branchSchema: 3 = branchPlaybookRegistryEntry.artifactSchema;
-const branchProfile: PlaybookCaptainRuntimeProfile = branchPlaybookRegistryEntry.runtimeProfile;
-const branchEntry: PlaybookCaptainRegistryEntryV3 = branchPlaybookRegistryEntry;
-const branchCapabilities: PlaybookHostConstructionCapabilities = branchHostCapabilities;
-branchPlaybookRegistryEntry.createRuntime({}, branchHostCapabilities);
-// @ts-expect-error BRANCH is schema 3 and requires current-host capabilities
-branchPlaybookRegistryEntry.createRuntime({});
-const prSchema: 3 = prPlaybookRegistryEntry.artifactSchema;
-const prProfile: PlaybookCaptainRuntimeProfile = prPlaybookRegistryEntry.runtimeProfile;
-const prEntry: PlaybookCaptainRegistryEntryV3 = prPlaybookRegistryEntry;
-const prCapabilities: PlaybookHostConstructionCapabilities = prHostCapabilities;
-prPlaybookRegistryEntry.createRuntime({}, prHostCapabilities);
-// @ts-expect-error PR is schema 3 and requires current-host capabilities
-prPlaybookRegistryEntry.createRuntime({});
-const inspectSchema: 3 = inspectPlaybookRegistryEntry.artifactSchema;
-const inspectProfile: PlaybookCaptainRuntimeProfile = inspectPlaybookRegistryEntry.runtimeProfile;
-const inspectEntry: PlaybookCaptainRegistryEntryV3 = inspectPlaybookRegistryEntry;
-const inspectCapabilities: PlaybookHostConstructionCapabilities = inspectHostCapabilities;
-inspectPlaybookRegistryEntry.createRuntime({}, inspectHostCapabilities);
-// @ts-expect-error PR is schema 3 and requires current-host capabilities
-inspectPlaybookRegistryEntry.createRuntime({});
-void canonicalFactorySchema;
-void v3FactorySchema;
-void v3Profile;
-void codeSchema;
-void codeProfile;
-void codeEntry;
-void codeCapabilities;
-void reviewSchema;
-void reviewProfile;
-void reviewEntry;
-void reviewCapabilities;
-void decideSchema;
-void decideProfile;
-void decideEntry;
-void decideCapabilities;
-void devSchema;
-void devProfile;
-void devEntry;
-void devCapabilities;
-void branchSchema;
-void branchProfile;
-void branchEntry;
-void branchCapabilities;
-void prSchema;
-void prProfile;
-void prEntry;
-void prCapabilities;
-void inspectSchema;
-void inspectProfile;
-void inspectEntry;
-void inspectCapabilities;
+declare const entry: PlaybookCaptainRegistryEntry;
+const entrySchema: 4 = entry.artifactSchema;
+const entryProfile: PlaybookCaptainRuntimeProfile = entry.runtimeProfile;
+entry.createRuntime(configuredOptions);
+// @ts-expect-error a registry entry takes the configured options and nothing else
+entry.createRuntime(configuredOptions, {});
+createPlaybookCaptainShell({}, { cwd: '/folder' });
+// @ts-expect-error the shell requires the session's working directory
+createPlaybookCaptainShell({}, {});
+void [factorySchema, entrySchema, entryProfile];
+`,
+        );
+        const program = ts.createProgram([fixture], {
+          module: ts.ModuleKind.NodeNext,
+          moduleResolution: ts.ModuleResolutionKind.NodeNext,
+          target: ts.ScriptTarget.ES2022,
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+          types: ["node"],
+          typeRoots: [join(repoRoot, "node_modules", "@types")],
+        });
+        expect(
+          ts
+            .getPreEmitDiagnostics(program)
+            .map((diagnostic) =>
+              ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
+            ),
+        ).toEqual([]);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it.each(BUNDLED_WORKFLOW_IDS)(
+    "%s declares a schema-4 registry entry",
+    (id) => {
+      const scratch = mkdtempSync(join(tmpdir(), "playbook-schema-types-"));
+      try {
+        linkConsumerPackage(scratch);
+        const fixture = join(scratch, "consumer.ts");
+        writeFileSync(
+          fixture,
+          `import type { PlaybookCaptainRegistryEntry } from '@sublang/playbook/playbook-captain';
+import registryEntry from '@sublang/playbook/${id}/registry';
+const entry: PlaybookCaptainRegistryEntry = registryEntry;
+const schema: 4 = registryEntry.artifactSchema;
+registryEntry.createRuntime({});
+// @ts-expect-error a registry entry takes the configured options and nothing else
+registryEntry.createRuntime({}, {});
+void [entry, schema];
 `,
         );
         const program = ts.createProgram([fixture], {
@@ -3156,7 +2672,7 @@ void inspectCapabilities;
     ],
     [
       "a name dropped from a type re-export list",
-      "SettlementEvidence",
+      "PlaybookPorts",
       // Only inside the `export type { … }` list: the same name also appears
       // on the `import` line above it, and dropping it there changes nothing
       // about the module's public surface.
@@ -3164,7 +2680,7 @@ void inspectCapabilities;
         dts.replace(
           /^export type \{([\s\S]*?)\};$/gm,
           (_whole, body: string) =>
-            `export type {${body.replace("SettlementEvidence, ", "")}};`,
+            `export type {${body.replace("PlaybookPorts, ", "")}};`,
         ),
     ],
     [
@@ -3173,7 +2689,7 @@ void inspectCapabilities;
       (dts: string) =>
         removeFromDeclaration(
           dts,
-          /^export declare function createPlaybookRuntime\(.*\n/m,
+          /^export declare const createPlaybookRuntime:.*\n/m,
         ),
     ],
   ])("goes red when %s is removed", (_form, name, mutate) => {
@@ -3294,10 +2810,6 @@ void inspectCapabilities;
         `${CODE_BASE}bin/session-store.js`,
         `${CODE_BASE}bin/provision.js`,
         `${CODE_BASE}bin/adapter-sdk.js`,
-        `${CODE_BASE}bin/repository-effects.js`,
-        `${CODE_BASE}registry-repository-entry.ts`,
-        `${CODE_BASE}registry-repository-entry.js`,
-        `${CODE_BASE}registry-repository-entry.d.ts`,
         `${CODE_BASE}session-store.js`,
         `${CODE_BASE}session-store.d.ts`,
         `${CODE_BASE}session-assets.js`,
@@ -3305,13 +2817,11 @@ void inspectCapabilities;
         `${CODE_BASE}asset-types.d.ts`,
         `${CODE_BASE}worker-evidence.js`,
         `${CODE_BASE}worker-evidence.d.ts`,
-        `${CODE_BASE}ledger-facts.js`,
-        `${CODE_BASE}ledger-facts.d.ts`,
+        `${CODE_BASE}delivery.js`,
+        `${CODE_BASE}delivery.d.ts`,
         `${CODE_BASE}run-record.js`,
         `${CODE_BASE}run-record.d.ts`,
         `${CODE_BASE}bin/session-media.js`,
-        `${CODE_BASE}host-capabilities.js`,
-        `${CODE_BASE}host-capabilities.d.ts`,
         `${CODE_BASE}machine-identity.js`,
         `${CODE_BASE}machine-identity.d.ts`,
         `${CODE_BASE}bin/machine-identity.js`,

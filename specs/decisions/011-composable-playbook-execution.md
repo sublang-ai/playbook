@@ -7,7 +7,7 @@
 
 Accepted (2026-07-10).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-010](010-playbook-session-tracing-and-resume.md).
-Amended by [DR-029](029-session-scoped-conversational-captain.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
+Amended by [DR-029](029-session-scoped-conversational-captain.md), [DR-032](032-explicit-roles-session-players.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-119](119-player-conversations-belong-to-the-root-call.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -46,7 +46,6 @@ The fixed parallel parent is one Boss-interrupt unit.
 An interrupt shall restart the whole pair with the replacement topic and clear both staged results and questions, while a branch-local Boss reply shall resume only the identified waiting branch.
 
 Parallel calls may target distinct resolved players.
-Delegated calls on one worktree coordinate their repository observations, while the concurrent proposal pair, which may not change the repository, keeps its blind join ([DR-040](040-outcome-authority-effect-reconciliation.md)).
 A linked runtime shall reject simultaneous calls that resolve to the same player id because one backend resume-token chain cannot be forked deterministically.
 The host Captain judge remains one single-flight resource, so hidden classifier and adjudicator calls shall pass through one abort-aware FIFO with concurrency one.
 The implementation shall use `p-queue` rather than maintain a custom asynchronous queue [[5]].

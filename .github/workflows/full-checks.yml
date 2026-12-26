@@ -101,7 +101,7 @@ jobs:
   windows-storage:
     name: Windows storage (Node 22.19)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - name: Drop dev-only workspace override
@@ -117,13 +117,5 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install
         run: pnpm install --frozen-lockfile
-      - name: Check native Windows storage and directory handles
-        run: pnpm exec vitest run reference/sdlc/code.playbook/windows-storage.integration.test.ts reference/sdlc/code.playbook/private-paths.integration.test.ts
-      - name: Check native Windows repository entry
-        run: >-
-          pnpm exec vitest run
-          reference/sdlc/code.playbook/repository-entry-namespace.integration.test.ts
-          reference/sdlc/code.playbook/repository-entry-admission.integration.test.ts
-          reference/sdlc/code.playbook/repository-entry-scopes.integration.test.ts
-          reference/sdlc/code.playbook/repository-entry-retirement.integration.test.ts
-          reference/sdlc/code.playbook/repository-entry.integration.test.ts
+      - name: Check native Windows storage, directory handles and Git steps
+        run: pnpm exec vitest run reference/sdlc/code.playbook/windows-storage.integration.test.ts reference/sdlc/code.playbook/private-paths.integration.test.ts src/git-steps.integration.test.ts

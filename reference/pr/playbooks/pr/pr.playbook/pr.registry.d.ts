@@ -1,5 +1,4 @@
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
-import type { PlaybookHostCapabilities, PlaybookRuntime } from './pr.playbook.js';
+import { type PlaybookRuntime } from './pr.playbook.js';
 export interface PlaybookSummaryPolicy {
     stateCountLabels: Readonly<Record<string, string>>;
     copyPasteGuardNames: readonly string[];
@@ -13,25 +12,22 @@ export interface PrPlaybookRegistryEntry {
     id: 'pr';
     command: 'pr';
     intent: string;
-    artifactSchema: 3;
+    artifactSchema: 4;
     runtimeProfile: {
         readonly kind: 'shared-factory';
         readonly compat: {
-            readonly artifactSchema: 3;
+            readonly artifactSchema: 4;
             readonly runtimeAbi: number;
         };
     };
     requiredRoleIds: readonly ['coder'];
     concurrentRoleSets: readonly [];
-    readonly repositoryEntry: Readonly<{
-        openPullRequest: 'existing-work';
-    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): PrOptions;
-    createRuntime(options: PrOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;
+    createRuntime(options: PrOptions): PlaybookRuntime;
 }
 export declare const prStateCountLabels: {
-    readonly openPullRequest: "publication round";
+    readonly opening: "publication round";
 };
 export declare const prCopyPasteGuardNames: readonly ["opened"];
 export declare function prSavedCountsLine(counts: {

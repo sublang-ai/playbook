@@ -26,7 +26,7 @@ Keep the naming judgment short and move deterministic branch preparation into sc
 
 ## Tasks
 
-1. [x] **Script BRANCH preparation.** Update the BRANCH source, its registry and the BRANCH output in `slc/workflow-contracts.json` [[compiler-workflow-contracts-1](../packages/compiler-workflow-contracts.md#compiler-workflow-contracts-1)]. Regenerate the workflow and cover naming, script execution, refusal and recovery [[playbook-50](../packages/playbook.md#playbook-50)]. Update affected fixtures that currently create a branch in a simulated Coder call so the real scripts perform the work.
+1. [x] **Script BRANCH preparation.** Update the BRANCH source, its registry and the BRANCH output in `slc/workflow-contracts.json` (compiler-workflow-contracts-1, since removed). Regenerate the workflow and cover naming, script execution, refusal and recovery [[playbook-50](../packages/playbook.md#playbook-50)]. Update affected fixtures that currently create a branch in a simulated Coder call so the real scripts perform the work.
 2. [x] **Carry continuation through DEV.** Update DEV planning and branch result handling, regenerate DEV and exercise both routes through review and PR [[playbook-40](../packages/playbook.md#playbook-40)]. Preserve delivery evidence [[delivered-runs-6](../packages/delivered-runs.md#delivered-runs-6)]. Complete Verification and record the commands and results in the final task commit and review handoff.
 
 Each task is one commit including its tests, emitted files and any necessary spec corrections.

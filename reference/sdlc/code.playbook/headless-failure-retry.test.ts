@@ -5,11 +5,9 @@
 // `playbook run --continue` can retry it in place instead of dismissing it.
 
 import { readFixtureManifest, writeFixtureFile as writeFile } from './test-support/session-persistence.js';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import {
   createEvent,
   type AgentAdapter,
@@ -18,6 +16,8 @@ import {
 } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
 import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
+import reviewPlaybookRegistryEntry from '../../review/playbooks/review/review.playbook/review.registry.js';
+import { git, initWorktree } from './test-support/worktree.js';
 import type {
   PlaybookRuntime,
   PlaybookRuntimeSnapshot,
@@ -29,7 +29,6 @@ const { runPlaybookCli } = await import(
   new URL('./bin/playbook.js', import.meta.url).href
 );
 
-const execFileAsync = promisify(execFile);
 
 // The test body owns cleanup: a runner timeout must not remove files while
 // an awaited CLI call is still retiring its writer lease.
@@ -53,31 +52,6 @@ function writer() {
     },
     text: () => chunks.join(''),
   };
-}
-
-async function initializeTestRepository(root: string) {
-  const cwd = join(root, 'repository');
-  await mkdir(cwd);
-  await execFileAsync('git', ['init', '--quiet'], { cwd });
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['add', 'tracked.txt'], { cwd });
-  await execFileAsync(
-    'git',
-    [
-      '-c',
-      'user.name=Playbook Test',
-      '-c',
-      'user.email=playbook-test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'baseline',
-    ],
-    { cwd },
-  );
-  return cwd;
 }
 
 /**
@@ -187,7 +161,7 @@ function activeState(stateId = 'ready'): PlaybookState {
 
 function runtimeSnapshot(turns: number): PlaybookRuntimeSnapshot {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId: 'captain',
     machine: { value: 'hub', status: 'active' },
     roleResumeTokens: {},
@@ -201,12 +175,6 @@ function runtimeSnapshot(turns: number): PlaybookRuntimeSnapshot {
     },
     state: activeState('hub'),
     pendingBossQuestions: [],
-    effectLedger: {
-      schemaVersion: 1,
-      revision: 0,
-      boundaries: [],
-      logicalOperations: [],
-    },
   } as PlaybookRuntimeSnapshot;
 }
 
@@ -239,7 +207,7 @@ function scriptedCaptainRuntime(receipts: unknown[]) {
           parsed?.kind === 'action'
             ? parsed.decision
             : text.startsWith('Retry')
-              ? { action: 'runtime', actionId: 'retry:START_CODE' }
+              ? { action: 'runtime', actionId: 'retry:step' }
               : { action: 'deliver' };
         receipts.push(await controller.submit(decision, signal));
         // The shell reads this trace to serve the next Captain call as the
@@ -248,7 +216,7 @@ function scriptedCaptainRuntime(receipts: unknown[]) {
           topic: 'playbook.trace',
           payload: {
             type: 'captain.call.started',
-            payload: { stateId: 'reporting' },
+            payload: { stateId: 'closing', sourceItem: 'captain-3' },
           },
         });
         await session.ports.callCaptain('compose closing reply', signal, {
@@ -270,7 +238,8 @@ describe('headless failure retry across a continued session (DR-034)', () => {
   it('advertises and applies the retry the first process could not keep', withFixture('playbook-retry-', async (dir) => {
     ScriptedAdapter.playerScript = ['error'];
     ScriptedAdapter.playerCalls = 0;
-    const cwd = await initializeTestRepository(dir);
+    const cwd = join(dir, 'working-directory');
+    initWorktree(cwd);
     const configPath = join(dir, 'playbook.config.yaml');
     await writeFile(
       configPath,
@@ -329,7 +298,7 @@ describe('headless failure retry across a continued session (DR-034)', () => {
     expect(ScriptedAdapter.playerCalls).toBe(1);
 
     // Process two: nothing carries over but the record. The restored leaf
-    // still advertises `retry:START_CODE`, so the selection is accepted and
+    // still advertises `retry:step`, so the selection is accepted and
     // executed rather than refused as unadvertised.
     const secondOut = writer();
     const secondErr = writer();
@@ -346,7 +315,7 @@ describe('headless failure retry across a continued session (DR-034)', () => {
     expect(receipts.at(-1)).toMatchObject({
       status: 'ok',
       receipt: { disposition: 'executed' },
-      facts: ['Applied "retry:START_CODE" on /code.'],
+      facts: ['Applied "retry:step" on /code.'],
     });
     expect(ScriptedAdapter.playerCalls).toBe(2);
     expect(secondOut.text()).toContain('The retry ran');
@@ -366,7 +335,8 @@ describe('headless failure retry across a continued session (DR-034)', () => {
     // ok (asks) → error (after the answer) → ok (asks again).
     ScriptedAdapter.playerScript = ['ok', 'error'];
     ScriptedAdapter.playerCalls = 0;
-    const cwd = await initializeTestRepository(dir);
+    const cwd = join(dir, 'working-directory');
+    initWorktree(cwd);
     const configPath = join(dir, 'playbook.config.yaml');
     await writeFile(
       configPath,
@@ -463,7 +433,7 @@ describe('headless failure retry across a continued session (DR-034)', () => {
     expect(receipts.at(-1)).toMatchObject({
       status: 'ok',
       receipt: { disposition: 'executed' },
-      facts: ['Applied "retry:START_CODE" on /code.'],
+      facts: ['Applied "retry:step" on /code.'],
     });
     expect(ScriptedAdapter.playerCalls).toBe(3);
     const recovered = await record();
@@ -474,5 +444,90 @@ describe('headless failure retry across a continued session (DR-034)', () => {
     expect(
       recovered.snapshot.frames[0].runtime.pendingBossQuestions,
     ).toHaveLength(1);
+  }), 30_000);
+
+  // playbook-captain-67 / playbook-74: Boss reads on stdout which file the
+  // check refused, though the closing agent says nothing of it, and again
+  // from a second process whose retry finds the folder unchanged.
+  it('shows Boss the uncommitted path on every report of a refused check', withFixture('playbook-refused-', async (dir) => {
+    const cwd = join(dir, 'working-directory');
+    initWorktree(cwd);
+    const players: string[] = [];
+    class LitteringAdapter implements AgentAdapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string): AsyncGenerator<AgentEvent, void, void> {
+        let result = 'I looked at it.';
+        if (prompt.includes('compose closing reply')) result = 'The turn has ended.';
+        else if (prompt.includes('This is hidden control work.')) {
+          result = JSON.stringify({ guard: prompt.includes(result) ? 'replied' : 'directImplementation' });
+        } else {
+          players.push(prompt);
+          if (players.length === 1) {
+            await writeFile(join(cwd, 'feature.txt'), 'new work\n', 'utf8');
+            git(cwd, 'add', 'feature.txt');
+            git(cwd, 'commit', '--quiet', '-m', 'commit the feature');
+            await writeFile(join(cwd, '文档 left behind.md'), 'forgotten\n', 'utf8');
+            result = 'Committed the change.';
+          }
+        }
+        yield createEvent('done', this.agent, {
+          status: 'success', result, resumeToken: 'fixture', usage: { toolUses: 0 }, durationMs: 1,
+        }, 'transport');
+      }
+      async isAvailable() {
+        return true;
+      }
+    }
+    const configPath = join(dir, 'playbook.config.yaml');
+    await writeFile(configPath, [
+      'captain: { adapter: claude, model: captain-model }',
+      'players:',
+      '  dev.coder: { adapter: claude, model: coder-model }',
+      '  dev.reviewer: { adapter: claude, model: reviewer-model }',
+      'playbooks:',
+      '  code:',
+      '    from: mod://code',
+      '    roles: { coder: dev.coder }',
+      '  review:',
+      '    from: mod://review',
+      '    roles: { coder: dev.coder, reviewer: dev.reviewer }',
+      '',
+    ].join('\n'), 'utf8');
+    const report = async (...argv: string[]) => {
+      const stdout = writer();
+      const stderr = writer();
+      const { code } = await runPlaybookCli({
+        argv: ['run', ...argv],
+        userConfigPath: configPath,
+        env: { ANTHROPIC_API_KEY: 'a' },
+        loadModule: async (specifier: string) => ({
+          default: specifier === 'mod://code' ? codePlaybookRegistryEntry : reviewPlaybookRegistryEntry,
+        }),
+        adapterImports: { claude: async () => LitteringAdapter } as any,
+        createCaptainRuntime: scriptedCaptainRuntime([]),
+        getAgentRuntimeReadiness: async () => [],
+        cwd,
+        sessionsDir: join(dir, 'sessions'),
+        stdout,
+        stderr,
+      });
+      expect(code, stderr.text()).toBe(0);
+      return stdout.text().trim().split('\n');
+    };
+
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    const first = await report('/code add the feature');
+    expect(first.slice(0, 3)).toEqual([
+      'The turn has ended.',
+      '',
+      '✕ runtime-defect: the step failed with the error `The check of the committed work refused it again. '
+        + "Where the reason below is cut, this step's record holds more of it. Left uncommitted: 文档 left behind.md "
+        + `Commit the work on top of ${base} and leave nothing of it uncommitted.\`.`,
+    ]);
+    // Coder did the work and one correction.
+    expect(players).toHaveLength(2);
+
+    expect(await report('--continue', 'Retry the check.')).toEqual(first);
+    expect(players).toHaveLength(2);
   }), 30_000);
 });

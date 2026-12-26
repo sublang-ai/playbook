@@ -20,7 +20,7 @@ Its envelope retains the native request, concrete actor and unique invocation, w
 Only the embedding host adds its session or authoring-draft ownership scope.
 Hidden control and tool-free calls receive no callback.
 Normal native approval request and response events remain durable actor observations, never pending authorization handles on replay.
-No compiler, workflow, effect receipt or semantic Boss-question contract changes.
+No compiler, workflow or semantic Boss-question contract changes.
 
 Disposal closes this host's approval callback scope before draining active work.
 Outstanding callbacks receive cancellation and resolve to denial even when a host handler ignores cancellation; late answers cannot authorize a closed wait.

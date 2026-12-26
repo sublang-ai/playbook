@@ -236,7 +236,6 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     );
     expect(interfaceProperties(runtimeDts, 'PlayerCallOptions')).toEqual([
       'continuedCall?:true',
-      'freshPrompt?:string',
       'resume:string|false',
     ]);
     expect(interfaceProperties(runtimeDts, 'PlayerCallOptions')).toEqual(
@@ -372,7 +371,6 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       /interface PlaybookSuspendedCall extends PlaybookPendingCall/,
     );
     expect(interfaceProperties(runtimeDts, 'PlaybookSuspendedCall')).toEqual([
-      'effectBoundaryPrefixSequence?:number|null',
       'stateId:string',
       'text:string',
       'turnId?:number',
@@ -408,6 +406,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       normalizeType(typeAliasBody(linkSpec, 'PlaybookRunResult')),
     );
     expect(interfaceProperties(runtimeDts, 'PlaybookSession')).toEqual([
+      'cwd?:string',
       'depth:number',
       'parentCallId?:string',
       'parentSessionId?:string',
@@ -449,12 +448,10 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       unionMembers(linkSpec, 'PlaybookTraceType'),
     );
     // DR-029 / PBRT-52: the optional control-surface pair and its types.
-    // DR-063 §3: every advertised action carries its standing.
+    // DR-063 §3: a control action is its id and label.
     expect(interfaceProperties(runtimeDts, 'PlaybookControlAction')).toEqual([
       'id:string',
       'label:string',
-      'reason?:PlaybookControlActionReason',
-      'standing?:PlaybookControlStanding',
     ]);
     expect(interfaceProperties(runtimeDts, 'PlaybookControlAction')).toEqual(
       interfaceProperties(linkSpec, 'PlaybookControlAction'),
@@ -579,7 +576,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     );
   });
 
-  it('keeps unresolved-effect state-only and stateDescription terminal-only', () => {
+  it('keeps stateDescription terminal-only', () => {
     for (const source of [runtimeSource, runtimeDts, linkSpec]) {
       const result = typeAliasBody(source, 'PlaybookRunResult');
       const terminal = result.match(
@@ -589,31 +586,6 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       expect(terminal).toMatch(/stateDescription\?:\s*string;/);
       expect(result.replace(terminal!, '')).not.toMatch(
         /stateDescription\??:/,
-      );
-      const unresolvedEffect = result.match(
-        /\{[^{}]*outcome:\s*'unresolved-effect';[^{}]*\}/,
-      )?.[0];
-      expect(unresolvedEffect).toBeDefined();
-      expect(normalizeType(unresolvedEffect!)).toBe(
-        "{outcome:'unresolved-effect';state:PlaybookState}",
-      );
-      expect(unresolvedEffect).not.toMatch(
-        /stateDescription|output|pendingCall|error|effectLedger|receipt|unresolvedEffects|semanticCandidate/,
-      );
-    }
-  });
-
-  it('keeps the unresolved-effect envelope seam optional and identity-only', () => {
-    const expected =
-      "unresolvedEffectEnvelopes?():readonly({readonlykind:'boundary';readonlyboundaryId:string}|{readonlykind:'logical-operation';readonlyoperationId:string})[];";
-    for (const source of [runtimeSource, runtimeDts, linkSpec]) {
-      const runtime = normalizeType(interfaceBody(source, 'PlaybookRuntime'));
-      const signature = runtime
-        .match(/unresolvedEffectEnvelopes\?\(\):readonly\([\s\S]*?\)\[\];/)?.[0]
-        .replace('readonly(|', 'readonly(');
-      expect(signature).toBe(expected);
-      expect(signature).not.toMatch(
-        /receipt|projection|repository|observation|evidence|authority/,
       );
     }
   });
@@ -830,92 +802,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
 // ---------------------------------------------------------------------------
 
 describe('closed failure-cause contract (DR-063 §1)', () => {
-  const OBSERVATION = '0'.repeat(40);
-  const AFTER = '1'.repeat(40);
-
   const accepted: Record<string, unknown> = {
-    'commit-missing': {
-      code: 'commit-missing',
-      evidence: {
-        required: 'one-descendant-commit',
-        observed: 'worktree-only-change',
-        baselineHead: OBSERVATION,
-        afterHead: AFTER,
-        paths: { uncommitted: ['a.ts', 'b.ts'] },
-      },
-    },
-    'commit-residual': {
-      code: 'commit-residual',
-      evidence: {
-        required: 'one-descendant-commit',
-        observed: 'observation-ambiguous',
-        baselineHead: OBSERVATION,
-        afterHead: AFTER,
-        commitOid: AFTER,
-        paths: { uncommitted: ['stray.txt'], altered: [], truncated: 3 },
-      },
-    },
-    'pre-existing-lost': {
-      code: 'pre-existing-lost',
-      evidence: {
-        required: 'one-descendant-commit',
-        observed: 'observation-ambiguous',
-        baselineHead: OBSERVATION,
-        paths: { lost: ['notes.md'] },
-      },
-    },
-    'commits-more-than-one': {
-      code: 'commits-more-than-one',
-      evidence: {
-        required: 'one-descendant-commit',
-        observed: 'multiple-commits',
-        baselineHead: OBSERVATION,
-        afterHead: AFTER,
-      },
-    },
-    'history-rewritten': {
-      code: 'history-rewritten',
-      evidence: {
-        required: 'one-descendant-commit',
-        observed: 'rewritten-or-non-descendant',
-        baselineHead: OBSERVATION,
-        afterHead: AFTER,
-      },
-    },
-    'foreign-change': {
-      code: 'foreign-change',
-      evidence: {
-        required: 'unchanged',
-        observed: 'concurrent-or-foreign-change',
-        baselineHead: OBSERVATION,
-        afterHead: AFTER,
-        paths: { changed: ['x.ts'] },
-      },
-    },
-    'observation-unstable': {
-      code: 'observation-unstable',
-      evidence: {
-        required: 'deferred',
-        observed: 'observation-ambiguous',
-        baselineHead: OBSERVATION,
-      },
-    },
-    'attribution-ambiguous': {
-      code: 'attribution-ambiguous',
-      evidence: {
-        required: 'unchanged',
-        observed: 'observation-ambiguous',
-        baselineHead: OBSERVATION,
-      },
-    },
-    'receipt-missing': {
-      code: 'receipt-missing',
-      evidence: { baselineHead: OBSERVATION },
-    },
-    'repository-entry-failed': {
-      code: 'repository-entry-failed',
-      evidence: { phase: 'resolve', reason: 'The worktree could not be found.' },
-    },
     'judge-failed': {
       code: 'judge-failed',
       evidence: {
@@ -984,38 +871,7 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
     expect(assertPlaybookFailureCause(source)).toEqual(source);
   });
 
-  it.each(['resolve', 'claim', 'init', 'root', 'target'])(
-    'preserves repository entry failure at phase %s across JSON serialization',
-    async (phase) => {
-      const { assertPlaybookFailureCause } = (await import(
-        new URL('runtime.js', import.meta.url).href
-      )) as typeof import('./runtime.js');
-      const source = {
-        code: 'repository-entry-failed',
-        evidence: { phase, reason: '  The worktree could not be prepared.  ' },
-      };
-      const validated = assertPlaybookFailureCause(source);
-      expect(
-        assertPlaybookFailureCause(JSON.parse(JSON.stringify(validated))),
-      ).toEqual(source);
-    },
-  );
-
   const rejections: readonly [string, unknown][] = [
-    ...([
-      ['missing phase', { reason: 'Git is unavailable.' }],
-      ['missing reason', { phase: 'resolve' }],
-      ['cancelled phase', { phase: 'cancelled', reason: 'The turn stopped.' }],
-      ['unknown phase', { phase: 'unknown', reason: 'Git is unavailable.' }],
-      ['non-string phase', { phase: 1, reason: 'Git is unavailable.' }],
-      ['blank reason', { phase: 'root', reason: ' \t\n' }],
-      ['empty reason', { phase: 'root', reason: '' }],
-      ['non-string reason', { phase: 'root', reason: 1 }],
-      ['extra evidence', { phase: 'root', reason: 'Git is unavailable.', roleId: 'coder' }],
-    ] as const).map(([label, evidence]) => [
-      `a repository-entry-failed cause with ${label}`,
-      { code: 'repository-entry-failed', evidence },
-    ] as const),
     ['a no-outcome cause missing its reply', { code: 'no-outcome', evidence: {} }],
     [
       'a no-outcome cause with an unknown reply',
@@ -1029,9 +885,10 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
       'a no-outcome cause with an extra member',
       { code: 'no-outcome', evidence: { reply: 'empty', roleId: 'coder' } },
     ],
-    ['a non-object', 'commit-missing'],
+    ['a non-object', 'aborted'],
     ['a class instance', new Error('boom')],
     ['an unknown code', { code: 'disk-full', evidence: {} }],
+    ['a code only a host of repository work knew', { code: 'receipt-missing', evidence: {} }],
     ['a missing code', { evidence: {} }],
     ['an extra top-level member', { ...accepted.aborted, extra: 1 }],
     ['missing required evidence', { code: 'runtime-defect', evidence: {} }],
@@ -1040,101 +897,8 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
       { code: 'aborted', evidence: { reason: 'why' } },
     ],
     [
-      'an undeclared repository disposition',
-      {
-        code: 'commits-more-than-one',
-        evidence: {
-          required: 'two-commits',
-          observed: 'multiple-commits',
-          baselineHead: OBSERVATION,
-          afterHead: AFTER,
-        },
-      },
-    ],
-    [
-      'an undeclared receipt classification',
-      {
-        code: 'commits-more-than-one',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'exploded',
-          baselineHead: OBSERVATION,
-          afterHead: AFTER,
-        },
-      },
-    ],
-    [
       'an empty reason',
       { code: 'runtime-defect', evidence: { reason: '' } },
-    ],
-    [
-      'a path list the code does not name',
-      {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: OBSERVATION,
-          afterHead: AFTER,
-          paths: { changed: ['x.ts'], lost: ['y.ts'] },
-        },
-      },
-    ],
-    [
-      'an unsorted path list',
-      {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: OBSERVATION,
-          afterHead: AFTER,
-          paths: { changed: ['b.ts', 'a.ts'] },
-        },
-      },
-    ],
-    [
-      'a duplicated path',
-      {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: OBSERVATION,
-          afterHead: AFTER,
-          paths: { changed: ['a.ts', 'a.ts'] },
-        },
-      },
-    ],
-    [
-      'more than thirty-two paths',
-      {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: OBSERVATION,
-          afterHead: AFTER,
-          paths: {
-            changed: Array.from({ length: 33 }, (_, index) =>
-              `f${String(index).padStart(3, '0')}.ts`,
-            ),
-          },
-        },
-      },
-    ],
-    [
-      'a non-integer truncated count',
-      {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: OBSERVATION,
-          afterHead: AFTER,
-          paths: { changed: ['a.ts'], truncated: 1.5 },
-        },
-      },
     ],
     [
       'an error evidence carrying a stack',

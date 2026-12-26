@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { createEvent, type AgentAdapter, type AgentEvent, type AgentOptions } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
 import { assign, createMachine } from 'xstate';
@@ -17,12 +15,12 @@ import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost, type SessionHostController } from './session-host.js';
+import { initWorktree } from './test-support/worktree.js';
 
-const exec = promisify(execFile);
 const packaged = (id: string) => `@sublang/playbook/${id}/registry`;
 
 // Only the provider boundary is deterministic. The real compiled registries,
-// session host, durable store, frame bridge and Git effect coordinator execute.
+// session host, durable store and frame bridge execute.
 class AdmissionAdapter implements AgentAdapter {
   static playerCalls = 0;
   readonly agent = 'claude-code';
@@ -76,31 +74,30 @@ function wrapperEntry(nested: boolean, childId: string) {
       },
     },
   }), {
-    label: 'wrapper', compat: { artifactSchema: 3, runtimeAbi: 1 },
+    label: 'wrapper', compat: { artifactSchema: 4, runtimeAbi: 1 },
     snapshotOptions: () => ({}), entryEvent: { type: 'START', textField: 'text' },
     roleStates: {}, outcomeAuthority: { governedPlayerStates: {} },
   });
   return {
     id: 'wrapper', command: 'wrapper', intent: 'Preserve a local task or call its child',
-    artifactSchema: 3, runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
+    artifactSchema: 4, runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
     requiredRoleIds: [], concurrentRoleSets: [],
     validateOptions: (options: unknown) => options ?? {},
-    createRuntime: (configuredOptions: unknown, hostCapabilities: any) => factory({ configuredOptions, hostCapabilities }),
+    createRuntime: (options: unknown) => factory(options),
   };
 }
 
 async function fixture(
-  settings: { id: 'code' | 'decide'; review?: boolean; nested?: boolean; from?: string; command?: string },
-  run: (fixture: { controller: SessionHostController; factories: Record<string, number>; cwd: string; baseline: string; records: any[]; assertGitUnchanged(): Promise<void> }) => Promise<void>,
+  settings: { id: 'code' | 'decide'; review?: boolean; nested?: boolean; from?: string; command?: string; repository?: boolean },
+  run: (fixture: { controller: SessionHostController; factories: Record<string, number>; records: any[]; assertFolderUnchanged(): Promise<void> }) => Promise<void>,
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'playbook-review-admission-'));
-  const cwd = join(dir, 'repository');
+  const cwd = join(dir, 'working-directory');
   await mkdir(cwd);
-  await exec('git', ['init', '--quiet'], { cwd });
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n');
-  await exec('git', ['add', 'tracked.txt'], { cwd });
-  await exec('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline'], { cwd });
-  const baseline = (await exec('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+  await writeFile(join(cwd, 'kept.txt'), 'baseline\n');
+  // An admitted workflow reads its repository first. A refused one is given a
+  // plain folder, which it must leave as it is.
+  if (settings.repository) initWorktree(cwd);
   const factories = { code: 0, decide: 0, review: 0 };
   const entries = { code: codeEntry, decide: decideEntry, review: reviewEntry };
   const from = settings.from ?? packaged(settings.id);
@@ -127,10 +124,9 @@ async function fixture(
     observers: [{ onRecord(record: any) { records.push(record); } }],
   });
   try {
-    await run({ controller, factories, cwd, baseline, records, async assertGitUnchanged() {
-      expect((await exec('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim()).toBe(baseline);
-      expect((await exec('git', ['status', '--porcelain=v1'], { cwd })).stdout).toBe('');
-      expect(await readFile(join(cwd, 'tracked.txt'), 'utf8')).toBe('baseline\n');
+    await run({ controller, factories, records, async assertFolderUnchanged() {
+      expect(await readdir(cwd)).toEqual(['kept.txt']);
+      expect(await readFile(join(cwd, 'kept.txt'), 'utf8')).toBe('baseline\n');
     } });
   } finally {
     await controller.dispose();
@@ -140,8 +136,8 @@ async function fixture(
 
 describe('packaged workflow REVIEW admission through the shared host', () => {
   for (const id of ['code', 'decide'] as const) {
-    it(`refuses fresh ${id} before a working factory, player or Git effect`, async () => {
-      await fixture({ id }, async ({ controller, factories, records, assertGitUnchanged }) => {
+    it(`refuses fresh ${id} before a working factory or player`, async () => {
+      await fixture({ id }, async ({ controller, factories, records, assertFolderUnchanged }) => {
         const stopped = await controller.handleBossTurn(`/${id} inspect the synthetic task`);
         expect(factories[id]).toBe(0);
         expect(AdmissionAdapter.playerCalls).toBe(0);
@@ -150,15 +146,15 @@ describe('packaged workflow REVIEW admission through the shared host', () => {
         expect(stopped.snapshot.journal.filter(({ kind }: any) => kind === 'action').at(-1)?.payload).toMatchObject({ action: 'start', playbookId: id, refused: true });
         expect(JSON.stringify(stopped.snapshot.journal)).toContain('review');
         expect(JSON.stringify(records.filter(({ type }) => type === 'captain_reply'))).toContain('REVIEW');
-        await assertGitUnchanged();
+        await assertFolderUnchanged();
         await controller.handleBossTurn('What is the status?');
         expect(factories[id]).toBe(0);
-        await assertGitUnchanged();
+        await assertFolderUnchanged();
       });
     });
 
     it(`refuses a switch to ${id} without dismissing the active root`, async () => {
-      await fixture({ id }, async ({ controller, factories, records, assertGitUnchanged }) => {
+      await fixture({ id }, async ({ controller, factories, records, assertFolderUnchanged }) => {
         const active = await controller.handleBossTurn('/wrapper preserve this synthetic request');
         const before = structuredClone(active.snapshot.frames);
         const recordCount = records.length;
@@ -168,12 +164,12 @@ describe('packaged workflow REVIEW admission through the shared host', () => {
         expect(stopped.snapshot.frames).toEqual(before);
         expect(stopped.snapshot.lastSettlementStatus).toBe('rejected');
         expect(JSON.stringify(records.slice(recordCount))).not.toContain('/wrapper stopped');
-        await assertGitUnchanged();
+        await assertFolderUnchanged();
       });
     });
 
     it(`refuses repeated nested ${id} before child bookkeeping and leaves its parent usable`, async () => {
-      await fixture({ id, nested: true }, async ({ controller, factories, records, assertGitUnchanged }) => {
+      await fixture({ id, nested: true }, async ({ controller, factories, records, assertFolderUnchanged }) => {
         for (const request of ['first', 'second']) {
           const stopped = await controller.handleBossTurn(`/wrapper ${request} synthetic attempt`);
           expect(factories[id]).toBe(0);
@@ -181,7 +177,7 @@ describe('packaged workflow REVIEW admission through the shared host', () => {
           expect(stopped.snapshot.frames).toHaveLength(1);
           expect(stopped.snapshot.frames[0].playbookId).toBe('wrapper');
           expect(stopped.snapshot.frames[0].runtime.state.stateId).toBe('parked');
-          await assertGitUnchanged();
+          await assertFolderUnchanged();
         }
         expect(JSON.stringify(records)).not.toContain(`/${id} called by /wrapper`);
         expect(JSON.stringify(records)).not.toContain('outstanding child');
@@ -190,38 +186,36 @@ describe('packaged workflow REVIEW admission through the shared host', () => {
   }
 
   it('uses the configured effective command in the refusal', async () => {
-    await fixture({ id: 'code', command: 'build' }, async ({ controller, factories, assertGitUnchanged }) => {
+    await fixture({ id: 'code', command: 'build' }, async ({ controller, factories, assertFolderUnchanged }) => {
       const stopped = await controller.handleBossTurn('/build inspect the synthetic task');
       expect(factories.code).toBe(0);
       expect(JSON.stringify(stopped.snapshot.journal)).toContain('/build');
       expect(JSON.stringify(stopped.snapshot.journal)).toContain('review');
-      await assertGitUnchanged();
+      await assertFolderUnchanged();
     });
   });
 
   for (const from of ['mod://custom-code', '@sublang/playbook/code/registry-alias']) {
     it(`keeps custom same-id or aliased modules admitted: ${from}`, async () => {
-      await fixture({ id: 'code', from }, async ({ controller, factories, assertGitUnchanged }) => {
+      await fixture({ id: 'code', from, repository: true }, async ({ controller, factories }) => {
         const stopped = await controller.handleBossTurn('/code inspect the synthetic task');
         expect(factories.code).toBe(1);
         expect(AdmissionAdapter.playerCalls).toBe(1);
         expect(stopped.snapshot.frames).toHaveLength(1);
         expect(stopped.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
         expect(JSON.stringify(stopped.snapshot)).not.toContain(from);
-        await assertGitUnchanged();
       });
     });
   }
 
   for (const id of ['code', 'decide'] as const) {
     it(`admits the real packaged ${id} when validated REVIEW is enabled`, async () => {
-      await fixture({ id, review: true }, async ({ controller, factories, assertGitUnchanged }) => {
+      await fixture({ id, review: true, repository: true }, async ({ controller, factories }) => {
         const stopped = await controller.handleBossTurn(`/${id} inspect the synthetic task`);
         expect(factories[id]).toBe(1);
         expect(AdmissionAdapter.playerCalls).toBe(id === 'code' ? 1 : 2);
         expect(stopped.snapshot.frames).toHaveLength(1);
         expect(JSON.stringify(stopped.snapshot)).not.toContain(packaged(id));
-        await assertGitUnchanged();
       });
     });
   }

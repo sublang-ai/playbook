@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { prMachine, type PrContext } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
-import { runScript } from './fixtures/run-script.js';
-import { enumerateScriptStates } from './pr.fsm.introspect.js';
+import { prMachine, type PrContext, type ScriptInput } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
+import { machineSteps } from '../code.playbook/test-support/machine-items.js';
+import { boundCommand, runScript } from './fixtures/run-script.js';
 
-const localUpdate = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === 'PR-7')!;
+const localUpdate = machineSteps(prMachine).find(({ sourceItem }) => sourceItem === 'pr-7')!;
 const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 const repository = 'github.com/acme/widgets';
 const repoUrl = `https://${repository}`;
@@ -169,7 +169,7 @@ function fixture(method: 'merge' | 'squash' = 'merge', changedPath = 'after-merg
     }));
   }
   const run = (extraEnv: NodeJS.ProcessEnv = {}, cwd = worktree) =>
-    runScript(localUpdate.getInput(context).command, cwd, { ...env, ...extraEnv });
+    runScript(boundCommand(localUpdate.input(context) as ScriptInput), cwd, { ...env, ...extraEnv });
   const calls = (name: string) => {
     const path = join(root, name + '.log');
     return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : [];

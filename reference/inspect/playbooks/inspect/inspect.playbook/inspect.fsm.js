@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-import { setup, fromPromise, assign } from 'xstate';
+import { assign, fromPromise, setup } from 'xstate';
+/** No parallel group is declared. */
+export const concurrentRoleSets = [];
 // ---------------------------------------------------------------------------
-// Source-derived constants.
+// Static prompt and result contract (inspect-1)
 // ---------------------------------------------------------------------------
-// INSPECT-1 full final prompt, verbatim from the GEARS blockquote. The literal
-// leading `>` on the quoted-context lines is prompt content and is preserved.
-const INSPECT_1_PROMPT = [
+const NEEDS_BOSS_REPLY = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
+const INSPECT_PROMPT = [
     'Inspect the requested material and give an evidence-based explanation.',
     'Use the attachments actually supplied to this call. Attachment names and metadata alone do not prove what their bytes show.',
     'For a request about a running interface, use the available browser tools to open the requested location, inspect it, and capture a screenshot when needed to support the explanation. Request screenshots as native image content by omitting an explicit filename when the tool supports that form.',
@@ -19,63 +20,75 @@ const INSPECT_1_PROMPT = [
     '> Inspection request: <inspection-request>',
     '> Discussion context: <discussion-context>',
 ].join('\n');
-// INSPECT-1 local result contract, guard names and descriptions preserved
-// verbatim in declared order, with the universal needsBossReply appended.
-const INSPECT_1_RESULT = {
-    completed: "Inspector's response affirmatively supports a completed inspection, not depending on any fixed presentation format. `inspect` terminates successfully and returns `{ status: 'complete', report }` to the caller, and its terminal description states that the inspection is complete without a repository change. Output shall include `status` (the string complete) and `report: <verbatim final text>`, where report is Inspector's complete explanation.",
-    unavailable: "Inspector's response affirmatively supports that required evidence or tools are unavailable, not depending on any fixed presentation format. `inspect` terminates as an authored failure and returns `{ status: 'unavailable', report }` to the caller, and its terminal description states that the requested inspection could not be completed. Output shall include `status` (the string unavailable) and `report: <verbatim final text>`, where report is Inspector's complete explanation of the missing evidence or tools.",
-    needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
+const INSPECT_RESULT = {
+    completed: "Inspector's response affirmatively supports that Inspector completed the requested inspection and explained the findings, whatever its presentation format. Output shall include `status` (the string complete) and `report: <verbatim final text>`.",
+    unavailable: "Inspector's response affirmatively supports that required evidence or tools are unavailable and explains what is missing, whatever its presentation format. Output shall include `status` (the string unavailable) and `report: <verbatim final text>`.",
+    needsBossReply: NEEDS_BOSS_REPLY,
 };
-// Role-id arrays per parallel group; this machine has no parallel group.
-export const concurrentRoleSets = [];
 // ---------------------------------------------------------------------------
-// Structural narrowing helpers (accept unknown event output and narrow to the
-// declared contract before reading fields).
+// Structural helpers
 // ---------------------------------------------------------------------------
-function playerOutputOf(event) {
-    if (typeof event !== 'object' || event === null)
-        return null;
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function isNonBlank(value) {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+function outputOf(event) {
+    if (!isRecord(event))
+        return undefined;
     const output = event.output;
-    if (typeof output !== 'object' || output === null)
-        return null;
-    const guard = output.guard;
-    if (guard === 'completed' || guard === 'unavailable') {
-        const status = output.status;
-        const report = output.report;
-        if (typeof status === 'string' && typeof report === 'string' && report.trim().length > 0) {
-            return guard === 'completed'
-                ? { guard: 'completed', status, report }
-                : { guard: 'unavailable', status, report };
-        }
-        return null;
-    }
-    if (guard === 'needsBossReply') {
-        const question = output.question;
-        if (typeof question === 'string')
-            return { guard: 'needsBossReply', question };
-        return null;
-    }
-    return null;
+    return isRecord(output) ? output : undefined;
 }
-function reportOf(event) {
-    const output = playerOutputOf(event);
-    return output && (output.guard === 'completed' || output.guard === 'unavailable')
-        ? output.report
-        : '';
+function terminalOutput(event, guard, status) {
+    const output = outputOf(event);
+    if (!output || output.guard !== guard || output.status !== status)
+        return undefined;
+    const report = output.report;
+    return isNonBlank(report) ? { status, report } : undefined;
 }
-function normalizeError(error) {
+function questionOf(event) {
+    const output = outputOf(event);
+    if (!output || output.guard !== 'needsBossReply')
+        return undefined;
+    return isNonBlank(output.question) ? output.question : undefined;
+}
+function normalizeError(event, fallback) {
+    const error = isRecord(event) ? event.error : undefined;
     if (error instanceof Error) {
-        return error.stack !== undefined
+        return typeof error.stack === 'string'
             ? { name: error.name, message: error.message, stack: error.stack }
             : { name: error.name, message: error.message };
     }
-    return { name: 'Error', message: typeof error === 'string' ? error : 'Unknown error' };
+    if (typeof error === 'string' && error.length > 0)
+        return { name: 'Error', message: error };
+    return { name: 'Error', message: fallback };
 }
-function nonEmptyString(value) {
-    return typeof value === 'string' && value.trim().length > 0;
+function machineOutput(context) {
+    if ((context.status === 'complete' || context.status === 'unavailable') && typeof context.report === 'string') {
+        return { status: context.status, report: context.report };
+    }
+    throw new Error('inspect reached a final state without a terminal result');
+}
+/** One guarded root transition per jumpable state. */
+function bossInterrupts(ids) {
+    return ids.map(id => ({
+        guard: { type: 'canInterruptTo', params: { targetId: id } },
+        target: `#${id}`,
+        reenter: true,
+        actions: 'clearForRestart',
+    }));
+}
+/** One guarded resume transition per Boss-reply-capable working leaf. */
+function resumableStates(ids) {
+    return ids.map(id => ({
+        guard: { type: 'canResume', params: { stateId: id } },
+        target: `#${id}`,
+        actions: 'rememberBossReply',
+    }));
 }
 // ---------------------------------------------------------------------------
-// Machine.
+// Machine
 // ---------------------------------------------------------------------------
 export const inspectMachine = setup({
     types: {
@@ -85,127 +98,131 @@ export const inspectMachine = setup({
         output: {},
     },
     actors: {
-        // Delegated Inspector work; the runner supplies the implementation.
         player: fromPromise(async () => {
             throw new Error('player actor must be provided by the runner');
         }),
     },
+    guards: {
+        hasInspectionRequest: ({ event }) => event.type === 'BOSS_INTENT' && isNonBlank(event.inspectionRequest),
+        canInterruptTo: ({ context, event }, params) => event.type === 'BOSS_INTERRUPT' && event.targetId === params.targetId && isNonBlank(context.inspectionRequest),
+        canResume: ({ context, event }, params) => {
+            if (event.type !== 'BOSS_REPLY' || !isNonBlank(event.answer))
+                return false;
+            const pending = context.pendingBossQuestion;
+            if (!pending || pending.resumeStateId !== params.stateId)
+                return false;
+            return event.questionId === undefined || event.questionId === pending.questionId;
+        },
+        isCompleted: ({ event }) => terminalOutput(event, 'completed', 'complete') !== undefined,
+        isUnavailable: ({ event }) => terminalOutput(event, 'unavailable', 'unavailable') !== undefined,
+        isBossQuestion: ({ event }) => questionOf(event) !== undefined,
+    },
     actions: {
-        // No-op accepted-outcome marker; the linked runtime consumes these
-        // three string params to publish the accepted-outcome trace.
-        'playbook.acceptedOutcome': (_args, _params) => { },
-        applyEntry: assign({
-            inspectionRequest: ({ event }) => {
-                const value = event.inspectionRequest;
-                return typeof value === 'string' ? value : '';
-            },
-            discussionContext: ({ context, event }) => {
-                const value = event.discussionContext;
-                return typeof value === 'string' ? value : context.discussionContext;
-            },
-            report: () => '',
-            status: () => null,
-            lastError: () => null,
-            pendingBossQuestion: () => null,
-            bossReply: () => null,
+        'playbook.acceptedOutcome': (_args, _params) => undefined,
+        startInspection: assign(({ context, event }) => {
+            if (event.type !== 'BOSS_INTENT')
+                return {};
+            return {
+                inspectionRequest: event.inspectionRequest,
+                discussionContext: typeof event.discussionContext === 'string' ? event.discussionContext : context.discussionContext,
+                status: undefined,
+                report: undefined,
+                pendingBossQuestion: undefined,
+                bossReply: undefined,
+                lastError: undefined,
+            };
         }),
-        recordCompleted: assign({
-            report: ({ event }) => reportOf(event),
-            status: () => 'complete',
+        clearForRestart: assign({
+            status: undefined,
+            report: undefined,
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+            lastError: undefined,
         }),
-        recordUnavailable: assign({
-            report: ({ event }) => reportOf(event),
-            status: () => 'unavailable',
+        rememberCompleted: assign(({ event }) => {
+            const result = terminalOutput(event, 'completed', 'complete');
+            return {
+                status: result?.status,
+                report: result?.report,
+                pendingBossQuestion: undefined,
+                bossReply: undefined,
+            };
         }),
-        setPendingBossQuestion: assign({
-            pendingBossQuestion: ({ event }) => {
-                const output = playerOutputOf(event);
-                const question = output && output.guard === 'needsBossReply' ? output.question : '';
-                return {
+        rememberUnavailable: assign(({ event }) => {
+            const result = terminalOutput(event, 'unavailable', 'unavailable');
+            return {
+                status: result?.status,
+                report: result?.report,
+                pendingBossQuestion: undefined,
+                bossReply: undefined,
+            };
+        }),
+        setPendingBossQuestion: assign(({ event }) => {
+            const question = questionOf(event);
+            const pending = question === undefined
+                ? undefined
+                : {
                     questionId: 'inspecting',
                     resumeStateId: 'inspecting',
-                    sourceItem: 'INSPECT-1',
+                    sourceItem: 'inspect-1',
                     asker: { kind: 'role', roleId: 'inspector' },
                     question,
                 };
-            },
+            return { pendingBossQuestion: pending, bossReply: undefined };
         }),
-        storeBossReply: assign({
-            bossReply: ({ event }) => {
-                const answer = event.answer;
-                return typeof answer === 'string' ? answer : '';
-            },
-        }),
-        clearBossReplyContext: assign({
-            pendingBossQuestion: () => null,
-            bossReply: () => null,
-        }),
-        rememberError: assign({
-            lastError: ({ event }) => normalizeError(event.error),
-        }),
+        rememberBossReply: assign(({ event }) => (event.type === 'BOSS_REPLY' ? { bossReply: event.answer } : {})),
+        clearBossReplyContext: assign({ pendingBossQuestion: undefined, bossReply: undefined }),
         rememberMalformedOutput: assign({
-            lastError: () => ({
-                name: 'MalformedActorOutput',
-                message: 'Inspector returned an unrecognized result.',
-            }),
+            lastError: { name: 'Error', message: 'Inspector returned a malformed result.' },
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
         }),
-        rememberEmptyReply: assign({
-            lastError: () => ({
-                name: 'InvalidBossReply',
-                message: 'BOSS_REPLY carried an empty or whitespace-only answer.',
-            }),
+        rememberPlayerError: assign(({ event }) => ({
+            lastError: normalizeError(event, 'The Inspector call failed or was interrupted.'),
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        })),
+        rememberInvalidReply: assign({
+            lastError: { name: 'Error', message: 'Boss reply was empty or matched no pending question.' },
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
         }),
-    },
-    guards: {
-        hasInspectionRequest: ({ event }) => nonEmptyString(event.inspectionRequest),
-        hasBossReply: ({ event }) => nonEmptyString(event.answer),
-        playerCompleted: ({ event }) => playerOutputOf(event)?.guard === 'completed',
-        playerUnavailable: ({ event }) => playerOutputOf(event)?.guard === 'unavailable',
-        playerNeedsBossReply: ({ event }) => playerOutputOf(event)?.guard === 'needsBossReply',
     },
 }).createMachine({
     id: 'inspect',
-    description: 'Investigate and explain existing material or a running interface without changing the repository.',
-    initial: 'ready',
+    description: 'Investigates and explains existing material or a running interface.',
     context: ({ input }) => ({
-        inspectionRequest: input.inspectionRequest ?? '',
-        discussionContext: input.discussionContext ?? '',
-        report: '',
-        status: null,
-        lastError: null,
-        pendingBossQuestion: null,
-        bossReply: null,
+        inspectionRequest: input?.inspectionRequest,
+        discussionContext: input?.discussionContext ?? '',
+        status: undefined,
+        report: undefined,
+        pendingBossQuestion: undefined,
+        bossReply: undefined,
+        lastError: undefined,
     }),
-    output: ({ context }) => context.status === 'complete'
-        ? { status: 'complete', report: context.report }
-        : { status: 'unavailable', report: context.report },
+    initial: 'ready',
+    on: {
+        BOSS_INTERRUPT: bossInterrupts(['inspecting']),
+    },
+    output: ({ context }) => machineOutput(context),
     states: {
         ready: {
             id: 'ready',
-            description: 'Idle hub awaiting a Boss inspection request.',
+            description: 'Waiting for an inspection request.',
             tags: ['playbook.parked'],
-            meta: {
-                playbook: {
-                    stateId: 'ready',
-                    description: 'Idle hub awaiting a Boss inspection request.',
-                },
-            },
+            meta: { playbook: { stateId: 'ready', description: 'Waiting for an inspection request.' } },
             on: {
-                START: {
-                    guard: 'hasInspectionRequest',
-                    target: 'inspecting',
-                    actions: 'applyEntry',
-                },
+                BOSS_INTENT: { guard: 'hasInspectionRequest', target: 'inspecting', actions: 'startInspection' },
             },
         },
         inspecting: {
             id: 'inspecting',
-            description: 'Inspector investigates the requested material and gives an evidence-based explanation.',
+            description: 'Inspector inspects the requested material and explains the findings.',
             tags: ['playbook.busy'],
             meta: {
                 playbook: {
                     stateId: 'inspecting',
-                    description: 'Inspector investigates the requested material and gives an evidence-based explanation.',
+                    description: 'Inspector inspects the requested material and explains the findings.',
                     role: 'inspector',
                 },
             },
@@ -214,73 +231,53 @@ export const inspectMachine = setup({
                 input: ({ context }) => ({
                     stateId: 'inspecting',
                     role: 'inspector',
-                    sourceItem: 'INSPECT-1',
-                    prompt: INSPECT_1_PROMPT,
+                    sourceItem: 'inspect-1',
+                    prompt: INSPECT_PROMPT,
+                    result: INSPECT_RESULT,
                     inspectionRequest: context.inspectionRequest,
                     discussionContext: context.discussionContext,
-                    ...(context.pendingBossQuestion
+                    ...(context.pendingBossQuestion !== undefined && context.pendingBossQuestion.resumeStateId === 'inspecting'
                         ? { pendingBossQuestion: context.pendingBossQuestion }
                         : {}),
-                    ...(context.bossReply ? { bossReply: context.bossReply } : {}),
-                    result: INSPECT_1_RESULT,
+                    ...(context.bossReply !== undefined ? { bossReply: context.bossReply } : {}),
                 }),
                 onDone: [
                     {
-                        guard: 'playerCompleted',
+                        guard: 'isCompleted',
                         target: 'complete',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
-                                params: {
-                                    source: 'inspecting',
-                                    target: 'complete',
-                                    acceptedOutcome: 'completed',
-                                },
+                                params: { source: 'inspecting', target: 'complete', acceptedOutcome: 'completed' },
                             },
-                            'recordCompleted',
-                            'clearBossReplyContext',
+                            'rememberCompleted',
                         ],
                     },
                     {
-                        guard: 'playerUnavailable',
+                        guard: 'isUnavailable',
                         target: 'unavailable',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
-                                params: {
-                                    source: 'inspecting',
-                                    target: 'unavailable',
-                                    acceptedOutcome: 'unavailable',
-                                },
+                                params: { source: 'inspecting', target: 'unavailable', acceptedOutcome: 'unavailable' },
                             },
-                            'recordUnavailable',
-                            'clearBossReplyContext',
+                            'rememberUnavailable',
                         ],
                     },
                     {
-                        guard: 'playerNeedsBossReply',
+                        guard: 'isBossQuestion',
                         target: 'awaitBossReply',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
-                                params: {
-                                    source: 'inspecting',
-                                    target: 'awaitBossReply',
-                                    acceptedOutcome: 'needsBossReply',
-                                },
+                                params: { source: 'inspecting', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' },
                             },
                             'setPendingBossQuestion',
                         ],
                     },
-                    {
-                        target: 'failed',
-                        actions: ['rememberMalformedOutput', 'clearBossReplyContext'],
-                    },
+                    { target: 'failed', actions: 'rememberMalformedOutput' },
                 ],
-                onError: {
-                    target: 'failed',
-                    actions: ['rememberError', 'clearBossReplyContext'],
-                },
+                onError: { target: 'failed', actions: 'rememberPlayerError' },
             },
         },
         awaitBossReply: {
@@ -294,30 +291,30 @@ export const inspectMachine = setup({
                 },
             },
             on: {
-                BOSS_REPLY: [
-                    {
-                        guard: 'hasBossReply',
-                        target: '#inspecting',
-                        reenter: true,
-                        actions: 'storeBossReply',
-                    },
-                    {
-                        target: '#failed',
-                        actions: ['rememberEmptyReply', 'clearBossReplyContext'],
-                    },
-                ],
+                BOSS_REPLY: [...resumableStates(['inspecting']), { target: 'failed', actions: 'rememberInvalidReply' }],
+                BOSS_INTENT: { guard: 'hasInspectionRequest', target: 'inspecting', actions: 'startInspection' },
+            },
+        },
+        failed: {
+            id: 'failed',
+            description: 'The inspection call failed or was interrupted; no inspection was completed.',
+            tags: ['playbook.parked'],
+            meta: {
+                playbook: {
+                    stateId: 'failed',
+                    description: 'The inspection call failed or was interrupted; no inspection was completed.',
+                },
+            },
+            on: {
+                BOSS_INTENT: { guard: 'hasInspectionRequest', target: 'inspecting', actions: 'startInspection' },
             },
         },
         complete: {
             id: 'complete',
             type: 'final',
-            description: 'The inspection is complete without a repository change.',
+            description: 'The inspection is complete.',
             meta: {
-                playbook: {
-                    stateId: 'complete',
-                    description: 'The inspection is complete without a repository change.',
-                    terminal: 'success',
-                },
+                playbook: { stateId: 'complete', description: 'The inspection is complete.', terminal: 'success' },
             },
         },
         unavailable: {
@@ -329,24 +326,6 @@ export const inspectMachine = setup({
                     stateId: 'unavailable',
                     description: 'The requested inspection could not be completed.',
                     terminal: 'failure',
-                },
-            },
-        },
-        failed: {
-            id: 'failed',
-            description: 'A control error or malformed result interrupted the inspection; awaiting Boss recovery.',
-            tags: ['playbook.parked'],
-            meta: {
-                playbook: {
-                    stateId: 'failed',
-                    description: 'A control error or malformed result interrupted the inspection; awaiting Boss recovery.',
-                },
-            },
-            on: {
-                START: {
-                    guard: 'hasInspectionRequest',
-                    target: 'inspecting',
-                    actions: 'applyEntry',
                 },
             },
         },

@@ -10,6 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import ts from 'typescript';
 
+import { materializeLink } from '../slc/materialize-link.mjs';
+import * as engine from './xstate-runtime.js';
+
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const engineRoot = process.env.PLAYBOOK_MATERIALIZATION_ENGINE ?? packageRoot;
 const cli = join(packageRoot, 'slc/materialize-link.mjs');
@@ -22,7 +25,7 @@ export const fixtureMachine = setup({ actors: { script: fromPromise(async () => 
   states: {
     ready: { id: 'ready', tags: ['playbook.parked'], meta: meta('ready'), on: { BOSS_TASK: { target: 'setup', actions: assign({ bossIntent: ({ event }) => event.bossIntent }) } } },
     setup: { id: 'setup', tags: ['playbook.busy'], meta: meta('setup'), invoke: {
-      src: 'script', input: () => ({ stateId: 'setup', sourceItem: 'FIXTURE-1', command: 'printf materialized > materialized.txt', result: { ok: 'Exit status zero.', failed: 'Exit status nonzero.' } }),
+      src: 'script', input: () => ({ stateId: 'setup', sourceItem: 'FIXTURE-1', command: 'printf materialized > materialized.txt', values: {}, result: { ok: 'Exit status zero.', failed: 'Exit status nonzero.' } }),
       onDone: [{ guard: ({ event }) => event.output.guard === 'ok', target: '${player ? 'work' : 'done'}' }, { target: 'failed' }], onError: 'failed'
     } },
     ${player ? `work: { id: 'work', tags: ['playbook.busy'], meta: meta('work', { role: 'coder' }), invoke: {
@@ -30,26 +33,6 @@ export const fixtureMachine = setup({ actors: { script: fromPromise(async () => 
     } },` : ''}
     failed: { id: 'failed', tags: ['playbook.parked'], meta: meta('failed') },
     done: { id: 'done', type: 'final', meta: meta('done', { terminal: 'success' }) }
-  }
-});\n`;
-}
-
-function runtimeSourceFixture(done: string): string {
-  const playerInput = {
-    stateId: 'work', sourceItem: 'FIXTURE-2', role: 'coder', prompt: 'Review the work.',
-    result: { done, needsBossReply: 'Output shall include `question: <verbatim question>`.' },
-  };
-  return `import { fromPromise, setup } from 'xstate';
-const meta = (stateId, extra = {}) => ({ playbook: { stateId, description: stateId, ...extra } });
-export const fixtureMachine = setup({ actors: { player: fromPromise(async () => ({})) } }).createMachine({
-  id: 'fixture', initial: 'ready', context: {},
-  states: {
-    ready: { tags: ['playbook.parked'], meta: meta('ready'), on: { BOSS_TASK: 'work' } },
-    work: { tags: ['playbook.busy'], meta: meta('work', { role: 'coder' }), invoke: {
-      src: 'player', input: ${JSON.stringify(playerInput)}, onDone: 'done', onError: 'failed'
-    } },
-    failed: { tags: ['playbook.parked'], meta: meta('failed') },
-    done: { type: 'final', meta: meta('done', { terminal: 'success' }) }
   }
 });\n`;
 }
@@ -63,7 +46,7 @@ export const concurrentRoleSets = [['coder', 'reviewer']];
 const meta = (stateId, extra = {}) => ({ playbook: { stateId, description: 'Exact ' + stateId + ' description.', ...extra } });
 const region = (role, working, waiting, complete) => ({ initial: 'working', states: {
   working: { id: working, tags: ['playbook.busy'], meta: meta(working, { role }), invoke: {
-    src: 'player', input: ({ context }) => ({ stateId: working, sourceItem: 'FIXTURE-1', role, prompt: 'Propose <boss-intent>.', bossIntent: context.bossIntent, result: { proposed: 'Proposed.', needsBossReply: 'Output shall include question.' } }),
+    src: 'player', input: ({ context }) => ({ stateId: working, sourceItem: 'FIXTURE-1', role, prompt: 'Propose <boss-intent>.', bossIntent: context.bossIntent, result: { proposed: 'Proposed.', needsBossReply: 'Output shall include \`question: <question>\`.' } }),
     onDone: 'complete', onError: '#failed'
   } },
   waiting: { id: waiting, tags: ['playbook.parked'], meta: meta(waiting), on: { BOSS_REPLY: { target: 'working' } } },
@@ -83,8 +66,37 @@ export const fixtureMachine = setup({ actors: { player: fromPromise(async () => 
 });\n`;
 }
 
+// A nested playbook call between a player and a script, as slc/gears2fsm.md
+// states it: the machine composes the child's text and routes on its output.
+function nestedFixture(): string {
+  return `import { assign, fromPromise, setup } from 'xstate';
+const meta = (stateId, extra = {}) => ({ playbook: { stateId, description: 'Exact ' + stateId + ' description.', ...extra } });
+const actor = fromPromise(async () => ({}));
+export const fixtureMachine = setup({ actors: { player: actor, playbook: actor, script: actor } }).createMachine({
+  id: 'fixture', initial: 'ready', context: () => ({ bossIntent: '', plan: '', verdict: '' }),
+  output: ({ context }) => ({ verdict: context.verdict }),
+  states: {
+    ready: { id: 'ready', tags: ['playbook.parked'], meta: meta('ready'), on: { BOSS_TASK: { target: 'work', actions: assign({ bossIntent: ({ event }) => event.bossIntent }) } } },
+    work: { id: 'work', tags: ['playbook.busy'], meta: meta('work', { role: 'coder' }), invoke: {
+      src: 'player', input: ({ context }) => ({ stateId: 'work', sourceItem: 'fixture-1', role: 'coder', prompt: '> Request: <boss-intent>', bossIntent: context.bossIntent, result: { planned: 'Planned. Output shall include \`plan: <verbatim final text>\`.' } }),
+      onDone: { guard: ({ event }) => event.output.guard === 'planned', target: 'assess', actions: assign({ plan: ({ event }) => event.output.plan }) }, onError: 'failed'
+    } },
+    assess: { id: 'assess', tags: ['playbook.suspended'], meta: meta('assess'), invoke: {
+      src: 'playbook', input: ({ context }) => ({ stateId: 'assess', sourceItem: 'fixture-2', playbookId: 'assessor', text: 'Assess this plan:\\n> ' + context.plan }),
+      onDone: [{ guard: ({ event }) => typeof event.output?.verdict === 'string', target: 'record', actions: assign({ verdict: ({ event }) => event.output.verdict }) }, { target: 'failed' }], onError: 'failed'
+    } },
+    record: { id: 'record', tags: ['playbook.busy'], meta: meta('record'), invoke: {
+      src: 'script', input: ({ context }) => ({ stateId: 'record', sourceItem: 'fixture-3', command: "verdict='<verdict>'\\nprintf %s \\"$verdict\\" > verdict.txt", values: { verdict: context.verdict }, result: { recorded: 'Exit status zero.', failed: 'Exit status nonzero.' } }),
+      onDone: [{ guard: ({ event }) => event.output.guard === 'recorded' && event.output.exitStatus === 0, target: 'done' }, { target: 'failed' }], onError: 'failed'
+    } },
+    failed: { id: 'failed', tags: ['playbook.parked'], meta: meta('failed') },
+    done: { id: 'done', type: 'final', meta: meta('done', { terminal: 'success' }) }
+  }
+});\n`;
+}
+
 function parallelDescriptor(profile: string): Record<string, any> {
-  const outcomes = { proposed: { fields: {}, repositoryDisposition: 'unchanged' }, needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'unchanged' } };
+  const outcomes = { proposed: { fields: {} }, needsBossReply: { fields: { question: 'presentation' } } };
   return {
     ...descriptor(), profile, options: {}, inputMapping: {},
     outcomeAuthority: { governedPlayerStates: { askCoder: outcomes, askReviewer: outcomes } },
@@ -100,7 +112,7 @@ function descriptor(player = true): Record<string, any> {
     inputMapping: { enabled: 'enabled', limit: 'limit' },
     entryEvent: { type: 'BOSS_TASK', textField: 'bossIntent', contextField: 'bossIntent' },
     bossEvents: [], outcomeAuthority: { governedPlayerStates: player ? {
-      work: { done: { fields: {}, repositoryDisposition: 'one-descendant-commit' }, needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'deferred' } },
+      work: { done: { fields: {} }, needsBossReply: { fields: { question: 'presentation' } } },
     } : {} },
     placeholderFields: {}, transitionEventFields: ['bossIntent', 'answer', 'questionId'],
     verbatimPayloadFields: [], resumableStateIds: player ? ['work'] : [], unfinishedFinalStateIds: [], controlContextFields: [],
@@ -183,24 +195,16 @@ describe('optional link materialization integration', () => {
     const result = emit({
       ...descriptor(), profile: 'flat-quoted-relays', options: {}, inputMapping: {},
       outcomeAuthority: { governedPlayerStates: { work: {
-        done: { fields: {}, repositoryDisposition: 'unchanged' },
-        needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'unchanged' },
+        done: { fields: {} },
+        needsBossReply: { fields: { question: 'presentation' } },
       } } },
     });
     expect(result.status, result.stderr).toBe(0);
     execute(`
       import assert from 'node:assert/strict';
-      import { execFileSync } from 'node:child_process';
       import { randomUUID } from 'node:crypto';
-      import { createWorktreeHostCapabilities } from '@sublang/playbook/host-capabilities';
       import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
-      const git = (...args) => execFileSync('git', args, { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
-      git('init', '--quiet');
-      git('add', '.');
-      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Initial fixture');
-      const head = git('rev-parse', 'HEAD');
-      const hostCapabilities = await createWorktreeHostCapabilities({ cwd: process.cwd(), playbookId: 'fixture', requiredRoleIds: ['coder'] });
-      const runtime = createRuntime({ configuredOptions: {}, hostCapabilities });
+      const runtime = createRuntime({});
       const question = 'Promote verified-promotion 1.0.0?\\nPreserve $& and <literal>.';
       const answer = 'Approve exactly 1.0.0.\\nKeep $& and <literal> unchanged.';
       const prompts = [];
@@ -239,10 +243,7 @@ describe('optional link materialization integration', () => {
           assert.equal(calls, 2);
           assert.ok(prompts[1].includes('? ⟶\\n' + question));
           assert.ok(prompts[1].includes('Boss ⟶\\n' + answer));
-          assert.deepEqual(hostCapabilities.effectLedger.snapshot().boundaries.map(boundary => boundary.physicalReceipt.classification), ['unchanged', 'unchanged']);
         }
-        assert.equal(git('rev-parse', 'HEAD'), head);
-        assert.equal(git('status', '--porcelain'), '');
       } finally { await runtime.dispose(); }
     `);
   });
@@ -262,13 +263,6 @@ describe('optional link materialization integration', () => {
       assert.deepEqual([..._internal.RESUMABLE_STATE_IDS], ['work']);
       assert.deepEqual([..._internal.VERBATIM_PAYLOAD_FIELDS], [])
     `);
-    const accepted = readFileSync(out, 'utf8');
-    const incomplete = descriptor();
-    incomplete.resumableStateIds = [];
-    const refused = emit(incomplete);
-    expect(refused.status).toBe(1);
-    expect(refused.stderr).toContain('must be registered in resumableStateIds');
-    expect(readFileSync(out, 'utf8')).toBe(accepted);
   });
 
   it.each(['flat-defaults', 'flat-quoted-relays'])('emits, loads, and type-checks %s with exact metadata and strict options', (profile) => {
@@ -284,7 +278,6 @@ describe('optional link materialization integration', () => {
     const observation = execute(`
       import assert from 'node:assert/strict';
       import createRuntime, { _internal, validateOptions } from ${JSON.stringify(pathToFileURL(out).href)};
-      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
       assert.throws(() => validateOptions(undefined), /enabled.*required/);
       for (const value of [null, [], true, 'x', {enabled: true, stray: 1}, {enabled: true, limit: Infinity}, {enabled: true, cwd: () => {}}]) assert.throws(() => validateOptions(value));
       const nonEnumerable = {};
@@ -304,40 +297,35 @@ describe('optional link materialization integration', () => {
       assert.notEqual(validated, original);
       assert(Object.isFrozen(validated));
       const forbid = () => { throw new Error('unexpected host effect'); };
-      const capabilities = { authority: {}, repository: { runExclusive: forbid, runDeferred: forbid }, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } };
-      const construct = configuredOptions => createRuntime({ configuredOptions, hostCapabilities: capabilities });
+      const construct = createRuntime;
       assert.throws(() => construct({}), /enabled.*required/);
       assert.throws(() => construct({ enabled: 'yes' }), /enabled.*boolean/);
       assert.throws(() => construct({ enabled: true, stray: 1 }), /stray.*declared/);
       assert.throws(() => construct({ enabled: true, limit: Infinity }), /finite|JSON|number/);
-      assert.throws(() => construct({ enabled: true, cwd: 2 }), /cwd.*string/);
+      assert.throws(() => construct({ enabled: true, cwd: '.' }), /cwd.*declared/);
       assert.throws(() => construct({ enabled: true, get limit() { throw new Error('getter ran'); } }), /accessor|data propert/);
-      const options = { enabled: true, limit: 4, cwd: ${JSON.stringify(root)} };
+      const options = { enabled: true, limit: 4 };
       const runtime = construct(options);
       options.enabled = false;
       options.limit = 99;
-      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
+      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0, cwd: ${JSON.stringify(root)},
         roleBindings: { coder: { playerId: 'fixture.coder', promptIdentity: 'Fixture Coder' } },
         ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: async () => {}, emitTelemetry: async () => {} } });
       const saved = runtime.exportSnapshot();
       assert.equal(saved.machine.context.enabled, true);
       assert.equal(saved.machine.context.limit, 4);
-      assert.equal(Object.hasOwn(saved.machine.context, 'cwd'), false);
       await runtime.dispose();
       assert.equal(_internal.composePlayerPrompt({ prompt: 'Perform <boss-intent>.', bossIntent: 'one\\ntwo <other>', result: {} }), 'Perform one\\ntwo <other>.');
       assert.deepEqual([..._internal.RESUMABLE_STATE_IDS], ['work']);
       assert.equal(Object.hasOwn(_internal, 'composeCaptainPrompt'), false);
       console.log(JSON.stringify(createRuntime.compat));
     `);
-    expect(JSON.parse(observation)).toEqual({ artifactSchema: 3, runtimeAbi: 1 });
-    writeFileSync(join(root, 'consumer.ts'), `import createRuntime, { type PlaybookRuntimeOptions, type PlaybookHostCapabilities } from './fixture.playbook.ts';
-const options: PlaybookRuntimeOptions = { enabled: true, limit: 2, cwd: '.' };
-declare const hostCapabilities: PlaybookHostCapabilities;
-createRuntime({ configuredOptions: options, hostCapabilities });
+    expect(JSON.parse(observation)).toEqual({ artifactSchema: 4, runtimeAbi: 1 });
+    writeFileSync(join(root, 'consumer.ts'), `import createRuntime, { type PlaybookRuntimeOptions } from './fixture.playbook.ts';
+const options: PlaybookRuntimeOptions = { enabled: true, limit: 2 };
+createRuntime(options);
 // @ts-expect-error required option is typed
 const missing: PlaybookRuntimeOptions = {};
-// @ts-expect-error authority is required in the construction type
-createRuntime({ configuredOptions: options, hostCapabilities: { repository: hostCapabilities.repository, effectLedger: hostCapabilities.effectLedger } });
 void missing;
 `);
     const checked = spawnSync(process.execPath, [join(packageRoot, 'node_modules/typescript/lib/tsc.js'), '--noEmit', '--allowImportingTsExtensions', '--allowJs', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', '--target', 'ES2022', '--strict', '--skipLibCheck', '--typeRoots', join(packageRoot, 'node_modules/@types'), join(root, 'consumer.ts')], { cwd: root, encoding: 'utf8' });
@@ -386,28 +374,6 @@ void missing;
     `);
   });
 
-  it('preserves the frozen v2 default profile except the explicit public-validator delta', () => {
-    const result = emit();
-    expect(result.status, result.stderr).toBe(0);
-    execute(`
-      import assert from 'node:assert/strict';
-      import { readFileSync } from 'node:fs';
-      import * as engine from '@sublang/playbook/xstate-runtime';
-      import { fixtureMachine as machine } from ${JSON.stringify(pathToFileURL(fsm).href)};
-      import { materializeLink } from ${JSON.stringify(pathToFileURL(join(packageRoot, 'scripts/experiments/materialize-link-v2.mjs')).href)};
-      const expected = materializeLink({ machine, descriptor: ${JSON.stringify(descriptor())}, fsmSpecifier: './fixture.fsm.js', engine });
-      assert.equal(readFileSync(${JSON.stringify(out)}, 'utf8'), expected
-        .replace('function snapshotOptions(value: unknown)', 'export function validateOptions(value: unknown)')
-        .replace('snapshotJsonValue(value,', 'snapshotJsonValue(value === undefined ? {} : value,')
-        .replace('  snapshotOptions,', '  snapshotOptions: validateOptions,')
-        // The verbatim field set is declared once and exposed for the
-        // linked-ownership check, as the maintained modules do.
-        .replace('const UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string> = new Set([]);\\n', 'const UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string> = new Set([]);\\nconst VERBATIM_PAYLOAD_FIELDS: ReadonlySet<string> = new Set([]);\\n')
-        .replace('  verbatimPayloadFields: new Set<string>([]),', '  verbatimPayloadFields: VERBATIM_PAYLOAD_FIELDS,')
-        .replace('  UNFINISHED_FINAL_STATE_IDS,\\n};', '  UNFINISHED_FINAL_STATE_IDS,\\n  VERBATIM_PAYLOAD_FIELDS,\\n};'));
-    `);
-  });
-
   it('validates an absent optional-only slice without runtime construction (compiler-entry-options-4)', () => {
     const value = descriptor();
     value.options.enabled.required = false;
@@ -428,11 +394,10 @@ void missing;
     execute(`
       import assert from 'node:assert/strict';
       import createRuntime, { _internal } from ${JSON.stringify(pathToFileURL(out).href)};
-      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
       const forbid = () => { throw new Error('unexpected host boundary'); };
       const scriptEvents = [];
-      const runtime = createRuntime({ configuredOptions: { enabled: true, cwd: ${JSON.stringify(root)} }, hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } } });
-      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
+      const runtime = createRuntime({ enabled: true });
+      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0, cwd: ${JSON.stringify(root)},
         ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: () => {}, emitTelemetry: ({ topic, payload }) => { if (topic === 'playbook.script') scriptEvents.push(payload); } } });
       const result = await runtime.handleBossInput({ text: 'run script', signal: new AbortController().signal });
       assert.equal(result.outcome, ${JSON.stringify(exitStatus === 0 ? 'terminal' : 'failed')});
@@ -458,12 +423,11 @@ void missing;
     execute(`
       import assert from 'node:assert/strict';
       import createRuntime, { validateOptions } from ${JSON.stringify(pathToFileURL(out).href)};
-      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
       assert.throws(() => validateOptions({}), /enabled.*required/);
       assert.deepEqual(validateOptions({ enabled: true }), { enabled: true });
       const forbid = () => { throw new Error('unexpected host boundary'); };
-      const runtime = createRuntime({ configuredOptions: { enabled: true, cwd: ${JSON.stringify(root)} }, hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } } });
-      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
+      const runtime = createRuntime({ enabled: true });
+      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0, cwd: ${JSON.stringify(root)},
         ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: () => {}, emitTelemetry: () => {} } });
       assert.equal(runtime.exportSnapshot().machine.context.bossIntent, '');
       const text = 'Caller task with <tokens>, $& and 中文';
@@ -525,7 +489,7 @@ void missing;
     }
   });
 
-  it.each(['flat-defaults', 'flat-quoted-relays', 'flat-labelled-relays'])('emits a compiled root parallel state under %s and constructs it with the shared engine', (profile) => {
+  it.each(['flat-defaults', 'flat-quoted-relays', 'flat-labelled-relays'])('emits a compiled root parallel state under %s and runs it as one group on the shared engine', (profile) => {
     const source = parallelFixture();
     writeFileSync(fsm, source);
     const result = emit(parallelDescriptor(profile));
@@ -533,7 +497,7 @@ void missing;
     expect(readFileSync(fsm, 'utf8')).toBe(source);
     const generated = readFileSync(out, 'utf8');
     // Region working leaves are role states under their stable ids, not their
-    // shared local key; the FSM's cohort declaration is left to the engine.
+    // shared local key; the FSM's concurrent roles are left to the engine.
     for (const [stateId, role] of [['askCoder', 'coder'], ['askReviewer', 'reviewer']]) {
       expect(generated).toContain(`"${stateId}": {\n      "role": "${role}",\n      "label": "Exact ${stateId} description."\n    }`);
     }
@@ -542,14 +506,61 @@ void missing;
     execute(`
       import assert from 'node:assert/strict';
       import createRuntime, { _internal } from ${JSON.stringify(pathToFileURL(out).href)};
-      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
       assert.deepEqual([..._internal.RESUMABLE_STATE_IDS], ['askCoder', 'askReviewer']);
       const forbid = () => { throw new Error('unexpected host effect'); };
-      const runtime = createRuntime({ configuredOptions: {}, hostCapabilities: { authority: { concurrentRoleSets: [['coder', 'reviewer']] }, repository: { runExclusive: forbid, runDeferred: forbid, runCohort: forbid }, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } } });
-      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
+      const called = [];
+      const runtime = createRuntime({});
+      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0, cwd: ${JSON.stringify(root)},
         roleBindings: { coder: { playerId: 'fixture.coder', promptIdentity: 'Fixture Coder' }, reviewer: { playerId: 'fixture.reviewer', promptIdentity: 'Fixture Reviewer' } },
-        ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: async () => {}, emitTelemetry: async () => {} } });
+        ports: { callPlayer: async (role) => { called.push(role); return { status: 'ok', finalText: role + ' proposal' }; },
+          callCaptain: forbid, callJudge: async () => '{"guard":"proposed"}', callPlaybook: forbid, emitStatus: async () => {}, emitTelemetry: async () => {} } });
       assert.equal(runtime.exportSnapshot().machine.value, 'ready');
+      const run = await runtime.handleBossInput({ text: 'Pick a design.', signal: new AbortController().signal });
+      assert.equal(run.outcome, 'terminal');
+      assert.deepEqual(called.sort(), ['coder', 'reviewer']);
+      await runtime.dispose();
+    `);
+  });
+
+  it('emits a nested call under flat-labelled-relays and runs it, suspended and resumed, on the shared engine', () => {
+    writeFileSync(fsm, nestedFixture());
+    const result = emit({
+      ...descriptor(), profile: 'flat-labelled-relays', options: {}, inputMapping: {},
+      outcomeAuthority: { governedPlayerStates: { work: { planned: { fields: { plan: 'presentation' } } } } },
+      verbatimPayloadFields: ['plan'], resumableStateIds: [],
+      playerInputExport: 'PlayerInput', omitEmptyRelayLines: [], identityPlaceholders: {},
+    });
+    expect(result.status, result.stderr).toBe(0);
+    execute(`
+      import assert from 'node:assert/strict';
+      import { readFileSync } from 'node:fs';
+      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
+      const forbid = () => { throw new Error('unexpected host effect'); };
+      const sessionId = '89000000-0000-4000-8000-000000000001', childSessionId = '89000000-0000-4000-8000-000000000002';
+      const signal = new AbortController().signal;
+      const prompts = [], calls = [];
+      const runtime = createRuntime({});
+      await runtime.init({ sessionId, playbookId: 'fixture', rootSessionId: sessionId, depth: 0, cwd: ${JSON.stringify(root)},
+        roleBindings: { coder: { playerId: 'fixture.coder', promptIdentity: 'Fixture Coder' } },
+        ports: { callPlayer: async (_role, prompt) => { prompts.push(prompt); return { status: 'ok', finalText: 'Use <verdict>.' }; },
+          callCaptain: forbid, callJudge: async () => '{"guard":"planned"}',
+          callPlaybook: async (request) => { calls.push(request); return { state: 'suspended', childSessionId }; },
+          emitStatus: async () => {}, emitTelemetry: async () => {} } });
+      const suspended = await runtime.handleBossInput({ text: 'one\\ntwo', signal });
+      assert.equal(suspended.outcome, 'suspended');
+      assert(prompts[0].endsWith('> Request: one\\n> two'), prompts[0]);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].playbookId, 'assessor');
+      assert.equal(calls[0].text, 'Assess this plan:\\n> Use <verdict>.');
+      const verdict = "it's \$(touch ran)";
+      const run = await runtime.resumePlaybookCall({ callId: calls[0].callId, signal, result: {
+        status: 'ok', playbookId: 'assessor', childSessionId, output: { verdict },
+        terminal: { stateId: 'finished', kind: 'success', description: 'Assessed.' },
+      } });
+      assert.equal(run.outcome, 'terminal');
+      assert.equal(run.state.stateId, 'done');
+      assert.deepEqual(run.output, { verdict });
+      assert.equal(readFileSync('verdict.txt', 'utf8'), verdict);
       await runtime.dispose();
     `);
   });
@@ -602,36 +613,43 @@ void missing;
     expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
   });
 
-  it('emits an explicitly declared runtime-owned field', () => {
-    writeFileSync(fsm, runtimeSourceFixture('Review complete. Output shall include `runtimeEvidence`.'));
-    const value = descriptor();
-    const outcomes = value.outcomeAuthority.governedPlayerStates.work;
-    outcomes.done = { fields: { runtimeEvidence: 'runtime' }, repositoryDisposition: 'unchanged' };
-    outcomes.needsBossReply.repositoryDisposition = 'unchanged';
+  it('refuses a repository declaration before replacing a target', () => {
+    writeFileSync(out, 'existing target\n');
+    const refusal = (change: (outcomes: Record<string, any>) => void) => {
+      const value = descriptor();
+      change(value.outcomeAuthority.governedPlayerStates.work);
+      const result = emit(value);
+      expect(result.status, result.stderr).toBe(1);
+      return JSON.parse(result.stderr);
+    };
+    expect(refusal((outcomes) => { outcomes.done.repositoryDisposition = 'one-descendant-commit'; })).toEqual({
+      status: 'error', message: 'outcomeAuthority.work.done.repositoryDisposition is not declared',
+    });
+    for (const authority of ['effect', 'runtime']) {
+      expect(refusal((outcomes) => { outcomes.done.fields.latestCommit = authority; })).toEqual({
+        status: 'error', message: 'outcomeAuthority.work.done has an unknown field authority',
+      });
+    }
+    expect(readFileSync(out, 'utf8')).toBe('existing target\n');
+  });
 
-    const result = emit(value);
-    expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(out, 'utf8')).toContain('"runtimeEvidence": "runtime"');
-    const observation = execute(`
-      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
-      console.log(JSON.stringify(createRuntime.compat));
-    `);
-    expect(JSON.parse(observation)).toEqual({ artifactSchema: 3, runtimeAbi: 1 });
+  it('refuses an engine that does not list the emitted schema', () => {
+    expect(() => materializeLink({
+      machine: {}, descriptor: descriptor(), fsmSpecifier: './fixture.fsm.js',
+      engine: { ...engine, SUPPORTED_ARTIFACT_SCHEMAS: [3, 5] },
+    })).toThrow('installed shared engine does not declare schema 4 and a literal ABI');
   });
 
   it('refuses retired descriptor members before replacing a target', () => {
-    writeFileSync(fsm, runtimeSourceFixture('Review complete. Output shall include `origin: <accepted physical boundary ID>`.'));
     const value = descriptor();
     const outcomes = value.outcomeAuthority.governedPlayerStates.work;
-    outcomes.done = { fields: { origin: 'runtime' }, repositoryDisposition: 'unchanged' };
-    outcomes.needsBossReply.repositoryDisposition = 'unchanged';
     writeFileSync(out, 'existing target\n');
 
     const nestedEntry = emit({ ...value, nestedEntryEvent: { type: 'FROM_CALL', textField: 'rawText' } });
     expect(nestedEntry.status, nestedEntry.stderr).toBe(1);
     expect(JSON.parse(nestedEntry.stderr)).toMatchObject({ status: 'error', message: 'descriptor.nestedEntryEvent is not declared' });
 
-    outcomes.done.runtimeFieldSources = { origin: 'acceptedPhysicalBoundaryId' };
+    outcomes.done.runtimeFieldSources = {};
     const fieldSources = emit(value);
     expect(fieldSources.status, fieldSources.stderr).toBe(1);
     expect(JSON.parse(fieldSources.stderr)).toMatchObject({ status: 'error', message: 'outcomeAuthority.work.done.runtimeFieldSources is not declared' });

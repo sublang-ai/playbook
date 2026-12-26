@@ -4,7 +4,8 @@
 // DR-111: converts sessions saved in the schema-7 monolithic and schema-8
 // chunked formats to schema 9. It runs by hand through `playbook sessions
 // upgrade`; the store never loads it. It keeps read-only decoders for the two
-// earlier formats and writes through the schema-9 file layer.
+// earlier formats and writes through the schema-9 file layer. The logical
+// manifest is moved as saved, so a converted session is read as history (DR-128).
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import * as nativeFs from 'node:fs/promises';
@@ -12,7 +13,7 @@ import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertPrivateEntry, mkdirPrivate, needsTightening, renameWithRetry, sameFileIdentity, syncDirectory, tightenPrivateEntry, verifyPrivateEntry } from './private-paths.js';
 import { createSessionFiles, SESSION_STORAGE_VERSION } from './session-files.js';
-import { validateSessionHints, validateSessionManifest } from './portable-codec.js';
+import { EARLIER_MANIFEST_VERSION, EARLIER_SESSION_REASON, earlierManifestAsHistory, validateSessionManifest } from './portable-codec.js';
 import { createCaptainSessionStore, parseSessionHistory, SESSION_ID_PATTERN, validateSessionHistory } from './session-store.js';
 
 const ROOT_NAME = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
@@ -122,22 +123,23 @@ async function exists(path, fs) {
   try { await fs.lstat(path); return true; } catch (error) { if (error?.code === 'ENOENT') return false; throw error; }
 }
 
-// The complete former representation, verified: its logical manifest, the
-// exact replay bytes.
+// The complete former representation, verified: its logical manifest as saved,
+// the history view a store reads from it, and the exact replay bytes.
 async function readFormerSession(sessionsDir, sessionId, rootBytes, fs) {
   const stored = parseJson(rootBytes);
   if (stored?.schemaVersion === 7) {
-    const manifest = validateSessionManifest(stored);
-    if (manifest.sessionId !== sessionId) throw corrupt('manifest identity');
+    const view = validateSessionManifest(earlierManifestAsHistory(stored));
+    if (view.sessionId !== sessionId) throw corrupt('manifest identity');
     const replayPath = join(sessionsDir, `${sessionId}.records.jsonl`);
     const replay = (await exists(replayPath, fs)) ? await readPrivateFile(replayPath, 'former session replay', fs) : Buffer.alloc(0);
-    return { format: 7, manifest, replay };
+    return { format: 7, manifest: stored, view, replay };
   }
   const fields = ['schemaVersion', 'kind', 'sessionId', 'cwd', 'state', 'createdAt', 'updatedAt', 'root'];
   if (!object(stored) || Object.keys(stored).length !== fields.length || fields.some((key) => !own(stored, key)) ||
       stored.kind !== 'captain-session-storage' || stored.sessionId !== sessionId) throw corrupt('bounded root');
   const chunks = legacyChunks(join(sessionsDir, `${sessionId}.chunks`), fs);
-  const manifest = validateSessionManifest(await chunks.readJson(chunks.reference(stored.root)));
+  const manifest = await chunks.readJson(chunks.reference(stored.root));
+  const view = validateSessionManifest(earlierManifestAsHistory(manifest));
   if (['sessionId', 'cwd', 'state', 'createdAt', 'updatedAt'].some((key) => manifest[key] !== stored[key])) throw corrupt('bounded summary differs from its manifest');
   const replayRootPath = join(sessionsDir, `${sessionId}.replay.json`);
   let replay = Buffer.alloc(0);
@@ -165,7 +167,7 @@ async function readFormerSession(sessionsDir, sessionId, rootBytes, fs) {
     if (total !== 0) throw corrupt('replay chain length');
     replay = Buffer.concat(pieces.reverse());
   } else if (manifest.replay.seq > 0) throw corrupt('replay root is missing');
-  return { format: 8, manifest, replay };
+  return { format: 8, manifest, view, replay };
 }
 
 // Tighten-only preparation of the former files, as opening them did. Only
@@ -212,21 +214,6 @@ async function writePrivateBytes(path, bytes, fs) {
   } finally {
     try { await fs.unlink(temporary); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
   }
-}
-
-// Rebinds eligible provider hints to the new manifest. The codec normalizes
-// exact v1 hints to v2, preserving only Captain continuity; unscoped player
-// tokens cannot identify a job. Mismatched sidecars remain ineligible.
-async function rebindHints(sessionsDir, sessionId, formerRoot, manifest, nextManifestBytes, fs) {
-  const path = join(sessionsDir, `${sessionId}.hints.json`);
-  let bytes;
-  try { bytes = await readPrivateFile(path, 'session hints', fs); }
-  catch (error) { if (error?.code === 'ENOENT') return false; throw error; }
-  let hints;
-  try { hints = validateSessionHints(parseJson(bytes), formerRoot, manifest); }
-  catch { return false; }
-  await writePrivateBytes(path, Buffer.from(`${JSON.stringify({ ...hints, checkpointSha256: sha256(nextManifestBytes) })}\n`), fs);
-  return true;
 }
 
 function formerSidecars(sessionId, format) {
@@ -290,7 +277,10 @@ async function convertSession({ sessionsDir, sessionId, store, fs, dryRun }) {
     let receipt;
     try { receipt = await readReceipt(receiptPath, fs); }
     catch (error) { return result('failed', message(error)); }
-    if (receipt?.complete !== false) return result('skipped', 'already schema 9');
+    if (receipt?.complete !== false) {
+      const earlier = parseJson(rootBytes).manifest?.schemaVersion === EARLIER_MANIFEST_VERSION;
+      return result('skipped', earlier ? EARLIER_SESSION_REASON : 'already schema 9');
+    }
     if (receipt.manifestSha256 !== sha256(rootBytes)) return result('failed', 'session changed after its conversion switched');
     resuming = true;
   } else if (schemaVersion !== 7 && schemaVersion !== 8) {
@@ -324,8 +314,6 @@ async function convertSession({ sessionsDir, sessionId, store, fs, dryRun }) {
       const current = await readPrivateFile(rootPath, 'session root', fs);
       if (sha256(current) !== receipt.manifestSha256) throw new Error('session changed after its conversion switched');
       await retireFormerFiles(sessionsDir, sessionId, receipt.formerSchema, backup, fs);
-      const manifest = (await files.decodeManifest(current)).manifest;
-      await rebindHints(sessionsDir, sessionId, formerRoot, manifest, current, fs);
       await writePrivateBytes(receiptPath, Buffer.from(`${JSON.stringify({ ...receipt, complete: true })}\n`), fs);
       outcome = result('converted', 'finished an interrupted conversion');
     } else {
@@ -350,7 +338,7 @@ async function convertSession({ sessionsDir, sessionId, store, fs, dryRun }) {
         throw new Error('converted session differs from its former representation');
       }
       const validation = await validateSessionHistory({
-        sessionId, manifest: decoded.manifest, history: { ...history, missing: read.absent, bound: read.bound },
+        sessionId, manifest: former.view, history: { ...history, missing: read.absent, bound: read.bound },
         openAsset: (reference) => store.openAsset(sessionId, reference),
       });
       if (!validation.integrityValid) throw corrupt(validation.reasons.join('; '));
@@ -372,7 +360,6 @@ async function convertSession({ sessionsDir, sessionId, store, fs, dryRun }) {
       if (!(await readPrivateFile(rootPath, 'session root', fs)).equals(formerRoot)) throw new Error('session changed during its conversion');
       await files.replaceManifest(bytes);
       await retireFormerFiles(sessionsDir, sessionId, former.format, backup, fs);
-      await rebindHints(sessionsDir, sessionId, formerRoot, former.manifest, bytes, fs);
       await writePrivateBytes(receiptPath, Buffer.from(`${JSON.stringify({ v: 1, sessionId, formerSchema: former.format, formerRootSha256: sha256(formerRoot), manifestSha256: sha256(bytes), complete: true })}\n`), fs);
       outcome = result('converted');
     }

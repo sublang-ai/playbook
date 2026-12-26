@@ -1,14 +1,11 @@
 import { type Captain, type CaptainSession, type TuningSelection } from '@sublang/cligent/tmux-play';
-import { type RepositoryEntryMap } from './registry-repository-entry.js';
-import type { RepositoryCapability } from './host-capabilities.js';
 export { isUltracodeSupported } from './ultracode.js';
 import type { Effort, ModelDiscovery, PermissionPolicy } from '@sublang/cligent';
-import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookDeliveryRecord, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
+import type { JsonValue, PlaybookDeliveryRecord, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
 import { type CaptainControllerPort } from '../captain.playbook/captain.playbook.js';
 import type { PlaybookSummaryPolicy } from '../../code/playbooks/code/code.playbook/code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import type { SessionAssetRef } from './session-assets.js';
-import { type DeliveryProjection, type ReportedEvidence } from './ledger-facts.js';
 import { type RunRecordRead } from './run-record.js';
 interface SessionAgent {
     /** Mutable next-turn execution capability; never structural identity. */
@@ -41,53 +38,33 @@ interface PlayerLedgerEntry {
 type DeepReadonly<T> = T extends (...args: never[]) => unknown ? T : T extends readonly (infer Element)[] ? readonly DeepReadonly<Element>[] : T extends object ? {
     readonly [Key in keyof T]: DeepReadonly<T[Key]>;
 } : T;
-export interface PlaybookCaptainUnresolvedEffect {
-    readonly classification: 'one-descendant-commit' | 'multiple-commits' | 'rewritten-or-non-descendant' | 'worktree-only-change' | 'concurrent-or-foreign-change' | 'observation-ambiguous' | 'incomplete';
-    readonly baselineHead: string;
-    readonly afterHead?: string;
-    readonly commitOid?: string;
-}
-interface PlaybookCaptainUnresolvedEffectSettlementInput {
-    readonly rootPlaybookId: string;
-    readonly unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[];
-}
 type SnapshotAgentEnvelope = DeepReadonly<Omit<SessionAgent, TuningKey | 'browser' | 'skills'>>;
 type PlayerLedgerSnapshotEntry = DeepReadonly<PlayerLedgerEntry>;
-interface SavedDeliveryScope {
-    readonly scopeId: string;
-    /** This frame's bound call relays the next frame in the saved path. */
-    readonly relay?: true;
-}
 export interface ProgressChange {
-    priorDelivery?: {
-        readonly ownerSessionId: string;
-        readonly path: readonly SavedDeliveryScope[];
-    };
     snapshot?: PlaybookCaptainShellSnapshot | null;
-    step?: Pick<PlaybookStepRecord, 'id' | 'stateId' | 'result' | 'exchange'> & {
+    step?: Pick<PlaybookStepRecord, 'id' | 'stateId' | 'result' | 'reply' | 'backgroundTasks' | 'exchange'> & {
         kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer';
         runtimeSessionId: string;
         playbookId: string;
+        /** The player whose reply this step saved. */
         workerEvidence?: {
-            boundaryId: string;
             playerId: string;
         };
     };
 }
 export interface InterruptedReport {
     text: string;
-    delivery?: DeliveryProjection;
     /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
     investigation?: {
         readonly rootSessionId: string;
         readonly diagnosis?: string;
         readonly failure?: string;
     };
-    effects: readonly PlaybookCaptainUnresolvedEffect[];
     retentionUpdates?: readonly PlaybookCaptainRetentionUpdate[];
-    unresolvedEffects?: readonly PlaybookCaptainUnresolvedEffect[];
 }
 export interface PlaybookCaptainDeps {
+    /** The session's working directory, absolute, given to every run whatever the process's own. */
+    cwd: string;
     /** The host's adapter catalog in the same working directory as its players. */
     discoverModels?: (adapter: string, signal: AbortSignal) => Promise<ModelDiscovery>;
     presentTerminalOutputFor?: string;
@@ -112,7 +89,6 @@ export interface PlaybookCaptainDeps {
     };
     loadModule?: (specifier: string) => Promise<unknown>;
     createSessionId?: () => string;
-    hostCapabilities?: Readonly<Record<string, Omit<PlaybookHostConstructionCapabilities, 'preparePlayerEntry'>>>;
     createCaptainRuntime?: (options: {
         readonly enabledPlaybooks: readonly {
             readonly id: string;
@@ -121,73 +97,29 @@ export interface PlaybookCaptainDeps {
         }[];
         readonly controller: CaptainControllerPort;
     }) => PlaybookRuntime;
-    unresolvedEffectSettlement?: {
-        begin(input: PlaybookCaptainUnresolvedEffectSettlementInput): Promise<void>;
-        complete(input: PlaybookCaptainUnresolvedEffectSettlementInput): Promise<void>;
-    };
-}
-/** Live, artifact-typed host facilities supplied outside configured options. */
-export interface PlaybookHostConstructionCapabilities {
-    readonly authority: {
-        readonly playbookId: string;
-        readonly artifactSchema: 3;
-        readonly cwd: string;
-        readonly sessionId: string;
-        readonly leaseOwnerToken: string;
-        readonly canonicalWorktree: {
-            readonly worktree: string;
-            readonly gitDir: string;
-        };
-        readonly requiredRoleIds: readonly string[];
-        readonly concurrentRoleSets: readonly (readonly string[])[];
-    };
-    readonly repository: {
-        readonly identity: {
-            readonly worktree: string;
-            readonly gitDir: string;
-        };
-        readonly prepareEntry?: RepositoryCapability['prepareEntry'];
-        readonly observe: (options?: unknown) => Promise<unknown>;
-        readonly acquire: (options?: unknown) => Promise<unknown>;
-        readonly runExclusive: (options: unknown) => Promise<unknown>;
-        readonly runCohort: (options: unknown) => Promise<unknown>;
-        readonly runDeferred: (options: unknown) => Promise<unknown>;
-    };
-    readonly effectLedger: {
-        readonly snapshot: () => PlaybookEffectLedger;
-        readonly writeAhead: (commands: PlaybookEffectLedgerCommandBatch) => Promise<PlaybookEffectLedger>;
-    };
-    readonly preparePlayerEntry?: (entry: {
-        readonly sourceStateId: string;
-        readonly signal: AbortSignal;
-    }) => Promise<void>;
 }
 export type PlaybookCaptainRuntimeProfile = {
     readonly kind: 'shared-factory';
     readonly compat: {
-        readonly artifactSchema: 3;
+        readonly artifactSchema: 4;
         readonly runtimeAbi: number;
     };
 } | {
     readonly kind: 'bespoke';
-    readonly artifactSchema: 3;
+    readonly artifactSchema: 4;
 };
-interface PlaybookCaptainRegistryEntryBase {
+export interface PlaybookCaptainRegistryEntry {
     id: string;
     command: string;
     intent: string;
     runtimeProfile: PlaybookCaptainRuntimeProfile;
     requiredRoleIds: readonly string[];
     concurrentRoleSets: readonly (readonly string[])[];
-    repositoryEntry?: RepositoryEntryMap;
     summaryPolicy?: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): unknown;
+    artifactSchema: 4;
+    createRuntime(configuredOptions: unknown): PlaybookRuntime;
 }
-export interface PlaybookCaptainRegistryEntryV3 extends PlaybookCaptainRegistryEntryBase {
-    artifactSchema: 3;
-    createRuntime(configuredOptions: unknown, hostCapabilities: PlaybookHostConstructionCapabilities): PlaybookRuntime;
-}
-export type PlaybookCaptainRegistryEntry = PlaybookCaptainRegistryEntryV3;
 type PlaybookCaptainConversationSnapshot = {
     readonly kind: 'unopened';
 } | {
@@ -221,15 +153,7 @@ export interface PlaybookCaptainFrameSnapshot {
     readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
 }
 interface PlaybookCaptainShellSnapshotFields {
-    readonly schemaVersion: 4;
-    readonly effectLedger: DeepReadonly<PlaybookEffectLedger>;
-    /**
-     * DR-115 §3: the evidence, by kind, whose facts a settled reply carried.
-     * The validator reads a snapshot from a release before it, which held
-     * `presentedEffectPrefix` or neither, into this member (CAPTAIN-41).
-     */
-    /** DR-115 §3: the identities of reported evidence, each kind kept apart. */
-    readonly reportedEvidence: ReportedEvidence;
+    readonly schemaVersion: 5;
     readonly captain: {
         readonly sessionId: string;
         readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
@@ -261,7 +185,6 @@ type PlaybookCaptainShellSnapshotValue = PlaybookCaptainShellSnapshotFields & ({
     readonly mode: 'engaged.parked';
     /** Root-to-leaf engagement order. */
     readonly frames: readonly PlaybookCaptainFrameSnapshot[];
-    readonly retainedEffectReconciliation?: PlaybookCaptainRetainedEffectReconciliation;
     readonly pendingBossQuestions?: JsonValue;
     /** DR-063 §2: the parked failure's cause travels with its error. */
     readonly lastError?: {
@@ -274,18 +197,9 @@ export type PlaybookCaptainShellSnapshot = DeepReadonly<PlaybookCaptainShellSnap
 export interface PlaybookCaptainRetainedGeneration {
     /** Private to this Captain session, never part of portable recovery. */
     readonly playerResumeTokens?: Readonly<Record<string, string>>;
-    /** Repository-effect checkpoint reflected by the retained machine state. */
-    readonly effectLedger: DeepReadonly<PlaybookEffectLedger>;
     readonly frames: readonly PlaybookCaptainFrameSnapshot[];
-    readonly retainedEffectReconciliation?: {
-        readonly sourceGenerationId: string;
-    };
     /** Boss-facing description published for the retained root state, if any. */
     readonly rootStateDescription?: string;
-}
-interface PlaybookCaptainRetainedEffectReconciliation {
-    readonly sourceGenerationId: string;
-    readonly checkpoint: DeepReadonly<PlaybookEffectLedger>;
 }
 export type PlaybookCaptainRetentionUpdate = {
     readonly kind: 'retain';
@@ -298,14 +212,13 @@ export type PlaybookCaptainRetentionUpdate = {
 export interface PlaybookCaptainSettlement {
     readonly snapshot: PlaybookCaptainShellSnapshot;
     readonly retentionUpdates: readonly PlaybookCaptainRetentionUpdate[];
-    readonly unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[];
 }
 /** tmux and headless front ends share this one durable Captain shell API. */
 export interface PlaybookCaptainShell extends Captain {
     /** Bind already-owned evidence to the next visible Boss turn without changing its text. */
     setTurnAttachments(references: readonly SessionAssetRef[]): void;
     recordMediaEvidence(reference: SessionAssetRef, runtimeSessionId?: string): void;
-    installRetainedGenerations(generations: Readonly<Record<string, PlaybookCaptainRetainedGeneration>>, reported?: PlaybookCaptainShellSnapshot['reportedEvidence']): Promise<void>;
+    installRetainedGenerations(generations: Readonly<Record<string, PlaybookCaptainRetainedGeneration>>): Promise<void>;
     exportSnapshot(): PlaybookCaptainShellSnapshot | undefined;
     exportSettlement(): PlaybookCaptainSettlement | undefined;
     restore(session: CaptainSession, snapshot: PlaybookCaptainShellSnapshot): Promise<void>;
@@ -361,37 +274,27 @@ type DescribePlaybook = (playbookId: string) => string;
  */
 declare function failureStatement(subject: string, failure: RecordedFailure | undefined, describePlaybook?: DescribePlaybook, speakable?: Speakable): string;
 /**
- * The three kinds of statement a report the shell says holds (CAPTAIN-69):
- * a listed fact, a numbered unresolved-effect entry, and the `Failure:` line.
+ * The two kinds of statement a report the shell says holds (CAPTAIN-69): a
+ * listed fact and the failure line.
  */
-type StatementKind = 'fact' | 'entry' | 'failure';
+type StatementKind = 'fact' | 'failure';
 /** A statement the report assembly weighs. */
 interface BossStatement {
     readonly text: string;
     /** Its kind, which decides what may drop it; a fact where absent. */
     readonly kind?: StatementKind;
-    /** The reason a `Failure:` line states (CAPTAIN-67). */
+    /** The reason a failure line states (CAPTAIN-67). */
     readonly reason?: string;
 }
 /** The statements of `statements` that stay, as CAPTAIN-69 assembles them. */
 declare function bossReport(statements: readonly (string | BossStatement)[], reasons?: Iterable<string>): string[];
-export declare function assertPlaybookCaptainUnresolvedEffects(value: unknown): readonly PlaybookCaptainUnresolvedEffect[];
 /** Validate, detach, and freeze one untrusted shell snapshot. */
 export declare function assertPlaybookCaptainShellSnapshot(value: unknown): PlaybookCaptainShellSnapshot;
-export type PlaybookCaptainUnresolvedEffectReference = {
-    readonly kind: 'boundary';
-    readonly boundaryId: string;
-} | {
-    readonly kind: 'logical-operation';
-    readonly operationId: string;
-};
-export declare const projectUnresolvedEffects: (ledger: PlaybookEffectLedger, references: readonly PlaybookCaptainUnresolvedEffectReference[]) => readonly PlaybookCaptainUnresolvedEffect[];
-export declare function createPlaybookCaptainShell(options: unknown, deps?: PlaybookCaptainDeps): PlaybookCaptainShell;
+export declare function createPlaybookCaptainShell(options: unknown, deps: PlaybookCaptainDeps): PlaybookCaptainShell;
 export declare const _internal: {
     failureStatement: typeof failureStatement;
     bossReport: typeof bossReport;
     RUNTIME_REASON_PHRASES: Readonly<Record<string, string>>;
-    LABELLED_RUNTIME_REASONS: readonly (readonly [RegExp, string])[];
     INVESTIGATION_INSTRUCTION: readonly string[];
     PREPARATION_RECORD_LINE: string;
 };

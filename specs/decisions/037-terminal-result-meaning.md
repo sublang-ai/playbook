@@ -7,7 +7,7 @@
 
 Accepted (2026-08-26); revised (2026-12-10).
 Amends [DR-035](035-truthful-terminal-meaning.md).
-Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-124](124-a-finished-run-reports-its-own-result.md).
+Amended by [DR-124](124-a-finished-run-reports-its-own-result.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -30,8 +30,8 @@ Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-124](12
 
 3. **Control capabilities remain independent.**
    The result field supplies only the terminal outcome already computed by the runtime and creates no action, idempotency, mid-run inspection, telemetry, or snapshot contract.
-   A runtime's `describe`/`apply` pair, including the unresolved-effect controls of [DR-040](040-outcome-authority-effect-reconciliation.md), creates no alternate terminal-meaning authority.
-   `terminal` is reserved for reached authored final states; the distinct `unresolved-effect` variant of [DR-040](040-outcome-authority-effect-reconciliation.md) carries neither `stateDescription` nor output.
+   A runtime's `describe`/`apply` pair creates no alternate terminal-meaning authority.
+   `terminal` is reserved for reached authored final states.
 
 Considered and rejected: requiring the control-surface pair solely for terminal meaning — terminal meaning needs no action semantics, and a runtime without the pair still publishes it.
 Considered and rejected: adding descriptions to `PlaybookState`, telemetry, or durable snapshots — that would broaden every state boundary to solve a terminal-only gap.
@@ -41,4 +41,4 @@ Considered and rejected: deriving meaning from `PlaybookRunResult.output` — ma
 
 - A DECIDE root tells Boss the meaning of the particular terminal it reached, including when the design can proceed with findings.
 - Existing external runtimes remain source-compatible because the result member is optional and the shell retains its truthful fallbacks.
-- Every maintained runtime uses the same terminal-result channel without treating unresolved-effect actions as terminal authority.
+- Every maintained runtime uses the same terminal-result channel.

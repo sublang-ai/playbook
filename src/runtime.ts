@@ -30,8 +30,6 @@ export interface PlayerResult {
 
 export interface PlayerCallOptions {
   resume: string | false;
-  /** Complete task and clarification context if the host must start fresh. */
-  freshPrompt?: string;
   /** This fresh selection recovers a logical call with a prior exchange. */
   continuedCall?: true;
 }
@@ -78,30 +76,12 @@ export type JsonValue =
 // unrecognized failure is `runtime-defect` carrying its message as `reason` —
 // so a host catalogue is complete exactly when it covers this list.
 export const PLAYBOOK_FAILURE_CODES = [
-  'commit-missing',
-  'commit-residual',
-  'pre-existing-lost',
-  'commits-more-than-one',
-  'history-rewritten',
-  'foreign-change',
-  'observation-unstable',
-  'attribution-ambiguous',
-  'receipt-missing',
-  'repository-entry-failed',
   'judge-failed',
   'no-outcome',
   'player-failed',
   'aborted',
   'child-failed',
   'runtime-defect',
-] as const;
-
-const REPOSITORY_ENTRY_FAILURE_PHASES = [
-  'resolve',
-  'claim',
-  'init',
-  'root',
-  'target',
 ] as const;
 
 /**
@@ -119,20 +99,6 @@ export type PlaybookNoOutcomeReply =
 
 export type PlaybookFailureCode = (typeof PLAYBOOK_FAILURE_CODES)[number];
 
-/** The bounded path lists one failure code's evidence may carry (DR-063 §1). */
-export interface PlaybookFailurePaths {
-  /** Paths changed in the worktree that no commit carries. */
-  readonly uncommitted?: readonly string[];
-  /** Pre-existing baseline paths the call changed before committing. */
-  readonly altered?: readonly string[];
-  /** Pre-existing baseline paths whose content is nowhere. */
-  readonly lost?: readonly string[];
-  /** Paths whose entry differs or is missing on either side. */
-  readonly changed?: readonly string[];
-  /** Paths omitted from the lists above by the 32-path bound. */
-  readonly truncated?: number;
-}
-
 /** The bounded error record a failure cause may carry (DR-063 §1). */
 export interface PlaybookFailureErrorEvidence {
   readonly name: string;
@@ -141,14 +107,6 @@ export interface PlaybookFailureErrorEvidence {
 
 /** The closed evidence object of one failure cause (DR-063 §1). */
 export interface PlaybookFailureEvidence {
-  readonly required?: PlaybookRepositoryDisposition;
-  readonly observed?: PlaybookRepositoryReceipt['classification'];
-  readonly baselineHead?: string;
-  readonly afterHead?: string;
-  readonly commitOid?: string;
-  readonly paths?: PlaybookFailurePaths;
-  /** `repository-entry-failed`: the phase where preparation failed. */
-  readonly phase?: (typeof REPOSITORY_ENTRY_FAILURE_PHASES)[number];
   readonly reason?: string;
   /** `no-outcome`: what the call's last reply was. */
   readonly reply?: PlaybookNoOutcomeReply;
@@ -164,9 +122,8 @@ export interface PlaybookFailureEvidence {
 
 /**
  * Why a parked workflow failed (DR-063 §1): one code from the closed list and
- * the closed evidence object that code names. Evidence holds repository paths,
- * dispositions, classifications, and revision identities only — never file
- * content, player prose, or internal call and session identities.
+ * the closed evidence object that code names. Evidence never holds file content,
+ * player prose, or an internal call or session identity.
  */
 export interface PlaybookFailureCause {
   readonly code: PlaybookFailureCode;
@@ -180,87 +137,21 @@ const FAILURE_EVIDENCE_MEMBERS: Readonly<
     {
       readonly required: readonly string[];
       readonly optional: readonly string[];
-      readonly paths: readonly (keyof PlaybookFailurePaths)[];
     }
   >
 > = {
-  'commit-missing': {
-    required: ['required', 'observed', 'baselineHead', 'afterHead', 'paths'],
-    optional: [],
-    paths: ['uncommitted'],
-  },
-  'commit-residual': {
-    required: ['required', 'observed', 'baselineHead', 'afterHead', 'paths'],
-    optional: ['commitOid'],
-    paths: ['uncommitted', 'altered'],
-  },
-  'pre-existing-lost': {
-    required: ['required', 'observed', 'baselineHead', 'paths'],
-    optional: ['afterHead'],
-    paths: ['lost'],
-  },
-  'commits-more-than-one': {
-    required: ['required', 'observed', 'baselineHead', 'afterHead'],
-    optional: [],
-    paths: [],
-  },
-  'history-rewritten': {
-    required: ['required', 'observed', 'baselineHead', 'afterHead'],
-    optional: [],
-    paths: [],
-  },
-  'foreign-change': {
-    required: ['required', 'observed', 'baselineHead', 'afterHead', 'paths'],
-    optional: [],
-    paths: ['changed'],
-  },
-  'observation-unstable': {
-    required: ['required', 'observed', 'baselineHead'],
-    optional: [],
-    paths: [],
-  },
-  'attribution-ambiguous': {
-    required: ['required', 'observed', 'baselineHead'],
-    optional: ['afterHead'],
-    paths: [],
-  },
-  'receipt-missing': { required: ['baselineHead'], optional: [], paths: [] },
-  'repository-entry-failed': {
-    required: ['phase', 'reason'],
-    optional: [],
-    paths: [],
-  },
-  'judge-failed': { required: ['reason'], optional: ['error'], paths: [] },
-  'no-outcome': { required: ['reply'], optional: ['account'], paths: [] },
+  'judge-failed': { required: ['reason'], optional: ['error'] },
+  'no-outcome': { required: ['reply'], optional: ['account'] },
   'player-failed': {
     required: ['roleId', 'error'],
     optional: ['playerId', 'errorCode'],
-    paths: [],
   },
-  aborted: { required: [], optional: [], paths: [] },
-  'child-failed': { required: ['playbookId'], optional: ['cause'], paths: [] },
-  'runtime-defect': { required: ['reason'], optional: [], paths: [] },
+  aborted: { required: [], optional: [] },
+  'child-failed': { required: ['playbookId'], optional: ['cause'] },
+  'runtime-defect': { required: ['reason'], optional: [] },
 };
 
-const FAILURE_PATH_LIMIT = 32;
 const FAILURE_CAUSE_DEPTH_LIMIT = 4;
-
-const REPOSITORY_DISPOSITIONS: readonly PlaybookRepositoryDisposition[] = [
-  'unchanged',
-  'one-descendant-commit',
-  'deferred',
-];
-
-const RECEIPT_CLASSIFICATIONS: readonly PlaybookRepositoryReceipt['classification'][] =
-  [
-    'unchanged',
-    'one-descendant-commit',
-    'multiple-commits',
-    'rewritten-or-non-descendant',
-    'worktree-only-change',
-    'concurrent-or-foreign-change',
-    'observation-ambiguous',
-  ];
 
 function failureCauseRecord(
   value: unknown,
@@ -283,55 +174,6 @@ function failureCauseString(value: unknown, path: string): string {
     throw new TypeError(`${path} must be a nonempty string`);
   }
   return value;
-}
-
-function failureCausePathList(value: unknown, path: string): readonly string[] {
-  if (!Array.isArray(value)) throw new TypeError(`${path} must be an array`);
-  if (value.length > FAILURE_PATH_LIMIT) {
-    throw new TypeError(`${path} must hold at most ${FAILURE_PATH_LIMIT} paths`);
-  }
-  const paths = value.map((entry, index) =>
-    failureCauseString(entry, `${path}[${index}]`),
-  );
-  for (const [index, entry] of paths.entries()) {
-    if (index > 0 && !(paths[index - 1]! < entry)) {
-      throw new TypeError(`${path} must be sorted and free of duplicates`);
-    }
-  }
-  return Object.freeze(paths);
-}
-
-function failureCausePaths(
-  value: unknown,
-  admitted: readonly (keyof PlaybookFailurePaths)[],
-  path: string,
-): PlaybookFailurePaths {
-  const record = failureCauseRecord(value, path);
-  const allowed = new Set<string>([...admitted, 'truncated']);
-  for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) {
-      throw new TypeError(`${path} must not carry ${JSON.stringify(key)}`);
-    }
-  }
-  const paths: Record<string, unknown> = {};
-  for (const member of admitted) {
-    if (!Object.hasOwn(record, member)) {
-      throw new TypeError(`${path}.${member} is required`);
-    }
-    paths[member] = failureCausePathList(record[member], `${path}.${member}`);
-  }
-  if (Object.hasOwn(record, 'truncated')) {
-    const truncated = record.truncated;
-    if (
-      typeof truncated !== 'number' ||
-      !Number.isSafeInteger(truncated) ||
-      truncated <= 0
-    ) {
-      throw new TypeError(`${path}.truncated must be a positive integer`);
-    }
-    paths.truncated = truncated;
-  }
-  return Object.freeze(paths) as PlaybookFailurePaths;
 }
 
 function failureCauseErrorEvidence(
@@ -397,37 +239,13 @@ function validateFailureCause(
     }
     const memberValue = evidenceRecord[member];
     const memberPath = `${path}.evidence.${member}`;
-    if (member === 'required') {
-      if (!REPOSITORY_DISPOSITIONS.includes(memberValue as never)) {
-        throw new TypeError(`${memberPath} must be a repository disposition`);
-      }
-      evidence[member] = memberValue;
-    } else if (member === 'observed') {
-      if (!RECEIPT_CLASSIFICATIONS.includes(memberValue as never)) {
-        throw new TypeError(`${memberPath} must be a receipt classification`);
-      }
-      evidence[member] = memberValue;
-    } else if (member === 'phase') {
-      if (!REPOSITORY_ENTRY_FAILURE_PHASES.includes(memberValue as never)) {
-        throw new TypeError(
-          `${memberPath} must be one of ${REPOSITORY_ENTRY_FAILURE_PHASES.join(', ')}`,
-        );
-      }
-      evidence[member] = memberValue;
-    } else if (member === 'reason' && code === 'repository-entry-failed') {
-      if (typeof memberValue !== 'string' || memberValue.trim().length === 0) {
-        throw new TypeError(`${memberPath} must be a nonblank string`);
-      }
-      evidence[member] = memberValue;
-    } else if (member === 'reply') {
+    if (member === 'reply') {
       if (!PLAYBOOK_NO_OUTCOME_REPLIES.includes(memberValue as never)) {
         throw new TypeError(
           `${memberPath} must be one of ${PLAYBOOK_NO_OUTCOME_REPLIES.join(', ')}`,
         );
       }
       evidence[member] = memberValue;
-    } else if (member === 'paths') {
-      evidence[member] = failureCausePaths(memberValue, spec.paths, memberPath);
     } else if (member === 'error') {
       evidence[member] = failureCauseErrorEvidence(memberValue, memberPath);
     } else if (member === 'cause') {
@@ -492,13 +310,10 @@ export interface PlaybookChildDelivery extends PlaybookPendingCall {
 // DR-031 §5: complete durable identity for one nested call whose start
 // boundary has already been published and whose child remains suspended.
 // `turnId` is absent when the call was opened outside a Boss-turn boundary.
-// A schema-3 runtime adds the effect-ledger prefix captured before the causal
-// public boundary; null records that the prefix could not be observed.
 export interface PlaybookSuspendedCall extends PlaybookPendingCall {
   stateId: string;
   text: string;
   turnId?: number;
-  effectBoundaryPrefixSequence?: number | null;
 }
 
 export interface PlaybookCallRequest {
@@ -547,7 +362,6 @@ export type PlaybookCallStart =
 
 export type PlaybookRunResult =
   | { outcome: 'quiescent' | 'no-action'; state: PlaybookState }
-  | { outcome: 'unresolved-effect'; state: PlaybookState }
   | {
       outcome: 'failed' | 'aborted';
       state: PlaybookState;
@@ -567,16 +381,11 @@ export type PlaybookRunResult =
     };
 
 export interface PlaybookPorts {
-  /** Acknowledge the durable start before work and its result before transition. */
-  recordStep?(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>;
   /**
-   * Acknowledge a position alone, no step started: the runtime saves the
-   * position a player exchange starts from before its host admits it, the
-   * exchange's step being recorded only once admitted (call-continuation-16).
+   * Acknowledge the durable start, and the position it starts from, before
+   * work, a player's reply before its judgment and the result before transition.
    */
-  recordPosition?(position: PlaybookRuntimeSnapshot): Promise<void>;
-  /** Acknowledge an unavailable position before effect admission, with no step started. */
-  recordUnavailablePosition?(): Promise<void>;
+  recordStep?(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>;
   callPlayer(
     roleId: string,
     prompt: string,
@@ -607,6 +416,8 @@ export interface PlaybookSession {
   parentSessionId?: string;
   parentCallId?: string;
   depth: number;
+  /** The absolute folder the session works in; required where the playbook runs a command. */
+  cwd?: string;
   roleBindings?: Readonly<Record<string, PlaybookRoleBinding>>;
   playerSessions?: PlayerSessionStore;
   ports: PlaybookPorts;
@@ -669,200 +480,6 @@ export interface PlaybookPendingBossQuestion {
   sourceItem?: string;
 }
 
-/** One repository disposition declared by a governed outcome arm (DR-040). */
-export type PlaybookRepositoryDisposition =
-  | 'unchanged'
-  | 'one-descendant-commit'
-  | 'deferred';
-
-/** A detached Git-visible repository observation owned by the effect ledger. */
-export interface PlaybookRepositoryObservation {
-  readonly worktree: string;
-  readonly gitDir: string;
-  readonly head: string;
-  /**
-   * The branch HEAD names, absent where HEAD is detached or the worktree is
-   * not a repository yet (DR-090 §4). No receipt and no ledger validation
-   * reads it; the repository check of a call that keeps a baseline does.
-   */
-  readonly branch?: string;
-  readonly projection: Readonly<Record<string, JsonValue>>;
-  readonly projectionDigest: string;
-}
-
-/**
- * The fate of the baseline projection entries a governed call absorbed into
- * its one commit, altered, or lost (DR-062). Each list holds sorted unique
- * baseline paths and the three are pairwise disjoint.
- */
-export interface PlaybookRepositoryPreExistingChanges {
-  readonly absorbed: readonly string[];
-  readonly altered: readonly string[];
-  readonly lost: readonly string[];
-}
-
-/** The fail-closed classification of one complete physical or logical receipt. */
-export interface PlaybookRepositoryReceipt {
-  readonly classification:
-    | 'unchanged'
-    | 'one-descendant-commit'
-    | 'multiple-commits'
-    | 'rewritten-or-non-descendant'
-    | 'worktree-only-change'
-    | 'concurrent-or-foreign-change'
-    | 'observation-ambiguous';
-  readonly baseline: PlaybookRepositoryObservation;
-  readonly after?: PlaybookRepositoryObservation;
-  readonly commitOid?: string;
-  /**
-   * Every new commit, oldest first and ending at `commitOid`, present exactly
-   * when a `one-descendant-commit` receipt's HEAD advanced by more than one
-   * (DR-088).
-   */
-  readonly commits?: readonly string[];
-  readonly preExisting?: PlaybookRepositoryPreExistingChanges;
-}
-
-/** One durably ordered physical governed-player boundary (DR-040). */
-export interface PlaybookEffectBoundary {
-  readonly sequence: number;
-  readonly boundaryId: string;
-  readonly attemptId: string;
-  readonly attemptNumber: number;
-  readonly playbookId: string;
-  readonly runtimeSessionId: string;
-  readonly turnId: number;
-  readonly callId: string;
-  readonly roleId: string;
-  readonly sourceStateId: string;
-  readonly sourceOutcomeSchema: JsonValue;
-  readonly dispositions: readonly PlaybookRepositoryDisposition[];
-  readonly canonicalWorktree: {
-    readonly worktree: string;
-    readonly gitDir: string;
-  };
-  readonly baseline: PlaybookRepositoryObservation;
-  readonly after?: PlaybookRepositoryObservation;
-  readonly physicalReceipt?: PlaybookRepositoryReceipt;
-  /** A later exact restoration permits replay of this standalone read-only call. */
-  readonly restored?: PlaybookRepositoryObservation;
-  readonly finalText?: string;
-  readonly semanticCandidate?: JsonValue;
-  readonly initialSemanticCandidate?: JsonValue;
-  readonly correctionBudget: { readonly limit: 1; readonly spent: boolean };
-  readonly cohortId?: string;
-  readonly logicalOperationId?: string;
-  /**
-   * What the repository check found at this exchange's end, written with the
-   * physical receipt and never changed after it (DR-115).
-   */
-  readonly check?: 'passed' | 'failed';
-  /**
-   * The receipt from the logical operation's original baseline to this
-   * exchange's after observation, on a non-first boundary of an operation.
-   */
-  readonly callReceipt?: PlaybookRepositoryReceipt;
-  /** The commit already at HEAD that resolved a commit outcome (DR-115). */
-  readonly namedCommit?: string;
-}
-
-/** One physical boundary before the host assigns attempt and sequence data. */
-export type PlaybookEffectBoundaryStart = Omit<
-  PlaybookEffectBoundary,
-  | 'sequence'
-  | 'attemptId'
-  | 'attemptNumber'
-  | 'after'
-  | 'physicalReceipt'
-  | 'restored'
-  | 'finalText'
-  | 'semanticCandidate'
-  | 'initialSemanticCandidate'
-  | 'check'
-  | 'callReceipt'
-  | 'namedCommit'
->;
-
-/** One deferred logical operation spanning its ordered physical boundaries. */
-export interface PlaybookEffectLogicalOperation {
-  readonly sequence: number;
-  readonly operationId: string;
-  readonly playbookId: string;
-  readonly runtimeSessionId: string;
-  readonly boundaryIds: readonly string[];
-  readonly originalBaseline: PlaybookRepositoryObservation;
-  readonly checkpoint?: PlaybookRepositoryObservation;
-  readonly pendingQuestion?: PlaybookPendingBossQuestion;
-  readonly playerContinuation?: JsonValue;
-  readonly checkpointRestorationEligible: boolean;
-  readonly logicalReceipt?: PlaybookRepositoryReceipt;
-}
-
-/** Complete detached mirror of one host-owned reconciliation ledger. */
-export interface PlaybookEffectLedger {
-  readonly schemaVersion: 1;
-  readonly revision: number;
-  readonly boundaries: readonly PlaybookEffectBoundary[];
-  readonly logicalOperations: readonly PlaybookEffectLogicalOperation[];
-}
-
-/** One mutation accepted by the host-owned effect-ledger write-ahead boundary. */
-export type PlaybookEffectLedgerCommand =
-  | {
-      readonly kind: 'start-boundaries';
-      readonly boundaries: readonly [
-        PlaybookEffectBoundaryStart,
-        ...PlaybookEffectBoundaryStart[],
-      ];
-    }
-  | {
-      readonly kind: 'replace-boundaries';
-      readonly replacements: readonly [
-        {
-          readonly expected: PlaybookEffectBoundary;
-          readonly next: PlaybookEffectBoundary;
-        },
-        ...{
-          readonly expected: PlaybookEffectBoundary;
-          readonly next: PlaybookEffectBoundary;
-        }[],
-      ];
-    }
-  | {
-      readonly kind: 'append-logical-operations';
-      readonly operations: readonly [
-        Omit<PlaybookEffectLogicalOperation, 'sequence'>,
-        ...Omit<PlaybookEffectLogicalOperation, 'sequence'>[],
-      ];
-    }
-  | {
-      readonly kind: 'replace-logical-operations';
-      readonly replacements: readonly [
-        {
-          readonly expected: PlaybookEffectLogicalOperation;
-          readonly next: PlaybookEffectLogicalOperation;
-        },
-        ...{
-          readonly expected: PlaybookEffectLogicalOperation;
-          readonly next: PlaybookEffectLogicalOperation;
-        }[],
-      ];
-    };
-
-/** A nonempty command batch persisted as one ledger revision. */
-export type PlaybookEffectLedgerCommandBatch = readonly [
-  PlaybookEffectLedgerCommand,
-  ...PlaybookEffectLedgerCommand[],
-];
-
-/** Live current-host seam for atomic effect-ledger observation and mutation. */
-export interface PlaybookEffectLedgerCapability {
-  snapshot(): PlaybookEffectLedger;
-  writeAhead(
-    commands: PlaybookEffectLedgerCommandBatch,
-  ): Promise<PlaybookEffectLedger>;
-}
-
 /** One Boss exchange of a run: the question as asked, none for words routed to a call that asked nothing, and the reply verbatim (DR-090 §1). */
 export interface PlaybookBossExchange {
   readonly question?: string;
@@ -884,7 +501,6 @@ export interface PlaybookDeliveryMilestone {
 export interface PlaybookDeliveryRecord {
   readonly scopeId: string;
   readonly milestones: readonly PlaybookDeliveryMilestone[];
-  readonly boundaryIds: readonly string[];
 }
 
 export interface PlaybookDeliveryView {
@@ -897,7 +513,7 @@ export interface PlaybookDeliveryView {
 // pending Boss questions and a suspended call are first-class so a
 // host never has to reconstruct durable ownership from presentation records.
 export interface PlaybookRuntimeSnapshot {
-  schemaVersion: 4;
+  schemaVersion: 5;
   playbookId: string;
   machine: JsonValue;
   roleResumeTokens: { readonly [roleId: string]: string };
@@ -911,22 +527,7 @@ export interface PlaybookRuntimeSnapshot {
   };
   state: PlaybookState;
   pendingBossQuestions: readonly PlaybookPendingBossQuestion[];
-  effectLedger: PlaybookEffectLedger;
   readonly delivery?: PlaybookDeliveryRecord;
-  /** Original runtime identity retained across schema-3 adoption lineage. */
-  retainedEffectSourceSessionId?: string;
-  /**
-   * Unsafe retained-adoption checkpoint. The marker remains durable until
-   * authoritative reconciliation proves its complete suffix replay-safe.
-   */
-  retainedEffectReconciliation?: {
-    readonly sourceSessionId: string;
-    readonly checkpoint: PlaybookEffectLedger;
-  };
-  failedEffectAttempt?: {
-    readonly boundaryPrefix: number;
-    readonly attemptId: string | null;
-  };
   /** Interrupted invocation, captured before its external call (DR-069). */
   recoveryCheckpoint?: PlaybookRecoveryCheckpoint;
   suspendedCall?: PlaybookSuspendedCall;
@@ -939,25 +540,25 @@ export interface PlaybookRecoveryCheckpoint {
   readonly stateId: string;
   readonly prompt: string;
   readonly machine: JsonValue;
-  readonly boundaryPrefix: number;
   /** Completed actor output supplied by the execution journal on restore. */
   readonly result?: JsonValue;
+  /**
+   * recovery-1: the player's reply as returned by the latest exchange of
+   * `call`, until a result is accepted from it; absent where that exchange
+   * returned none.
+   */
+  readonly reply?: string;
+  /** recovery-1: the work reported left running with `reply`; only beside it. */
+  readonly backgroundTasks?: readonly PlayerBackgroundTask[];
   readonly delivered?: true;
   /**
    * call-continuation-16 / recovery-1: a player invocation's call — its
-   * stable UUID and the count of its exchanges started, zero until its host
-   * admits the first.
+   * stable UUID and the count of its exchanges started. Absent before the
+   * first one starts.
    */
   readonly call?: {
     readonly operationId: string;
     readonly exchanges: number;
-    /**
-     * call-continuation-3: the cause the call is held under where the check
-     * before its next exchange failed while the machine stood in its
-     * failure state, built from the call's last observation and the one
-     * that check made.
-     */
-    readonly held?: PlaybookFailureCause;
   };
 }
 
@@ -966,6 +567,13 @@ export interface PlaybookStepRecord {
   readonly kind: 'player' | 'captain' | 'script';
   readonly stateId: string;
   readonly result?: JsonValue;
+  /**
+   * recovery-1: the player's reply as returned, recorded once, before
+   * anything judges it; only on a step that names its `exchange`.
+   */
+  readonly reply?: string;
+  /** recovery-1: the work reported left running with `reply`; only beside it. */
+  readonly backgroundTasks?: readonly PlayerBackgroundTask[];
   /**
    * call-continuation-16: the exchange of a player step's call this record
    * starts, and whether the Captain's side spent its allowance on it.
@@ -977,25 +585,12 @@ export interface PlaybookStepRecord {
   };
 }
 
-// DR-063 §3: what running an advertised action would do. `ready` is the only
-// standing that can change anything; `no-op` runs and changes nothing; a
-// `blocked` action cannot run at all. An absent standing reads as `ready`, so
-// a runtime that publishes none advertises exactly what it always did.
-export type PlaybookControlStanding = 'ready' | 'no-op' | 'blocked';
-
-// DR-063 §3: the closed reason list a non-`ready` standing names.
-export type PlaybookControlActionReason = 'receipt-complete';
-
 // DR-029: one currently valid, runtime-advertised control action. The id
 // is stable within the returned view; the label is runtime-written,
-// Boss-appropriate text derived from source state descriptions. DR-063 §3
-// adds the standing, so a host never draws a control without saying what
-// running it would do; an action that publishes none reads as `ready`.
+// Boss-appropriate text derived from source state descriptions.
 export interface PlaybookControlAction {
   id: string;
   label: string;
-  standing?: PlaybookControlStanding;
-  reason?: PlaybookControlActionReason;
 }
 
 // DR-029: the sanitized control view `describe()` returns — current
@@ -1008,9 +603,7 @@ export interface PlaybookControlAction {
 export interface PlaybookRecoveryOffer {
   prompt: string;
   description?: string;
-  /** Runtime-owned conditions to satisfy; these never authorize task completion. */
-  preparation?: string;
-  /** Saved observations and result choices for diagnosing the stopped step. */
+  /** The declared results and the saved reply, for diagnosing the stopped step. */
   evidence?: JsonValue;
   continuation: { kind: 'reply' } | { kind: 'runtime'; actionId: string };
 }
@@ -1078,16 +671,6 @@ export interface PlaybookRuntime {
   describeDelivery?(): PlaybookDeliveryView;
   /** Host-only admission of the departing child's current delivery record before return routing. */
   acceptChildDelivery?(input: PlaybookChildDelivery): void;
-  /**
-   * Host-only identities of the durable envelopes that still require
-   * unresolved-effect settlement. The host owns their bounded projection
-   * from its authoritative effect ledger; no repository evidence enters a
-   * runtime-owned run result.
-   */
-  unresolvedEffectEnvelopes?(): readonly (
-    | { readonly kind: 'boundary'; readonly boundaryId: string }
-    | { readonly kind: 'logical-operation'; readonly operationId: string }
-  )[];
   apply?(input: {
     actionId: string;
     key: string;
@@ -1097,23 +680,6 @@ export interface PlaybookRuntime {
     /** call-continuation-12: a continuation that automatic recovery starts. */
     automatic?: true;
   }): Promise<PlaybookControlReceipt>;
-  /**
-   * recovery-7 / call-continuation-4 optional preparation capability: run
-   * `work`, the shell's preparation, under the worktree's exclusive claim at
-   * parked quiescence. Where the parked call keeps a baseline and is not
-   * held, the runtime observes the repository before and after `work`: one
-   * not as the call last observed holds the call and runs nothing
-   * (`refused`); after it, the change is admitted or holds the call, and is
-   * judged also when `work` throws, which then rethrows. A runtime lacking
-   * it leaves the claim to the shell.
-   */
-  prepare?<T>(options: {
-    readonly signal: AbortSignal;
-    readonly work: () => Promise<T>;
-  }): Promise<
-    | { readonly status: 'refused' }
-    | { readonly status: 'done'; readonly value: T }
-  >;
   handleBossInput(turn: {
     text: string;
     signal: AbortSignal;

@@ -1,5 +1,3 @@
-import type { PlaybookEffectLedger } from '../../../src/runtime.js';
-import { type LedgerFact } from './ledger-facts.js';
 /**
  * DR-112 §2–§3: a run's record read from the session's replay record
  * (troubleshooting-1), scoped to one run (troubleshooting-2), and the bounded
@@ -34,8 +32,6 @@ export type RunRecordEvent = {
     readonly playerId?: string;
     /** The call this exchange is one of, where the runtime names it. */
     readonly call?: string;
-    /** The effect boundary this exchange ran under, where the runtime names it. */
-    readonly boundary?: string;
 } | {
     readonly kind: 'captain';
     readonly seq: number;
@@ -193,9 +189,7 @@ export declare function adoptionLineage(index: RunRecordIndex, rootSessionId: st
 export declare function lastRecordedFailure(scoped: ScopedRun): {
     readonly cause?: unknown;
 } | undefined;
-/** The ledger facts' commits, or their absence, are the effect ledger's alone. */
 export interface RunOutlineOptions {
-    readonly ledger: PlaybookEffectLedger;
     /** The leaf's current failure cause code; it prevails for the run's last step. */
     readonly liveFailure?: {
         readonly code: string;
@@ -209,66 +203,10 @@ export interface RunOutlineOptions {
 /** The outline's bound in rendered characters (troubleshooting-5). */
 export declare const RUN_OUTLINE_LIMIT = 8192;
 export declare const NO_PUBLISHED_DESCRIPTION = "a step with no published description";
-/** The player call start the record holds for a ledger boundary. */
-interface BoundaryStart {
-    readonly sessionId: string;
-    readonly callId: string;
-    /** The start's trace sequence within its session. */
-    readonly sequence: number;
-    /** The start's place in the record, which no other entry shares. */
-    readonly seq: number;
-}
-/**
- * troubleshooting-2: receipts the record cannot place in this run or in the
- * other run that shares its session are counted, and what they prove is not
- * stated as this run's.
- */
-export declare const unplacedReceiptsStatement: (count: number) => string;
-/** What the effect ledger proves for one run, as every surface states it. */
-export interface RunReceipts {
-    /**
-     * The ledger's facts that are the run's, each with the call the record
-     * holds for the receipt that proves it, where it holds one.
-     */
-    readonly facts: readonly {
-        readonly fact: LedgerFact;
-        readonly start?: BoundaryStart;
-    }[];
-    /** The receipts under the run's sessions that the record cannot place. */
-    readonly unplaced: number;
-}
-/**
- * troubleshooting-2: the one decision of which ledger facts are a run's.
- *
- * A receipt is that of the exchange whose start names its boundary, and the
- * run's where that start is within the run's bounds; one whose start is in a
- * source the run adopted with no capture point cannot be placed.
- *
- * A receipt no start names is read by its owner alone, and stated for the
- * run, with no call. An adopted run's receipts are recorded under the first
- * source of its adoptions, so an owner a source and its adopter share does
- * not tell which of them a receipt is: it is placed with neither. A source
- * the record does not hold is that owner where the ledger holds receipts
- * under it; where it holds none, the owner is a source of that source, which
- * the record cannot name, and any owner of that playbook on the ledger may
- * be it: no such receipt of that playbook is placed, with that run or with
- * the run its owner names. Nothing is inferred from the order or the count
- * of calls and receipts.
- *
- * A fact is the run's where the receipt that states it is. A receipt of a
- * call's later exchange also carries what the call proved up to it, and the
- * call's own facts what its exchanges proved together: such a fact is the
- * run's that holds the last of those exchanges, and is not read while any of
- * them cannot be placed. What an exchange's own receipt states — its
- * commits, the movement of HEAD between its own observations, or the commit
- * it names at HEAD — is stated whatever the placement of the others.
- */
-export declare function runReceipts(scoped: ScopedRun, ledger: PlaybookEffectLedger): RunReceipts;
 /**
  * troubleshooting-5: the run's steps in record order, one line each — name,
- * who acted, result or failure cause code, and the commits the effect ledger
- * proves — with what the record lacks stated in fixed words
- * (troubleshooting-4). `undefined` while the run has no step and nothing is
+ * who acted, result or failure cause code — with what the record lacks
+ * stated in fixed words (troubleshooting-4). `undefined` while the run has no step and nothing is
  * missing.
  */
 export declare function renderRunOutline(scoped: ScopedRun, options: RunOutlineOptions): string | undefined;

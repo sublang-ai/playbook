@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,20 +42,20 @@ function flow() {
     }),
     {
       label: 'flow',
-      compat: { artifactSchema: 3, runtimeAbi: 1 },
+      compat: { artifactSchema: 4, runtimeAbi: 1 },
       snapshotOptions: () => ({}),
       unfinishedFinalStateIds: new Set<string>(),
       entryEvent: { type: 'START', textField: 'text' },
       roleStates: { work: { role: 'worker', label: 'Do the work' } },
-      outcomeAuthority: { governedPlayerStates: { work: { done: { fields: {}, repositoryDisposition: 'unchanged' } } } },
+      outcomeAuthority: { governedPlayerStates: { work: { done: { fields: {} } } } },
     },
   );
   return {
-    id: 'flow', command: 'flow', intent: 'flow task', artifactSchema: 3,
+    id: 'flow', command: 'flow', intent: 'flow task', artifactSchema: 4,
     runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
     requiredRoleIds: ['worker'], concurrentRoleSets: [],
     validateOptions: (options: unknown) => options ?? {},
-    createRuntime: (configuredOptions: unknown, hostCapabilities: any) => factory({ configuredOptions, hostCapabilities }),
+    createRuntime: (options: unknown) => factory(options),
   };
 }
 
@@ -67,7 +66,6 @@ it.each(['before-result', 'after-result'] as const)(
   'restores and reports an investigation lost %s without running it again',
   async (loss) => {
     const dir = await mkdtemp(join(tmpdir(), 'captain-investigation-'));
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     let crashed = false;
     const investigations: string[] = [];
@@ -101,15 +99,8 @@ it.each(['before-result', 'after-result'] as const)(
       }
     }
     try {
-      git('init', '-q');
-      git('config', 'user.name', 'Test');
-      git('config', 'user.email', 'test@example.invalid');
-      git('config', 'commit.gpgsign', 'false');
       const configPath = join(dir, 'config.yaml');
       await writeFile(configPath, 'captain: { adapter: claude, model: fixture-model }\nplayers:\n  root.worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  flow: { from: "mod://flow", roles: { worker: root.worker } }\n');
-      await writeFile(join(dir, '.gitignore'), 'sessions/\n');
-      git('add', 'config.yaml', '.gitignore');
-      git('commit', '-qm', 'baseline');
       const loadModule = async () => ({ default: flow() });
       const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
       const wrappedStore = {
@@ -181,7 +172,6 @@ it.each(['before-result', 'after-result'] as const)(
 // run is given it among the earlier diagnoses.
 it('gives the next investigation the diagnosis a restored session reported after its turn was lost', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'captain-investigation-'));
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
   let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
   let crashed = false;
   let armed = true;
@@ -213,15 +203,8 @@ it('gives the next investigation the diagnosis a restored session reported after
     }
   }
   try {
-    git('init', '-q');
-    git('config', 'user.name', 'Test');
-    git('config', 'user.email', 'test@example.invalid');
-    git('config', 'commit.gpgsign', 'false');
     const configPath = join(dir, 'config.yaml');
     await writeFile(configPath, 'captain: { adapter: claude, model: fixture-model }\nplayers:\n  root.worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  flow: { from: "mod://flow", roles: { worker: root.worker } }\n');
-    await writeFile(join(dir, '.gitignore'), 'sessions/\n');
-    git('add', 'config.yaml', '.gitignore');
-    git('commit', '-qm', 'baseline');
     const loadModule = async () => ({ default: flow() });
     const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
     const wrappedStore = {

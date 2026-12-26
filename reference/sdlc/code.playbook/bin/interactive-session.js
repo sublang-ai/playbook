@@ -31,7 +31,7 @@ import {
   captainOptionsFromConfig,
   createCaptainSessionHost,
   installRetainedGenerationsForLaunch,
-  reportSkippedCaptainSession,
+  reportInvalidCaptainSession,
   validateFrozenExecutionConfig,
 } from './run.js';
 import { prepareConfiguredRegistries } from './provision.js';
@@ -384,10 +384,7 @@ export function createManagedInteractiveLifecycle(payloadValue, options = {}) {
           sessionId: payload.sessionId,
           presentationGate: context.observers[0],
         });
-        const authoritative =
-          typeof lease.recoverUnresolvedEffectAbandonment === 'function'
-            ? await lease.recoverUnresolvedEffectAbandonment()
-            : await lease.read();
+        const authoritative = await lease.read();
         let retainedGenerations = {};
         let restoreSnapshot;
         const prepareRegistryModule =
@@ -468,12 +465,6 @@ export function createManagedInteractiveLifecycle(payloadValue, options = {}) {
           ...(options.createHostRuntime
             ? { createHostRuntime: options.createHostRuntime }
             : {}),
-          ...(options.createEffectLedgerWriteAhead
-            ? {
-                createEffectLedgerWriteAhead:
-                  options.createEffectLedgerWriteAhead,
-              }
-            : {}),
           ...(restoreSnapshot !== undefined ? { restoreSnapshot } : {}),
         });
         ({ host, shell } = created);
@@ -492,24 +483,15 @@ export function createManagedInteractiveLifecycle(payloadValue, options = {}) {
                 onFreshRecord(record) {
                   freshLaunchRecord = record;
                 },
-                onLegacyRecord: (record) =>
-                  reportSkippedCaptainSession(
-                    options.stderr ?? process.stderr,
-                    'playbook',
-                    'legacy',
-                    record,
-                  ),
                 onInvalidRecord: (record) =>
-                  reportSkippedCaptainSession(
+                  reportInvalidCaptainSession(
                     options.stderr ?? process.stderr,
                     'playbook',
-                    'invalid',
                     record,
                   ),
               }
             : {}),
           retainedGenerations,
-          reconcileRepositoryEffects: created.reconcileRepositoryEffects,
         });
         await replayChannel?.reportIfIncomplete();
         initialized = true;

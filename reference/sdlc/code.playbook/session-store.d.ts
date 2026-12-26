@@ -95,20 +95,6 @@ export interface PlaybookSessionLease {
 
 /** Recovery data is interpreted by the version-aware codec, not by live runtimes. */
 export type SessionSnapshot = Readonly<Record<string, any>>;
-export interface SessionEffectLedger {
-  readonly schemaVersion: 1;
-  readonly revision: number;
-  readonly boundaries: readonly Readonly<Record<string, any>>[];
-  readonly logicalOperations: readonly Readonly<Record<string, any>>[];
-}
-export interface SessionUnresolvedEffect {
-  readonly classification: 'one-descendant-commit' | 'multiple-commits' |
-    'rewritten-or-non-descendant' | 'worktree-only-change' |
-    'concurrent-or-foreign-change' | 'observation-ambiguous' | 'incomplete';
-  readonly baselineHead: string;
-  readonly afterHead?: string;
-  readonly commitOid?: string;
-}
 export type SessionRetentionUpdate =
   | { readonly kind: 'retain'; readonly rootPlaybookId: string; readonly generation: Readonly<Record<string, any>> }
   | { readonly kind: 'clear'; readonly rootPlaybookId: string };
@@ -128,29 +114,27 @@ export interface SessionStructuralProjection {
   readonly catalog: Readonly<Record<string, any>>;
 }
 export interface SessionStep {
-  /** Host-owned exact producing boundary, saved with the accepted result. */
-  readonly workerEvidence?: { readonly boundaryId: string; readonly playerId: string };
+  /** The player whose reply this step saved, saved with it. */
+  readonly workerEvidence?: { readonly playerId: string };
   readonly id: string;
   readonly kind: 'player' | 'captain' | 'script' | 'preparation' | 'investigation' | 'completion' | 'answer';
   readonly stateId: string;
   readonly runtimeSessionId: string;
   readonly playbookId: string;
   readonly result?: unknown;
-}
-export interface SessionPriorDelivery {
-  /** Live frame owning the loss, possibly absent from the pre-turn snapshot. */
-  readonly ownerSessionId: string;
-  /** Ordered prefix of pre-turn frame scopes, with relay on a parent-to-child edge. */
-  readonly path: readonly { readonly scopeId: string; readonly relay?: true }[];
+  /** The player's reply as returned, saved once before anything judges it. */
+  readonly reply?: string;
+  /** The work reported left running with the reply, saved with it. */
+  readonly backgroundTasks?: readonly { readonly kind: string; readonly description: string; readonly subagentType?: string }[];
+  /** The exchange of a player step's call this step records. */
+  readonly exchange?: { readonly operationId: string; readonly ordinal: number; readonly allowance: boolean };
 }
 export interface SessionProgressChange {
   readonly snapshot?: SessionSnapshot | null;
   readonly step?: SessionStep;
-  /** Loss attribution for a write with an explicit null snapshot. */
-  readonly priorDelivery?: SessionPriorDelivery;
 }
 export interface SessionRecovery {
-  readonly schemaVersion: 6;
+  readonly schemaVersion: 8;
   readonly kind: 'captain-session';
   readonly sessionId: string;
   readonly cwd: string;
@@ -160,23 +144,18 @@ export interface SessionRecovery {
   readonly structuralProjection: SessionStructuralProjection;
   readonly lastAppliedExecutionProjection: SessionExecutionProjection;
   readonly snapshot: SessionSnapshot;
-  readonly effectLedger: SessionEffectLedger;
-  readonly unresolvedEffects: readonly SessionUnresolvedEffect[];
   readonly retainedGenerations?: Readonly<Record<string, any>>;
   readonly uncertain?: {
     readonly input: string;
     readonly attachments?: readonly SessionAssetRef[];
     readonly attemptId: string;
-    readonly attemptNumber: number;
-    readonly baseUpdatedAt: string | null;
+    readonly baseUpdatedAt: string;
     readonly markedAt: string;
     readonly attemptedExecutionProjection: SessionExecutionProjection;
-    readonly abandonment?: Readonly<Record<string, any>>;
     readonly progress?: {
       readonly snapshot: SessionSnapshot | null;
       readonly steps: readonly SessionStep[];
       readonly positionStepId?: string | null;
-      readonly priorDelivery?: SessionPriorDelivery;
     };
   };
 }
@@ -185,13 +164,12 @@ export interface SessionReplayCheckpoint {
   readonly sha256: string;
   readonly incomplete: boolean;
 }
-export type SessionManifest = Omit<SessionRecovery, 'schemaVersion'> & {
-  readonly schemaVersion: 7;
+export type SessionManifest = SessionRecovery & {
   readonly assets?: { readonly version: 1; readonly entries: readonly SessionAssetRef[] };
   readonly replay: SessionReplayCheckpoint;
   readonly contextSeq: number;
 } | {
-  readonly schemaVersion: 7;
+  readonly schemaVersion: 8;
   readonly assets?: { readonly version: 1; readonly entries: readonly SessionAssetRef[] };
   readonly kind: 'captain-session';
   readonly state: 'history-only';
@@ -272,12 +250,8 @@ export interface PlaybookSessionLifecycle extends PlaybookSessionLease {
   beginTurn(options: { input: string; attachments?: readonly SessionAssetRef[]; attemptId: string; attemptedExecutionProjection: SessionExecutionProjection }): Promise<SessionRecovery>;
   beginRetry(options: { expectedAttemptId: string; nextAttemptId: string }): Promise<SessionRecovery>;
   recordProgress(change: SessionProgressChange): Promise<void>;
-  settle(options: { attemptId: string; snapshot: SessionSnapshot; unresolvedEffects: readonly SessionUnresolvedEffect[]; retentionUpdates?: readonly SessionRetentionUpdate[] }): Promise<SessionRecovery>;
-  discard(options: { attemptId: string }): Promise<SessionRecovery | undefined>;
-  beginUnresolvedEffectAbandonment(options: any): Promise<any>;
-  completeUnresolvedEffectAbandonment(options: any): Promise<any>;
-  recoverUnresolvedEffectAbandonment(): Promise<SessionRecovery | undefined>;
-  writeEffectLedger(authority: any, commands: readonly Readonly<Record<string, any>>[]): Promise<SessionEffectLedger>;
+  settle(options: { attemptId: string; snapshot: SessionSnapshot; retentionUpdates?: readonly SessionRetentionUpdate[] }): Promise<SessionRecovery>;
+  discard(options: { attemptId: string }): Promise<SessionRecovery>;
   assertOwner(): Promise<any>;
   assertContinuable(context?: { cwd?: string; executionProjection?: SessionExecutionProjection }): Promise<SessionValidation>;
   recordContext(context: SessionContext): Promise<number>;
@@ -328,5 +302,5 @@ export declare function validateCaptainSessionStructuralProjection(value: unknow
 export declare function assertCaptainSessionExecutionCompatible(structural: SessionStructuralProjection, execution: SessionExecutionProjection): SessionExecutionProjection;
 export declare function attachSessionHints(snapshot: SessionSnapshot, hints: SessionHints): SessionSnapshot;
 
-/** Whether discarding an uncertain turn restores its untouched baseline. */
+/** Whether an uncertain turn recorded no step, so discarding it restores its untouched baseline. */
 export declare function isUncertainTurnDiscardable(record: SessionRecovery): boolean;

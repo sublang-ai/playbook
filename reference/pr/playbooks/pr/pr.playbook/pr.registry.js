@@ -6,7 +6,7 @@ import createPlaybookRuntime from './pr.playbook.js';
 // rounds; its script states run no agent at all. Only the Coder publication
 // round is PR's own.
 export const prStateCountLabels = {
-    openPullRequest: 'publication round',
+    opening: 'publication round',
 };
 export const prCopyPasteGuardNames = ['opened'];
 function countNoun(count, singular, plural = `${singular}s`) {
@@ -46,24 +46,17 @@ export const prPlaybookRegistryEntry = {
     id: 'pr',
     command: 'pr',
     intent: 'publish a branch head with clean independent review and passing verification for the full proposed delivery, wait for its pull request checks, repair actionable failures through code, and merge it',
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
         compat: createPlaybookRuntime.compat,
     }),
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [],
-    repositoryEntry: Object.freeze({ openPullRequest: 'existing-work' }),
     summaryPolicy: prSummaryPolicy,
     validateOptions: validatePrOptions,
-    createRuntime(options, hostCapabilities) {
-        // The script states run `gh` and `git` in the repository the host
-        // governs: the linked `cwd` option is composed here from the host's
-        // authority working directory (DR-040 §2), never from configuration.
-        return createPlaybookRuntime({
-            configuredOptions: { ...options, cwd: hostCapabilities.authority.cwd },
-            hostCapabilities,
-        });
+    createRuntime(options) {
+        return createPlaybookRuntime(options);
     },
 };
 export default prPlaybookRegistryEntry;

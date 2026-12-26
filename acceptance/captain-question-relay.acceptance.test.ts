@@ -95,7 +95,7 @@ playbooks:
   try {
     const first = await controller.handleBossTurn('/question-flow Help me choose preview or production. Explain the choices briefly in plain English; do not choose for me.');
     expect(first.snapshot.mode).toBe('engaged.parked');
-    expect(first.effectLedger.boundaries).toHaveLength(1);
+    expect(records.filter(record => record.type === 'player_prompt')).toHaveLength(1);
     const firstReply = replies().at(-1)!;
     console.log(`Initial Captain reply: ${firstReply}`);
     expect(firstReply).toMatch(/preview/i);
@@ -115,7 +115,7 @@ playbooks:
     await controller.dispose();
     controller = await openTestHost(id);
     const followUp = await controller.handleBossTurn('Please ask the worker to confirm whether preview deletes all its data after seven days. Do not choose an option yet.');
-    expect(followUp.effectLedger.boundaries).toHaveLength(2);
+    expect(records.filter(record => record.type === 'player_prompt')).toHaveLength(2);
     expect(records.filter(record => record.type === 'player_prompt').at(-1)?.prompt).toContain('Please ask the worker to confirm whether preview deletes all its data after seven days. Do not choose an option yet.');
     expect(followUp.snapshot.mode).toBe('engaged.parked');
     console.log(`Relayed worker answer: ${replies().at(-1)}`);

@@ -1,5 +1,4 @@
-import { type PlaybookHostCapabilities, type PlaybookRuntime } from './decide.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import { type PlaybookRuntime } from './decide.playbook.js';
 export interface PlaybookSummaryPolicy {
     stateCountLabels: Readonly<Record<string, string>>;
     copyPasteGuardNames: readonly string[];
@@ -13,25 +12,22 @@ export interface DecidePlaybookRegistryEntry {
     id: 'decide';
     command: 'decide';
     intent: string;
-    artifactSchema: 3;
+    artifactSchema: 4;
     runtimeProfile: {
         readonly kind: 'shared-factory';
         readonly compat: {
-            readonly artifactSchema: 3;
+            readonly artifactSchema: 4;
             readonly runtimeAbi: number;
         };
     };
     requiredRoleIds: readonly ['coder', 'reviewer'];
     concurrentRoleSets: readonly [readonly ['coder', 'reviewer']];
-    readonly repositoryEntry: Readonly<{
-        synthesizeCommit: 'new-work';
-    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): DecideOptions;
-    createRuntime(options: DecideOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;
+    createRuntime(options: DecideOptions): PlaybookRuntime;
 }
 export declare const decideStateCountLabels: {
-    readonly independentProposals: "proposal round";
+    readonly proposals: "proposal round";
 };
 export declare const decideCopyPasteGuardNames: readonly ["proposed"];
 export declare function decideSavedCountsLine(counts: {

@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { ACCEPTED_OUTCOME_ACTION_TYPE } from './accepted-outcome.js';
 import { snapshotJsonValue } from './xstate-runtime.js';
 const MILESTONE_ACTION = 'playbook.deliveryMilestone';
-const RESET_ACTION = 'playbook.resetDelivery';
 const MILESTONE_KEYS = ['key', 'meaning', 'complete', 'identifiers'];
 function isObject(value) {
     return typeof value === 'object' && value !== null;
@@ -163,7 +162,7 @@ function compileMilestone(action, path, node, invocation, guard, acceptedMarkers
             if (selector.from !== 'result')
                 continue;
             const field = ownData(outcome.fields, selector.path[0]);
-            if (field !== 'semantic' && field !== 'effect' && field !== 'runtime') {
+            if (field !== 'semantic') {
                 throw new TypeError(`${path} result selector ${selector.name} must name a non-presentation outcome field`);
             }
         }
@@ -184,30 +183,22 @@ function configList(value, path) {
  * XState retains in selected transitions, including on a machine cloned by `provide`. */
 export function compileDeliveryMilestones(machine, authority) {
     const milestones = new WeakMap();
-    const resets = new WeakSet();
     const relays = new Set();
     let hasMilestones = false;
     const visit = (node) => {
         const { config } = node;
         if (declaresRelay(node))
             relays.add(deliveryStateId(node, `${node.id}.meta.playbook.delivery`));
-        const inspectActions = (actions, path, transition, invocation, guard) => {
+        const inspectActions = (actions, path, invocation, guard) => {
             const list = configList(actions, `${path}.actions`);
             const types = list.map((action, index) => actionType(action, `${path}.actions[${index}]`));
             for (const [index, action] of list.entries()) {
                 const type = types[index];
-                if (type !== MILESTONE_ACTION && type !== RESET_ACTION)
+                if (type !== MILESTONE_ACTION)
                     continue;
                 const location = `${path}.actions[${index}] ${type}`;
                 if (!isObject(action)) {
                     throw new TypeError(`${location} must be a plain action object`);
-                }
-                if (type === RESET_ACTION) {
-                    if (!transition)
-                        throw new TypeError(`${location} requires a transition`);
-                    actionRecord(action, RESET_ACTION, ['type'], location);
-                    resets.add(action);
-                    continue;
                 }
                 if (invocation === undefined) {
                     throw new TypeError(`${location} is allowed only on invoke.onDone`);
@@ -227,16 +218,16 @@ export function compileDeliveryMilestones(machine, authority) {
                 if (!isObject(arm))
                     continue;
                 const location = `${path}[${index}]`;
-                inspectActions(dataProperty(arm, 'actions', location), location, true, invocation, invocation === undefined ? undefined : dataProperty(arm, 'guard', location));
+                inspectActions(dataProperty(arm, 'actions', location), location, invocation, invocation === undefined ? undefined : dataProperty(arm, 'guard', location));
             }
         };
         // Read raw config slots too: XState may overwrite an authored `on` arm
         // when normalizing invocation completions with the same event name.
-        inspectActions(config.entry, `${node.id}.entry`, false);
-        inspectActions(config.exit, `${node.id}.exit`, false);
+        inspectActions(config.entry, `${node.id}.entry`);
+        inspectActions(config.exit, `${node.id}.exit`);
         if (isObject(config.initial)) {
             const path = `${node.id}.initial`;
-            inspectActions(dataProperty(config.initial, 'actions', path), path, false);
+            inspectActions(dataProperty(config.initial, 'actions', path), path);
         }
         inspectArms(config.always, `${node.id}.always`);
         inspectArms(config.onDone, `${node.id}.onDone`);
@@ -260,7 +251,6 @@ export function compileDeliveryMilestones(machine, authority) {
     return Object.freeze({
         hasMilestones,
         get: (action) => isObject(action) ? milestones.get(action) : undefined,
-        isReset: (action) => isObject(action) && resets.has(action),
         relays: (stateId) => relays.has(stateId),
     });
 }
@@ -284,6 +274,5 @@ export function mergeDeliveryRecords(parent, child, relay) {
     return Object.freeze({
         scopeId: parent.scopeId,
         milestones: relay ? mergeDeliveryMilestones(parent.milestones, child.milestones) : parent.milestones,
-        boundaryIds: Object.freeze([...new Set([...parent.boundaryIds, ...child.boundaryIds])]),
     });
 }

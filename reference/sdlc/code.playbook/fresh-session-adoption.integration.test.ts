@@ -4,15 +4,14 @@
 // embedding host says which ones a fresh session may adopt from. The store,
 // leases, Captain shell and CODE artifact are real; only the provider is not.
 
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { createEvent } from '@sublang/cligent';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
+import { initWorktree } from './test-support/worktree.js';
 import { createSessionStore, projectCaptainSessionStructure } from './session-store.js';
 import {
   createCaptainSessionHost, executionConfigFromPlan, installRetainedGenerationsForLaunch,
@@ -20,7 +19,6 @@ import {
 } from './session-host.js';
 import { readFixtureManifest, writeFixtureFile } from './test-support/session-persistence.js';
 
-const git = promisify(execFile);
 
 // The player fails, so its run parks and settles as a retained generation.
 class FailingPlayerAdapter {
@@ -45,10 +43,7 @@ let newest: string;
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'fresh-session-adoption-'));
   const cwd = join(root, 'repository');
-  await mkdir(cwd);
-  await git('git', ['init', '--quiet'], { cwd });
-  await git('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
-    'commit', '--quiet', '--allow-empty', '-m', 'baseline'], { cwd });
+  initWorktree(cwd);
   const userConfigPath = join(root, 'playbook.config.yaml');
   await writeFile(userConfigPath, [
     'captain: { adapter: claude, model: fixture }',
@@ -118,6 +113,20 @@ describe('which sessions a fresh one may adopt from', () => {
     expect(Object.keys(fresh.retainedGenerations!)).toEqual(['code']);
     expect(await readFile(manifestOf(newest))).not.toEqual(before);
     expect((await options.store.read(newest)).retainedGenerations).toEqual({});
+  });
+
+  it('lets two open sessions work in one folder at once', async () => {
+    const hosts = [await openSessionHost({ ...options, mayAdoptFrom: never }), await openSessionHost({ ...options, mayAdoptFrom: never })];
+    try {
+      const records = await Promise.all(hosts.map((host) => host.handleBossTurn('/code Rename the helper')));
+      for (const record of records) {
+        expect(record.state).toBe('settled');
+        expect(record.snapshot.lastError.cause.code).toBe('player-failed');
+        expect(Object.keys(record.retainedGenerations)).toEqual(['code']);
+      }
+    } finally {
+      for (const host of hosts) await host.dispose();
+    }
   });
 
   it('skips a refused session for the next older admitted one', async () => {
@@ -220,10 +229,10 @@ describe('which sessions a fresh one may adopt from', () => {
     const { config, cwd, store } = options;
     const sessionId = randomUUID();
     const lease = await store.acquire(sessionId);
-    const { host, shell, snapshot, reconcileRepositoryEffects } = await createCaptainSessionHost({ ...options, sessionId, sessionLease: lease });
+    const { host, shell, snapshot } = await createCaptainSessionHost({ ...options, sessionId, sessionLease: lease });
     try {
       await installRetainedGenerationsForLaunch({
-        lease, shell, reconcileRepositoryEffects,
+        lease, shell,
         freshBoundary: {
           cwd, structuralProjection: projectCaptainSessionStructure(config),
           executionProjection: config, snapshot, mayAdoptFrom: never,

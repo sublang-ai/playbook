@@ -16,7 +16,7 @@ It shall use the public `PlaybookCallResult` type rather than redeclare the unio
 
 ### compiler-child-validation-2
 
-When the FSM uses that helper [[compiler-child-validation-1](#compiler-child-validation-1)], its stateless validator import shall be permitted while runtime construction, runner binding, concrete actor implementations, host capabilities and port calls remain excluded from the FSM artifact.
+When the FSM uses that helper [[compiler-child-validation-1](#compiler-child-validation-1)], its stateless validator import shall be permitted while runtime construction, runner binding, concrete actor implementations and port calls remain excluded from the FSM artifact.
 The imported implementation shall resolve from the selected Playbook dependency; it shall not be copied into a new handwritten validator or replaced by a maintained workflow implementation.
 
 ## Verification

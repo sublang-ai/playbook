@@ -5,7 +5,8 @@
 
 ## Intent
 
-`inspect` has Inspector investigate and explain existing material or a running interface, and ends when the inspection is complete or Inspector reports that required evidence or tools are unavailable.
+`inspect` investigates and explains existing material or a running interface, and asks for no change, fix or commit.
+It ends when the inspection is complete or when Inspector reports that required evidence or tools are unavailable.
 
 Roles:
 
@@ -15,7 +16,7 @@ Roles:
 
 ### inspect-2
 
-When a caller starts `inspect`, the caller shall supply an inspection request holding:
+When a caller starts `inspect`, the caller shall supply an inspection request, including:
 
 - the subject;
 - any requested comparison or explanation;
@@ -27,14 +28,14 @@ The host shall supply only the attachments selected for this engagement and any 
 
 ### inspect-4
 
-When Inspector's response affirmatively supports a completed inspection [[inspect-1](#inspect-1)], `inspect` shall terminate successfully with:
+When [[inspect-1](#inspect-1)] ends with `completed`, `inspect` shall terminate successfully with:
 
 - `{ status: 'complete', report }`, where `report` is Inspector's complete explanation;
-- a terminal description stating that the inspection is complete without a repository change.
+- a terminal description stating that the inspection is complete.
 
 ### inspect-5
 
-When Inspector's response affirmatively supports that required evidence or tools are unavailable [[inspect-1](#inspect-1)], `inspect` shall terminate as an authored failure with:
+When [[inspect-1](#inspect-1)] ends with `unavailable`, `inspect` shall terminate as an authored failure with:
 
 - `{ status: 'unavailable', report }`, where `report` is Inspector's complete explanation of the missing evidence or tools;
 - a terminal description stating that the requested inspection could not be completed.
@@ -42,14 +43,6 @@ When Inspector's response affirmatively supports that required evidence or tools
 ### inspect-6
 
 When an agent call fails or is interrupted [[inspect-1](#inspect-1)], `inspect` shall follow the standard failure or abort path and never establish a completed inspection.
-
-### inspect-7
-
-`inspect` shall require the repository to remain unchanged across every Inspector call [[inspect-1](#inspect-1)].
-
-### inspect-16
-
-`inspect` shall implement no fix and make no commit.
 
 ### inspect-8
 
@@ -74,8 +67,8 @@ When the caller starts `inspect` [[inspect-2](#inspect-2)] or Boss replies to In
 > > Discussion context: <discussion-context>
 
 Results:
-- `completed`: Inspector's response affirmatively supports a completed inspection, not depending on any fixed presentation format. `inspect` terminates successfully and returns `{ status: 'complete', report }` to the caller, and its terminal description states that the inspection is complete without a repository change. Output shall include `status` (the string complete) and `report: <verbatim final text>`, where report is Inspector's complete explanation.
-- `unavailable`: Inspector's response affirmatively supports that required evidence or tools are unavailable, not depending on any fixed presentation format. `inspect` terminates as an authored failure and returns `{ status: 'unavailable', report }` to the caller, and its terminal description states that the requested inspection could not be completed. Output shall include `status` (the string unavailable) and `report: <verbatim final text>`, where report is Inspector's complete explanation of the missing evidence or tools.
+- `completed`: Inspector's response affirmatively supports that Inspector completed the requested inspection and explained the findings, whatever its presentation format. Output shall include `status` (the string complete) and `report: <verbatim final text>`.
+- `unavailable`: Inspector's response affirmatively supports that required evidence or tools are unavailable and explains what is missing, whatever its presentation format. Output shall include `status` (the string unavailable) and `report: <verbatim final text>`.
 
 ### inspect-9
 
@@ -96,9 +89,7 @@ When Inspector completes the requested inspection, an `inspect` run shall:
 
 - prompt Inspector once, relaying the inspection request and discussion context in quotes [[inspect-1](#inspect-1)] [[inspect-2](#inspect-2)];
 - make that call with only the attachments the host selected for this engagement and the browser tools it explicitly enabled [[inspect-3](#inspect-3)];
-- terminate successfully, its terminal description stating that the inspection is complete without a repository change, and return `{ status: 'complete', report }` with Inspector's complete explanation as `report` [[inspect-4](#inspect-4)];
-- leave the repository unchanged [[inspect-7](#inspect-7)];
-- implement no fix and make no commit [[inspect-16](#inspect-16)].
+- terminate successfully, its terminal description stating that the inspection is complete, and return `{ status: 'complete', report }` with Inspector's complete explanation as `report` [[inspect-4](#inspect-4)].
 
 ### inspect-12
 
@@ -109,18 +100,14 @@ When Inspector reports that required evidence or tools are unavailable, an `insp
 
 ### inspect-13
 
-While Inspector has asked Boss for a missing target, when Boss replies, an `inspect` run shall:
+While Inspector has asked Boss a question, when Boss replies, an `inspect` run shall:
 
 - have suspended on the standard Boss question, carrying Inspector's complete response [[inspect-8](#inspect-8)];
-- prompt Inspector again in the same conversation with the answer and the original request, adding the previous question when the conversation starts fresh [[inspect-1](#inspect-1)] [[inspect-9](#inspect-9)];
-- leave the repository unchanged across both Inspector calls [[inspect-7](#inspect-7)].
+- prompt Inspector again in the same conversation with the answer and the original request, adding the previous question when the conversation starts fresh [[inspect-1](#inspect-1)] [[inspect-9](#inspect-9)].
 
 ### inspect-14
 
-An `inspect` run shall establish no completed inspection from:
-
-- an agent call that fails or is interrupted, the run taking the standard failure or abort path [[inspect-6](#inspect-6)];
-- an Inspector call that changes the repository [[inspect-7](#inspect-7)].
+When an agent call fails or is interrupted, an `inspect` run shall take the standard failure or abort path and establish no completed inspection [[inspect-6](#inspect-6)].
 
 ### inspect-15
 

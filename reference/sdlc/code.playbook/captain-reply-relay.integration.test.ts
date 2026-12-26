@@ -7,7 +7,6 @@
 // shipped INSPECT playbook runs through the durable session host; only the
 // agents are scripted.
 
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -56,8 +55,7 @@ async function inspect(report: string, closingReplies: readonly string[]): Promi
     }
   }
   try {
-    await mkdir(cwd); execFileSync('git', ['init', '-q'], { cwd });
-    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline'], { cwd });
+    await mkdir(cwd);
     const configPath = join(root, 'config.yaml');
     await writeFile(configPath, 'captain: { adapter: claude, model: captain }\nplayers:\n  inspector: { adapter: claude, model: inspector }\nplaybooks:\n  inspect:\n    from: mod://inspect\n    roles: { inspector: inspector }\n');
     const loadModule = async () => ({ default: inspectRegistry });

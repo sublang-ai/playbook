@@ -32,7 +32,7 @@ function entry(
   requiredRoleIds: string[],
   command = id,
   concurrentRoleSets: string[][] = [],
-  artifactSchema = 3,
+  artifactSchema = 4,
   runtimeProfile: unknown = { kind: 'bespoke', artifactSchema },
 ) {
   return {
@@ -369,7 +369,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
           from: 'mod://code',
           manifestCommand: 'code',
           command: 'code',
-          artifactSchema: 3,
+          artifactSchema: 4,
           requiredRoleIds: ['coder', 'reviewer'],
           concurrentRoleSets: [],
           roles: {
@@ -461,26 +461,26 @@ describe('shared launch-config plan (PBCLI-47)', () => {
     expect(plan.players[0].agent.adapter).toBe('codex');
   });
 
-  it('accepts and projects a schema-3 registry advertisement', async () => {
+  it('accepts and projects a schema-4 registry advertisement', async () => {
     const plan = await launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
       loadModule: moduleLoader({
-        'mod://code': entry('code', ['coder'], 'code', [], 3, {
+        'mod://code': entry('code', ['coder'], 'code', [], 4, {
           kind: 'shared-factory',
-          compat: { artifactSchema: 3, runtimeAbi: 17 },
+          compat: { artifactSchema: 4, runtimeAbi: 17 },
         }),
       }),
     });
 
     const structural = structuralProjection(plan);
-    expect(plan.catalog.code.artifactSchema).toBe(3);
-    expect(structural.catalog.code.artifactSchema).toBe(3);
+    expect(plan.catalog.code.artifactSchema).toBe(4);
+    expect(structural.catalog.code.artifactSchema).toBe(4);
     await expect(
       launchConfig.normalizeSelectedLaunchPlanDataOnly(oneRoleConfig(), {
         configPath: '/tmp/playbook.config.yaml',
         stored: structural,
       }),
     ).resolves.toMatchObject({
-      catalog: { code: { artifactSchema: 3 } },
+      catalog: { code: { artifactSchema: 4 } },
     });
   });
 
@@ -497,16 +497,10 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       'createRuntime',
     ] as const;
     const reads = Object.fromEntries(consumed.map((key) => [key, 0]));
-    const repositoryEntry = { firstPhase: 'new-work' };
-    const readEntry = vi.fn();
-    const manifest = new Proxy({ ...entry('code', ['coder']), repositoryEntry }, {
+    const manifest = new Proxy(entry('code', ['coder']), {
       get(target, key, receiver) {
         if (typeof key === 'string' && key in reads) reads[key] += 1;
         return Reflect.get(target, key, receiver);
-      },
-      getOwnPropertyDescriptor(target, key) {
-        if (key === 'repositoryEntry') readEntry();
-        return Reflect.getOwnPropertyDescriptor(target, key);
       },
     });
 
@@ -517,41 +511,20 @@ describe('shared launch-config plan (PBCLI-47)', () => {
     expect(reads).toEqual(
       Object.fromEntries(consumed.map((key) => [key, 1])),
     );
-    expect(readEntry).toHaveBeenCalledTimes(1);
-    expect(plan.catalog.code.artifactSchema).toBe(3);
-    expect(plan.catalog.code).not.toHaveProperty('repositoryEntry');
-    expect(plan.catalog.code.options).not.toHaveProperty('repositoryEntry');
-    expect(executionConfigFromPlan(plan).catalog.code).not.toHaveProperty('repositoryEntry');
-
-    const captured = launchConfig.snapshotRegistryEntry(manifest).repositoryEntry;
-    expect(captured).not.toBe(repositoryEntry);
-    expect(Object.isFrozen(captured)).toBe(true);
-    repositoryEntry.firstPhase = 'existing-work';
-    expect(captured).toEqual({ firstPhase: 'new-work' });
+    expect(plan.catalog.code.artifactSchema).toBe(4);
   });
 
-  it('loads the exact packaged declarations by supplied path without storing them', async () => {
-    const entries = [
-      [codeEntry, { firstPhase: 'new-work' }],
-      [decideEntry, { synthesizeCommit: 'new-work' }],
-      [branchEntry, { createBranch: 'existing-work' }],
-      [reviewEntry, { firstReview: 'existing-work' }],
-      [prEntry, { openPullRequest: 'existing-work' }],
-      [devEntry, undefined],
-      [inspectEntry, undefined],
-    ] as const;
-    const locations = new Map(entries.map(([manifest]) => [
-      manifest.id,
-      new URL(`../../${manifest.id}/playbooks/${manifest.id}/${manifest.id}.playbook/${manifest.id}.registry.js`, import.meta.url),
+  it('loads the exact packaged registries by supplied path', async () => {
+    const entries = [codeEntry, decideEntry, branchEntry, reviewEntry, prEntry, devEntry, inspectEntry];
+    const locations = new Map(entries.map(({ id }) => [
+      id,
+      new URL(`../../${id}/playbooks/${id}/${id}.playbook/${id}.registry.js`, import.meta.url),
     ]));
-    const manifests = new Map(entries.map(([manifest]) => [
-      locations.get(manifest.id)!.href,
-      manifest,
-    ]));
+    const manifests = new Map(entries.map((manifest) => [locations.get(manifest.id)!.href, manifest]));
     const top = {
       captain: 'claude',
       players: { coder: 'codex', reviewer: 'claude', analyst: 'claude', inspector: 'claude' },
-      playbooks: Object.fromEntries(entries.map(([manifest]) => [
+      playbooks: Object.fromEntries(entries.map((manifest) => [
         manifest.id,
         { roles: Object.fromEntries(manifest.requiredRoleIds.map((role) => [role, role])) },
       ])),
@@ -563,36 +536,11 @@ describe('shared launch-config plan (PBCLI-47)', () => {
     const loadModule = vi.fn(async (from: string) => ({ default: manifests.get(from) }));
     const plan = await launchConfig.normalizeLaunchPlan(top, { modules, loadModule });
 
-    for (const [manifest, expected] of entries) {
-      const { id } = manifest;
-      expect(Object.hasOwn(manifest, 'repositoryEntry')).toBe(expected !== undefined);
-      expect(launchConfig.snapshotRegistryEntry(manifest).repositoryEntry).toEqual(expected);
-      expect(plan.catalog[id].from).toBe(locations.get(id)!.href);
-      expect(plan.catalog[id]).not.toHaveProperty('repositoryEntry');
-    }
+    for (const { id } of entries) expect(plan.catalog[id].from).toBe(locations.get(id)!.href);
     expect(loadModule).toHaveBeenCalledTimes(entries.length);
     expect(await launchConfig.normalizeSelectedLaunchPlanDataOnly(top, {
       stored: structuralProjection(plan),
     })).toMatchObject({ catalog: plan.catalog });
-  });
-
-  it('rejects host capabilities from a stored structural projection', async () => {
-    const plan = await launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
-      loadModule: moduleLoader({
-        'mod://code': entry('code', ['coder']),
-      }),
-    });
-    const structural = structuralProjection(plan);
-    structural.catalog.code.options = { hostCapabilities: {} };
-
-    await expect(
-      launchConfig.normalizeSelectedLaunchPlanDataOnly(oneRoleConfig(), {
-        configPath: '/tmp/playbook.config.yaml',
-        stored: structural,
-      }),
-    ).rejects.toThrow(
-      'stored structural catalog.code.options.hostCapabilities is host-owned and cannot be configured',
-    );
   });
 
   it('shares exact referenced ids and excludes unused players from roster and readiness', async () => {
@@ -830,29 +778,6 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       expect(loadModule).not.toHaveBeenCalled();
     },
   );
-
-  it('rejects configured host capabilities before registry preparation', async () => {
-    const prepareRegistryModule = vi.fn();
-    const loadModule = vi.fn();
-    await expect(
-      launchConfig.normalizeLaunchPlan(
-        {
-          ...oneRoleConfig(),
-          playbooks: {
-            code: {
-              ...oneRoleConfig().playbooks.code,
-              hostCapabilities: {},
-            },
-          },
-        },
-        { prepareRegistryModule, loadModule },
-      ),
-    ).rejects.toThrow(
-      'playbooks.code.hostCapabilities is host-owned and cannot be configured',
-    );
-    expect(prepareRegistryModule).not.toHaveBeenCalled();
-    expect(loadModule).not.toHaveBeenCalled();
-  });
 
   it('shows the first roleful playbook when a roleless one is enabled first', async () => {
     const plan = await launchConfig.normalizeLaunchPlan(
@@ -1576,7 +1501,14 @@ describe('shared launch-config plan (PBCLI-47)', () => {
         runtimeProfile: { kind: 'bespoke', artifactSchema: 2 },
       },
     ],
-    ['artifact schema 4', { artifactSchema: 4 }],
+    [
+      'artifact schema 3',
+      {
+        artifactSchema: 3,
+        runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
+      },
+    ],
+    ['artifact schema 5', { artifactSchema: 5 }],
     ['missing runtime profile', { runtimeProfile: undefined }],
     [
       'shared-factory schema skew',
@@ -1596,7 +1528,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       {
         runtimeProfile: {
           kind: 'shared-factory',
-          compat: { artifactSchema: 3, runtimeAbi: 1, extra: true },
+          compat: { artifactSchema: 4, runtimeAbi: 1, extra: true },
         },
       },
     ],
@@ -1605,7 +1537,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       {
         runtimeProfile: {
           kind: 'shared-factory',
-          compat: { artifactSchema: 3, runtimeAbi: 1.5 },
+          compat: { artifactSchema: 4, runtimeAbi: 1.5 },
         },
       },
     ],
@@ -1622,65 +1554,6 @@ describe('shared launch-config plan (PBCLI-47)', () => {
         loadModule: async () => ({ default: malformed }),
       }),
     ).rejects.toThrow(/no valid registry entry/);
-  });
-
-  it.each([
-    ['an explicit undefined', undefined],
-    ['null', null],
-    ['a scalar', 'new-work'],
-    ['an array', ['new-work']],
-    ['a non-plain object', new Map([['firstPhase', 'new-work']])],
-    ['a custom prototype', Object.create({ firstPhase: 'new-work' })],
-    ['a blank key', { '': 'new-work' }],
-    ['an untrimmed key', { ' firstPhase': 'new-work' }],
-    ['a symbol key', { [Symbol('firstPhase')]: 'new-work' }],
-    ['a non-enumerable key', Object.defineProperty({}, 'firstPhase', { value: 'new-work' })],
-    ['an unsupported mode', { firstPhase: 'create' }],
-  ])('rejects a repository entry map with %s before factory work', async (_case, repositoryEntry) => {
-    const validateOptions = vi.fn();
-    const createRuntime = vi.fn();
-    const manifest = { ...entry('code', ['coder']), repositoryEntry, validateOptions, createRuntime };
-    await expect(launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
-      loadModule: async () => ({ default: manifest }),
-    })).rejects.toThrow(/mod:\/\/code.*no valid registry entry.*repositoryEntry/);
-    expect(validateOptions).not.toHaveBeenCalled();
-    expect(createRuntime).not.toHaveBeenCalled();
-  });
-
-  it('never evaluates a repository entry accessor while loading a supplied module', async () => {
-    const get = vi.fn(() => 'new-work');
-    const mapWithAccessor = Object.defineProperty({}, 'firstPhase', { get, enumerable: true });
-    const declarationWithAccessor = Object.defineProperty(entry('code', ['coder']), 'repositoryEntry', {
-      get: () => ({ firstPhase: get() }),
-      enumerable: true,
-    });
-    for (const manifest of [declarationWithAccessor, { ...entry('code', ['coder']), repositoryEntry: mapWithAccessor }]) {
-      await expect(launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
-        modules: { code: 'file:///registry/code.js' },
-        loadModule: async () => ({ default: manifest }),
-      })).rejects.toThrow(/file:\/\/\/registry\/code\.js.*repositoryEntry.*data property/);
-    }
-    expect(get).not.toHaveBeenCalled();
-  });
-
-  it('ignores inherited declarations and accepts empty and null-prototype maps', async () => {
-    const get = vi.fn(() => null);
-    const inherited = Object.assign(Object.create(
-      Object.defineProperty({}, 'repositoryEntry', { get }),
-    ), entry('code', ['coder']));
-    const map = Object.assign(Object.create(null), { ['__proto__']: 'new-work' });
-    for (const [manifest, expected] of [
-      [inherited, undefined],
-      [{ ...entry('code', ['coder']), repositoryEntry: {} }, {}],
-      [{ ...entry('code', ['coder']), repositoryEntry: map }, { ['__proto__']: 'new-work' }],
-    ]) {
-      const plan = await launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
-        loadModule: async () => ({ default: manifest }),
-      });
-      expect(launchConfig.snapshotRegistryEntry(manifest).repositoryEntry).toEqual(expected);
-      expect(plan.catalog.code).not.toHaveProperty('repositoryEntry');
-    }
-    expect(get).not.toHaveBeenCalled();
   });
 
   it('binds non-ASCII canonical local role ids and refuses noncanonical ones', async () => {

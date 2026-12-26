@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { transition } from 'xstate';
 
 import {
   checkSourceGearsContract,
@@ -16,289 +16,102 @@ import {
   concurrentRoleSets,
   devMachine,
   type DevContext,
+  type PlayerInput,
 } from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
-import {
-  enumerateNestedPlaybookStates,
-  enumeratePlayerStates,
-  enumerateRootEvents,
-} from './dev.fsm.introspect.js';
-import devRegistry from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
+import devRegistry, { validateDevOptions } from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
+import { machineSteps, stateOf } from '../code.playbook/test-support/machine-items.js';
 
-const source = readFileSync(
-  fileURLToPath(new URL('../../dev/playbooks/dev/dev.md', import.meta.url)),
-  'utf8',
-);
+const sourceText = readFileSync(new URL('../../dev/playbooks/dev/dev.md', import.meta.url), 'utf8');
 const gearsText = readFileSync(
-  fileURLToPath(new URL('../../dev/playbooks/dev/dev.playbook/dev.gears.md', import.meta.url)),
+  new URL('../../dev/playbooks/dev/dev.playbook/dev.gears.md', import.meta.url),
   'utf8',
 );
-// DR-108: the action items are the ones a machine state cites; the
-// requirement and test items carry no prompt.
 const gears = gearsActionItems(gearsText);
-const byId = new Map(gears.map((item) => [item.id, item]));
 const itemBodies = gearsItemBodies(gearsText);
 
-interface RawTransition {
-  guard?: string;
-  target?: string;
-  actions?: unknown;
-}
-
-interface RawChildState {
-  invoke?: {
-    onDone?: RawTransition | readonly RawTransition[];
-    onError?: RawTransition | readonly RawTransition[];
-  };
-}
-
-type NestedItemId = 'dev-2' | 'dev-3' | 'dev-4' | 'dev-5' | 'dev-6';
-
-const NESTED_ITEM_IDS: readonly NestedItemId[] = [
-  'dev-2',
-  'dev-3',
-  'dev-4',
-  'dev-5',
-  'dev-6',
-];
-
-// The child each nested item calls, which the rules below govern.
-const NESTED_CHILD: Readonly<Record<NestedItemId, string>> = {
-  'dev-2': 'code',
-  'dev-3': 'decide',
-  'dev-4': 'code',
-  'dev-5': 'branch',
-  'dev-6': 'pr',
+type RawState = {
+  type?: string;
+  description?: string;
+  tags?: readonly string[];
+  meta?: { playbook: Record<string, unknown> };
 };
+const { states, ...root } = (devMachine as unknown as {
+  config: { on?: object; states: Record<string, RawState & { on?: Record<string, unknown> }> };
+}).config;
+const steps = machineSteps(devMachine);
+const of = (item: string) => stateOf(devMachine, item);
+const inputOf = (item: string, context: DevContext) =>
+  steps.find(({ sourceItem }) => sourceItem === item)!.input(context);
 
-const PLANNING_RELAY_TEMPLATE = [
-  '> Original request: <development-request>',
-  '> Prior discussion: <discussion-context>',
-  '> Planning result: <planning-result>',
-];
-const DELIVERY_USE =
-  '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
-const DESIGN_USE =
-  '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
-const DESIGN_CORRECTIONS =
-  '> Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
-const CODE_REQUIREMENTS = ['> Delivery scope: <delivery-scope>', DELIVERY_USE];
-const CODE_TEMPLATE = [...PLANNING_RELAY_TEMPLATE, ...CODE_REQUIREMENTS];
-const CODE_AFTER_DECIDE_TEMPLATE = [
-  ...PLANNING_RELAY_TEMPLATE,
-  '> DECIDE commit: <decide-commit>',
-  '> Evaluated revision: <evaluated-revision>',
-  DESIGN_CORRECTIONS,
-  ...CODE_REQUIREMENTS,
-];
-
-// One GEARS item's own text, up to the next item or section heading.
-function gearsSection(id: string): string {
-  const item = itemBodies.find((candidate) => candidate.id === id);
-  expect(item, id).toBeDefined();
-  return item?.body ?? '';
-}
-
-// The inline citation of one item within the package (DR-108 §2).
-const citation = (id: string): string => `[[${id}](#${id})]`;
-
-function arms(value: unknown): readonly RawTransition[] {
-  if (value === undefined) return [];
-  return (Array.isArray(value) ? value : [value]) as RawTransition[];
-}
-
-// An action list rendered as its names, each parameterized action with the
-// playbook id its params name, so an arm's outcome reads at a glance.
-function actionLabels(actions: unknown): string {
-  const list = actions === undefined ? [] : Array.isArray(actions) ? actions : [actions];
-  return list
-    .map((action) => {
-      if (typeof action === 'string') return action;
-      const { type, params } = action as {
-        type: string;
-        params?: { playbookId?: string; childPlaybookId?: string };
-      };
-      const id = params?.playbookId ?? params?.childPlaybookId;
-      return id === undefined ? type : `${type}(${id})`;
-    })
-    .join(',');
-}
-
-function route(transition: RawTransition | undefined) {
-  return {
-    guard: transition?.guard,
-    target: transition?.target,
-    actions: transition?.actions,
-  };
-}
-
-// Artifact-only declarations from delivered-runs-6. Check their exact
-// selectors on the existing routes along with the authored outcome actions.
-const branchSuccessActions = [
-  'rememberBranchResult',
-  {
-    type: 'playbook.deliveryMilestone',
-    params: {
-      key: 'branch', meaning: 'Local branch prepared', complete: false,
-      identifiers: [
-        { name: 'branch', from: 'result', path: ['branch'] },
-        { name: 'baseRevision', from: 'result', path: ['baseRevision'] },
-      ],
-    },
-  },
-];
-
-function codeMilestone(complete: boolean) {
-  return {
-    type: 'playbook.deliveryMilestone',
-    params: {
-      key: 'code', meaning: 'Reviewed local work', complete,
-      identifiers: [{ name: 'finalEvaluatedRevision', from: 'result', path: ['finalEvaluatedRevision'] }],
-    },
-  };
-}
-
-const plainCodeActions = [
-  { type: 'completeWithChildSuccess', params: { childPlaybookId: 'code' } },
-  codeMilestone(true),
-];
-const prCodeActions = ['rememberCodeResult', codeMilestone(false)];
+const [ENTRY, DECISION, DESIGN, WORK] = ['a', 'b', 'c', 'd'].map((digit) => digit.repeat(40)) as [string, string, string, string];
+const REVIEWED = 'e'.repeat(64);
+const BRANCH = { status: 'branched', branch: 'retry/7', issueSummary: 'Issue 7: retries', baseRevision: ENTRY };
+const DECIDE = { status: 'complete', decideCommit: DECISION, evaluatedRevision: DESIGN };
+const FINDINGS = { ...DECIDE, status: 'ready-with-findings', reviewerOutput: 'F1: cite it.\n\n> Then check.' };
+const CODE = { status: 'complete', lastCodeCommit: WORK, finalEvaluatedRevision: REVIEWED, allReviewsPassed: true };
+const PR = { status: 'merged', pullRequest: '34', pullRequestUrl: 'https://github.com/example/repo/pull/34', localDefaultUpdated: true };
 
 const CONTEXT: DevContext = {
-  runResults: '',
-  developmentRequest: 'Plan the request.',
+  developmentRequest: 'Add retries.\nThree times.',
   discussionContext: '',
-  planningResult: 'Proceed with code.',
-  decideCommit: 'a'.repeat(40),
-  evaluatedRevision: 'b'.repeat(64),
+  runResults: '',
+  bossReplyReceived: false,
 };
+const PENDING = {
+  questionId: 'planning', resumeStateId: 'planning', sourceItem: 'dev-1',
+  asker: { kind: 'role', roleId: 'analyst' }, question: 'Local or PR?',
+} as const;
+const ANSWERED: DevContext = { ...CONTEXT, bossReplyReceived: true, pendingBossQuestion: PENDING, bossReply: 'Neither.' };
+const plannedAs = (path: DevContext['path'], more: Partial<DevContext> = {}): DevContext => ({
+  ...CONTEXT, path, planningResult: 'Path chosen.', deliveryScope: 'The entire authorized change.', ...more,
+});
+const PLAIN = plannedAs('code');
+const DECIDED = plannedAs('decideThenCode', { decideCommit: DECISION, evaluatedRevision: DESIGN });
+const ON_BRANCH = { issueSummary: BRANCH.issueSummary, branch: BRANCH.branch, baseRevision: ENTRY };
+const VIA_PR = plannedAs('codeViaPullRequest', ON_BRANCH);
+const DECIDED_VIA_PR = plannedAs('decideThenCodeViaPullRequest', { ...ON_BRANCH, decideCommit: DECISION, evaluatedRevision: DESIGN });
+
+/** The transition the machine itself takes, with its own guards and actions. */
+function follow(stateId: string, context: DevContext, event: object) {
+  const from = devMachine.resolveState({ value: stateId as never, context });
+  const [next, actions] = transition(devMachine, from, event as never);
+  return {
+    to: next.value as string,
+    context: next.context,
+    output: next.output,
+    milestones: actions.filter(({ type }) => type === 'playbook.deliveryMilestone')
+      .map(({ params }) => params as { key: string; meaning: string; complete: boolean; identifiers: Array<{ name: string; from: string; path: string[] }> })
+      .map(({ key, meaning, complete, identifiers }) => [key, meaning, complete, ...identifiers.map(({ name, from: origin, path }) => `${name}=${origin}.${path.join('.')}`)]),
+    outcomes: actions.filter(({ type }) => type === 'playbook.acceptedOutcome').map(({ params }) => params),
+  };
+}
+const ends = (kind: 'done' | 'error', item: string, context: DevContext, value: object) =>
+  follow(of(item), context, { type: `xstate.${kind}.actor.0.${of(item)}`, ...value });
+const returns = (item: string, context: DevContext, output: unknown) => ends('done', item, context, { output });
+const throws = (item: string, context: DevContext, error: unknown) => ends('error', item, context, { error });
+const childError = (result: object) =>
+  Object.assign(new Error('The child did not succeed.'), { result: { childSessionId: 'child', ...result } });
 
 describe('DEV Source, GEARS, and FSM agreement', () => {
   it('preserves every authored instruction of the protected source', () => {
-    expect(checkSourceGearsContract(source, gearsText)).toEqual([]);
+    expect(checkSourceGearsContract(sourceText, gearsText)).toEqual([]);
   });
 
-  it('maps exactly DEV-1 through DEV-6 once', () => {
-    expect(gears.map(({ id }) => id)).toEqual([
-      'dev-1',
-      'dev-2',
-      'dev-3',
-      'dev-4',
-      'dev-5',
-      'dev-6',
-    ]);
-    // Every other item is a requirement or test item: no prompt, no result
-    // contract.
-    for (const { id, body } of itemBodies) {
-      if (byId.has(id)) continue;
-      expect(body, id).not.toMatch(/^>/m);
-      expect(body, id).not.toMatch(/^Results:/m);
-    }
-    const stateItems = [
-      ...enumeratePlayerStates(devMachine),
-      ...enumerateNestedPlaybookStates(devMachine),
-    ].map(({ sourceItem }) => sourceItem);
-    // A state cites its item ignoring ASCII letter case (DR-108 §4).
-    expect(
-      stateItems.map((sourceItem) => gearsItemFor(gears, sourceItem)?.id).sort(),
-    ).toEqual(gears.map(({ id }) => id).sort());
-  });
-
-  it('declares exactly the one Analyst role with no alias', () => {
-    const roleList = source.match(/Roles:\n\n((?:- .+\n)+)/)?.[1];
-    expect(roleList).toBe('- Analyst\n');
-    expect(gearsText).toContain('Roles:\n\n- Analyst\n');
-    expect(devRegistry.requiredRoleIds).toEqual(['analyst']);
-    expect(devRegistry.concurrentRoleSets).toEqual([]);
-    // playbook-1: the FSM export and the manifest declare the same sets.
-    expect(concurrentRoleSets).toEqual(devRegistry.concurrentRoleSets);
-    expect(devRegistry.artifactSchema).toBe(3);
-    expect(devRegistry.runtimeProfile).toEqual({
-      kind: 'shared-factory',
-      compat: { artifactSchema: 3, runtimeAbi: 1 },
+  it('declares its one role and the schema-4 profile', () => {
+    expect(sourceText).toMatch(/Roles:\n\n- Analyst\n(?!-)/);
+    expect(gearsText).toMatch(/Roles:\n\n- Analyst\n(?!-)/);
+    expect(concurrentRoleSets).toEqual([]);
+    expect(devRegistry).toMatchObject({
+      id: 'dev',
+      command: 'dev',
+      artifactSchema: 4,
+      runtimeProfile: { kind: 'shared-factory', compat: { artifactSchema: 4, runtimeAbi: 1 } },
+      requiredRoleIds: ['analyst'],
+      concurrentRoleSets: [],
     });
-  });
-
-  it('keeps the Analyst prompt and result contract verbatim', () => {
-    const states = enumeratePlayerStates(devMachine);
-    expect(states.map(({ stateId }) => stateId)).toEqual(['planAnalysis']);
-    for (const state of states) {
-      const item = gearsItemFor(gears, state.sourceItem);
-      expect(item, state.sourceItem).toBeDefined();
-      const input = state.getInput(CONTEXT);
-      expect(item?.player).toBe('Analyst');
-      expect(input.role).toBe('analyst');
-      expect(input.prompt).toBe(item?.prompt.join('\n'));
-      expect(Object.entries(input.result).slice(0, -1)).toEqual(
-        item?.results.map(
-          ({ guard, description }: { guard: string; description: string }) => [guard, description],
-        ),
-      );
-      expect(input.result.needsBossReply).toContain('question:');
-    }
-    expect([...verbatimFieldsFromGears(gearsText)]).toEqual(['planningResult']);
-  });
-
-  it('preserves the six semantic planning outcomes', () => {
-    for (const clause of [
-      'The planning result has six semantic outcomes: needs Boss reply, discussion complete, code, decide then code, code via pull request, and decide then code via pull request.',
-      "Each outcome requires affirmative support in Analyst's result; absence of a reason to choose another outcome is not support.",
-      "No outcome depends on a fixed presentation format of Analyst's reply.",
-      '`dev` shall act on the accepted outcome itself and shall not return to the session Captain for another routing decision.',
-      'Discussion complete is available only after a Boss reply, when that reply settles that no repository work should follow.',
-    ]) {
-      expect(source).toContain(clause);
-    }
-    // DR-108: each planning rule is a requirement item of its own; the
-    // discussion-complete outcome stays attached to its own result.
-    for (const [id, clause] of [
-      [
-        'dev-19',
-        "`dev` shall recognize six semantic outcomes of Analyst's planning result [[dev-1](#dev-1)]:\n\n- needs Boss reply;\n- discussion complete;\n- code;\n- decide then code;\n- code via pull request;\n- decide then code via pull request.",
-      ],
-      [
-        'dev-20',
-        "`dev` shall accept an outcome [[dev-19](#dev-19)] only on affirmative support in Analyst's result, never on the absence of a reason to choose another outcome.",
-      ],
-      [
-        'dev-21',
-        "`dev` shall make no outcome [[dev-19](#dev-19)] depend on a fixed presentation format of Analyst's reply.",
-      ],
-      [
-        'dev-23',
-        '`dev` shall act on the accepted outcome [[dev-20](#dev-20)] itself and shall not return to the session Captain for another routing decision.',
-      ],
-      [
-        'dev-12',
-        "When Analyst's planning result needs a Boss reply [[dev-1](#dev-1)], `dev` shall use the standard Boss-question suspension with Analyst's complete response.",
-      ],
-      [
-        'dev-1',
-        '- `discussionComplete`: After a Boss reply that settles that no repository work should follow, Analyst concluded the discussion; dev completes without a child call or repository change.',
-      ],
-    ] as const) {
-      expect(gearsSection(id), id).toContain(clause);
-    }
-    const item = byId.get('dev-1');
-    expect(item?.results.map(({ guard }) => guard)).toEqual([
-      'discussionComplete',
-      'code',
-      'decideThenCode',
-      'codeViaPullRequest',
-      'decideThenCodeViaPullRequest',
-    ]);
-    expect(item?.results.map(({ description }) => description)).toEqual([
-      'After a Boss reply that settles that no repository work should follow, Analyst concluded the discussion; dev completes without a child call or repository change.',
-      'Analyst chose local CODE for a settled design because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
-      'Analyst chose local DECIDE then CODE for an open or contradicted design decision because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
-      'Analyst chose CODE for a settled design and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
-      'Analyst chose DECIDE then CODE for an open or contradicted design decision and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
-    ]);
-    expect(devRegistry.summaryPolicy.copyPasteGuardNames).toEqual([
-      'code',
-      'decideThenCode',
-      'codeViaPullRequest',
-      'decideThenCodeViaPullRequest',
-    ]);
+    expect(devRegistry.createRuntime).toHaveLength(1);
+    expect(validateDevOptions(undefined)).toEqual({});
+    expect(() => validateDevOptions({ runResults: 'x' })).toThrow('captain.options.playbooks.dev.options.runResults');
   });
 
   it('advertises default PR delivery and both local exceptions to the Captain', () => {
@@ -307,545 +120,304 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     );
   });
 
-  it('compiles nested items as literal code, decide, branch, and pr calls, never player calls', () => {
-    const targets = new Map(
-      enumerateNestedPlaybookStates(devMachine).map((state) => [
-        state.sourceItem,
-        state.getInput(CONTEXT).playbookId,
-      ]),
-    );
-    expect(targets).toEqual(
-      new Map([
-        ['DEV-2', 'code'],
-        ['DEV-3', 'decide'],
-        ['DEV-4', 'code'],
-        ['DEV-5', 'branch'],
-        ['DEV-6', 'pr'],
-      ]),
-    );
-    for (const id of NESTED_ITEM_IDS) {
-      const item = byId.get(id);
-      expect(item, id).toBeDefined();
-      expect(item?.delegated).toBe(false);
-      expect(item?.player).toBeUndefined();
-      expect(item?.results, id).toEqual([]);
-      const [statement, ...attachments] = gearsSection(id).trim().split('\n').filter(Boolean);
-      expect(statement, id).toContain(`Captain shall call playbook \`${NESTED_CHILD[id]}\`:`);
-      expect(attachments, id).toEqual(item?.prompt.map((line) => `> ${line}`));
-    }
-    expect(
-      enumeratePlayerStates(devMachine).some(({ sourceItem }) =>
-        sourceItem !== 'DEV-1',
-      ),
-    ).toBe(false);
-  });
-
-  it('compiles the planning relays and each child request’s use and requirements', () => {
-    expect(byId.get('dev-2')?.prompt).toEqual(CODE_TEMPLATE);
-    expect(byId.get('dev-3')?.prompt).toEqual([...PLANNING_RELAY_TEMPLATE, DESIGN_USE]);
-    expect(byId.get('dev-4')?.prompt).toEqual(CODE_AFTER_DECIDE_TEMPLATE);
-    expect(byId.get('dev-5')?.prompt).toEqual(PLANNING_RELAY_TEMPLATE);
-    expect(byId.get('dev-6')?.prompt).toEqual([
-      ...PLANNING_RELAY_TEMPLATE,
-      '> Issue summary: <issue-summary>',
-      '> Branch: <branch>',
-      '> Base revision: <base-revision>',
-      '> Delivery scope: <delivery-scope>',
-      '> CODE commit: <last-code-commit>',
-      '> CODE review: passed',
-      '> Evaluated revision: <final-evaluated-revision>',
+  it('runs each action item once, in source order, and nothing for a requirement', () => {
+    const actions = ['dev-1', 'dev-5', 'dev-3', 'dev-4', 'dev-2', 'dev-53', 'dev-6'];
+    expect(gears.map(({ id }) => id)).toEqual(actions);
+    expect(steps.map(({ sourceItem, actor, input }) => [sourceItem, actor, input(CONTEXT).playbookId])).toEqual([
+      ['dev-1', 'player', undefined],
+      ['dev-5', 'playbook', 'branch'],
+      ['dev-3', 'playbook', 'decide'],
+      ['dev-4', 'playbook', 'code'],
+      ['dev-2', 'playbook', 'code'],
+      ['dev-53', 'script', undefined],
+      ['dev-6', 'playbook', 'pr'],
     ]);
-
-    const nested = new Map(
-      enumerateNestedPlaybookStates(devMachine).map((state) => [
-        state.stateId,
-        state.getInput(state.stateId === 'callCode'
-          ? { ...CONTEXT, decideCommit: undefined, evaluatedRevision: undefined }
-          : CONTEXT),
-      ]),
-    );
-    const planningRelay =
-      '> Original request: Plan the request.\n> Planning result: Proceed with code.';
-    expect(nested.get('callCode')).toEqual({
-      stateId: 'callCode',
-      sourceItem: 'DEV-2',
-      playbookId: 'code',
-      text: [
-        planningRelay,
-        '> Delivery scope: The entire authorized change.',
-        DELIVERY_USE,
-      ].join('\n'),
-    });
-    expect(nested.get('callDecide')).toEqual({
-      stateId: 'callDecide',
-      sourceItem: 'DEV-3',
-      playbookId: 'decide',
-      text: [planningRelay, DESIGN_USE].join('\n'),
-    });
-    expect(nested.get('callCodeAfterDecide')).toEqual({
-      stateId: 'callCodeAfterDecide',
-      sourceItem: 'DEV-4',
-      playbookId: 'code',
-      text: [
-        planningRelay,
-        `> DECIDE commit: ${CONTEXT.decideCommit}`,
-        `> Evaluated revision: ${CONTEXT.evaluatedRevision}`,
-
-        `> Delivery scope: The entire authorized change. Include the decision commit ${CONTEXT.decideCommit} and its review fixes through ${CONTEXT.evaluatedRevision}.`,
-        DELIVERY_USE,
-      ].join('\n'),
-    });
-
-    // The plain edges: planning → callCode → done and planning → callDecide →
-    // callCodeAfterDecide → done, each success arm still the plain one.
-    const states = (devMachine as unknown as {
-      config: { states: Record<string, RawChildState> };
-    }).config.states;
-    const planning = arms(states.planAnalysis?.invoke?.onDone);
-    expect(planning.find((arm) => arm.guard === 'codePlanned')?.target).toBe(
-      'callCode',
-    );
-    expect(
-      planning.find((arm) => arm.guard === 'decideThenCodePlanned')?.target,
-    ).toBe('callDecide');
-    const plainCodeSuccess = {
-      guard: 'codeSucceededOnPlainPath',
-      target: 'done',
-      actions: plainCodeActions,
-    };
-    expect(
-      arms(states.callCode?.invoke?.onDone).find(
-        (arm) => arm.guard === 'codeSucceededOnPlainPath',
-      ),
-    ).toEqual(plainCodeSuccess);
-    expect(
-      arms(states.callDecide?.invoke?.onDone).find(
-        (arm) => arm.guard === 'decideSucceeded',
-      ),
-    ).toEqual({
-      guard: 'decideSucceeded',
-      target: 'callCodeAfterDecide',
-      actions: 'rememberDecideResult',
-    });
-    expect(
-      arms(states.callCodeAfterDecide?.invoke?.onDone).find(
-        (arm) => arm.guard === 'codeSucceededOnPlainPath',
-      ),
-    ).toEqual(plainCodeSuccess);
+    for (const { id, body } of itemBodies) {
+      if (actions.includes(id)) continue;
+      expect(body, id).not.toMatch(/^>/m);
+      expect(body, id).not.toMatch(/^Results:/m);
+    }
   });
 
-  it('states the review handoffs in requirements cited by their verification flows', () => {
-    expect(gearsSection('dev-36')).toContain(citation('dev-4'));
-    expect(gearsSection('dev-28')).toContain(citation('dev-36'));
-    expect(gearsSection('dev-29')).toContain(citation('dev-36'));
-    expect(gearsSection('dev-36')).toContain('Omit that line on clean success.');
-    expect(source).toContain('Include the design corrections line only for ready-with-findings');
-    for (const call of ['dev-2', 'dev-4', 'dev-6']) {
-      expect(gearsSection('dev-37')).toContain(citation(call));
-    }
-    expect(gearsSection('dev-29')).toContain(citation('dev-37'));
-    expect(source).toContain('Use the same scope in both the CODE and PR requests.');
-    expect(source).toContain("CODE's clean result as its sole review evidence");
+  it('keeps the planning prompt and its results verbatim', () => {
+    const item = gearsItemFor(gears, 'dev-1')!;
+    const input = inputOf('dev-1', ANSWERED) as PlayerInput;
+    expect(item.player).toBe('Analyst');
+    expect(input).toMatchObject({
+      role: 'analyst',
+      prompt: item.prompt.join('\n'),
+      developmentRequest: CONTEXT.developmentRequest,
+      pendingBossQuestion: PENDING,
+      bossReply: 'Neither.',
+    });
+    expect(Object.entries(input.result).slice(0, -1))
+      .toEqual(item.results.map(({ guard, description }) => [guard, description]));
+    expect(input.result.needsBossReply).toContain('question:');
+    expect([...verbatimFieldsFromGears(gearsText)]).toEqual(['planningResult']);
+    expect(devRegistry.summaryPolicy.copyPasteGuardNames)
+      .toEqual(item.results.map(({ guard }) => guard).filter((guard) => guard !== 'discussionComplete'));
+    expect(Object.keys(devRegistry.summaryPolicy.stateCountLabels)).toEqual([of('dev-1')]);
   });
 
-  it('pins every authored child outcome to its compiled route', () => {
-    for (const clause of [
-      "`dev` completes with its final child's successful result.",
-      'An authored child abort, failure or insufficient success stops the path and relays its canonical result.',
-      'An out-of-contract call failure parks `dev` with its control-plane error.',
-      "`dev` shall use each child's canonical structured result as the source of its summary, identities and review evidence, with full lowercase Git OIDs for every revision",
-      'For code, or after any required decision succeeds, `dev` calls `code`',
-      'DECIDE gives the sole design assessment before implementation',
-      'On either pull-request path, `dev` first calls `branch`',
-      'On success it continues with the corresponding plain path through implementation.',
-      'Clean, verified CODE success completes a plain path.',
-      'On a PR path, call `pr` with the common context',
-    ]) {
-      expect(source).toContain(clause);
+  // playbook-38, playbook-52, playbook-53: Analyst resolves routing and leaves
+  // decisions and implementation to the playbooks it selects.
+  it.each<[string, string[]]>([
+    ['design determines whether DECIDE is needed', [
+      'For authorized work, choose CODE if existing decisions and spec items settle the design.',
+      'Choose DECIDE then CODE if the work depends on an open or contradicted design decision.',
+      'The size of the change does not determine the path.',
+      'Leave design choices to DECIDE and implementation choices to CODE.',
+    ]],
+    ['a remote makes PR delivery the default for authorized work', [
+      'Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.',
+      'Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.',
+    ]],
+    ['destination, default base, and access are checked read-only', [
+      'Plan a new branch by default.',
+      'Only when Boss explicitly asks to continue on a named existing branch, carry that request and the exact branch name in the plan.',
+      'A branch mention or the current checkout alone does not authorize reuse.',
+      'If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branch preparation.',
+      'For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits the PR would publish from the current HEAD.',
+      'If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants.',
+      'If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.',
+      'On either branch path, earlier commits within scope need no additional authorization.',
+    ]],
+    ['planning changes nothing and reads only what routing needs', [
+      'Do not change files or commit while planning or discussing the request.',
+      'Read the specs and inspect the repository only as far as the routing choice requires.',
+      'If the request names a GitHub issue, read the issue and its comments with `gh issue view --comments` and the issue number.',
+    ]],
+    ['the plan adds no work and its note is short', [
+      'The plan and its note add no work to it.',
+      'Give the chosen path and a planning note of at most ten lines.',
+      'Name the decisions and spec items that settle the work or the open point DECIDE must settle, the scope, the delivery destination (GitHub repository and default base) or reason for local work, and any facts from a named issue and its comments the playbooks need.',
+      'Leave design, proposals, implementation instructions and file-level findings to the called playbooks.',
+    ]],
+    ['one question settles routing or authorization', [
+      'Ask one short question only when the answer determines the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work.',
+      'State the alternatives and any obstacle.',
+      'A question or exploratory discussion alone authorizes no repository work.',
+      'Choose `discussion complete` only after a Boss reply settles that no repository work should follow.',
+      'A reply that chooses a path asks Boss nothing. A reply that asks Boss chooses no path.',
+    ]],
+  ])('requires that %s', (_rule, clauses) => {
+    for (const clause of clauses) expect((inputOf('dev-1', CONTEXT) as PlayerInput).prompt).toContain(clause);
+  });
+
+  it('sends each child exactly its authored request, without the lines whose value is absent', () => {
+    // A relayed text stays inside its quote, line by line.
+    const filled = (item: string, values: Record<string, string | undefined>) =>
+      gearsItemFor(gears, item)!.prompt.flatMap((line) => {
+        const token = /<([a-z-]+)>$/.exec(line)?.[1];
+        if (token === undefined) return [line];
+        const value = values[token];
+        if (value === undefined) return [];
+        return [line.replace(`<${token}>`, () => value.split('\n').map((part, index) => index === 0 ? part : part === '' ? '>' : `> ${part}`).join('\n'))];
+      }).join('\n');
+    const scope = 'The entire authorized change.';
+    for (const discussionContext of ['', 'Analyst question: Local?\nBoss reply: Yes.\n\nOnly.']) {
+      const context: DevContext = {
+        ...DECIDED_VIA_PR, discussionContext, planningResult: 'Path chosen.\n\nScope: retries.',
+        deliveryScope: scope, lastCodeCommit: WORK, finalEvaluatedRevision: REVIEWED,
+      };
+      const values = {
+        'development-request': context.developmentRequest,
+        'discussion-context': discussionContext || undefined,
+        'planning-result': context.planningResult,
+        'delivery-scope': scope,
+        'decide-commit': DECISION,
+        'evaluated-revision': DESIGN,
+        'design-findings': undefined as string | undefined,
+        'issue-summary': BRANCH.issueSummary,
+        branch: BRANCH.branch,
+        'base-revision': ENTRY,
+        'last-code-commit': WORK,
+        'final-evaluated-revision': REVIEWED,
+      };
+      for (const item of ['dev-5', 'dev-3', 'dev-4', 'dev-2', 'dev-6']) {
+        expect(inputOf(item, context), item).toMatchObject({ stateId: of(item), sourceItem: item, text: filled(item, values) });
+      }
+      // The design corrections appear only for a decision with findings.
+      expect(inputOf('dev-4', { ...context, designFindings: FINDINGS.reviewerOutput }).text)
+        .toBe(filled('dev-4', { ...values, 'design-findings': FINDINGS.reviewerOutput }));
+      expect(inputOf('dev-4', context).text).not.toContain('Design corrections');
     }
-    // DR-108: the source's relay, park and identity rules are requirement
-    // items stated once, each citing every nested item it governs.
-    expect(gearsSection('dev-9')).toContain(
-      'returns an authored abort or failure, or a terminal result that does not prove the success required for the selected path [[dev-35](#dev-35)], `dev` shall start no later child and shall end by relaying that canonical result, a `branch` or `pr` failure included.',
-    );
-    expect(gearsSection('dev-10')).toContain(
-      'fails outside its authored result contract, `dev` shall park as failed and retain the control-plane error.',
-    );
-    expect(gearsSection('dev-26')).toContain(
-      "`dev` shall consume commit, revision, branch, and pull-request identities only from each child's canonical structured result, never from player prose:",
-    );
-    for (const id of NESTED_ITEM_IDS) {
-      expect(gearsSection(id), id).toContain(
-        `Captain shall call playbook \`${NESTED_CHILD[id]}\`:`,
-      );
-      for (const rule of ['dev-9', 'dev-10', 'dev-26']) {
-        expect(gearsSection(rule), `${rule} cites ${id}`).toContain(citation(id));
+  });
+
+  it('follows each planning outcome only on what it needs', () => {
+    const plan = (guard: string) => ({ guard, planningResult: 'Path chosen.' });
+    const table: Array<[object, string, DevContext?]> = [
+      [plan('code'), of('dev-2')],
+      [plan('decideThenCode'), of('dev-3')],
+      [plan('codeViaPullRequest'), of('dev-5')],
+      [plan('decideThenCodeViaPullRequest'), of('dev-5')],
+      [{ guard: 'needsBossReply', question: 'Local or PR?' }, 'awaitBossReply'],
+      [{ guard: 'discussionComplete' }, 'discussionComplete', ANSWERED],
+      // No work is never the first reading: a Boss reply has to settle it.
+      [{ guard: 'discussionComplete' }, 'failed'],
+      [{ guard: 'code', planningResult: ' ' }, 'failed'],
+      [{ guard: 'needsBossReply', question: ' ' }, 'failed'],
+      [{ guard: 'noOutcome' }, 'failed'],
+    ];
+    for (const [output, target, context = CONTEXT] of table) {
+      const { to, outcomes, milestones } = returns('dev-1', context, output);
+      expect(to, JSON.stringify(output)).toBe(target);
+      expect(outcomes).toEqual(target === 'failed' ? []
+        : [{ source: of('dev-1'), target, acceptedOutcome: (output as { guard: string }).guard }]);
+      expect(milestones).toEqual([]);
+    }
+    expect(returns('dev-1', ANSWERED, { guard: 'discussionComplete' }).output).toEqual({ status: 'discussion-complete' });
+    expect(returns('dev-1', ANSWERED, plan('code')).context.discussionContext)
+      .toBe('Analyst question: Local or PR?\nBoss reply: Neither.');
+    expect(throws('dev-1', CONTEXT, new Error('down'))).toMatchObject({ to: 'failed', context: { lastError: { message: 'down' } } });
+  });
+
+  const branchReady = ['branch', 'Local branch prepared', false, 'branch=result.branch', 'baseRevision=result.baseRevision'];
+  const reviewed = (complete: boolean) => ['code', 'Reviewed local work', complete, 'finalEvaluatedRevision=result.finalEvaluatedRevision'];
+
+  it('goes on from each child success along the planned path, with its milestones', () => {
+    const table: Array<[string, DevContext, object, string, unknown[]]> = [
+      ['dev-5', plannedAs('codeViaPullRequest'), BRANCH, of('dev-2'), [branchReady]],
+      ['dev-5', plannedAs('codeViaPullRequest'), { ...BRANCH, status: 'continued' }, of('dev-2'), [branchReady]],
+      ['dev-5', plannedAs('decideThenCodeViaPullRequest'), BRANCH, of('dev-3'), [branchReady]],
+      ['dev-3', plannedAs('decideThenCode'), DECIDE, of('dev-4'), []],
+      ['dev-3', plannedAs('decideThenCodeViaPullRequest', ON_BRANCH), FINDINGS, of('dev-4'), []],
+      ['dev-2', PLAIN, CODE, 'done', [reviewed(true)]],
+      ['dev-4', DECIDED, CODE, 'done', [reviewed(true)]],
+      ['dev-2', VIA_PR, CODE, of('dev-53'), [reviewed(false)]],
+      ['dev-4', DECIDED_VIA_PR, CODE, of('dev-53'), [reviewed(false)]],
+      ['dev-6', VIA_PR, PR, 'done', []],
+      ['dev-6', DECIDED_VIA_PR, { ...PR, localDefaultUpdated: false }, 'done', []],
+    ];
+    for (const [item, context, output, target, milestones] of table) {
+      const next = returns(item, context, output);
+      expect(next.to, `${item} on ${context.path}`).toBe(target);
+      expect(next.milestones, `${item} on ${context.path}`).toEqual(milestones);
+      if (target === 'done') {
+        expect(next.output).toEqual({ status: 'complete', childPlaybookId: item === 'dev-6' ? 'pr' : 'code', childOutput: output });
       }
     }
-    expect(gearsSection('dev-25')).toContain(
-      'Before calling `code` [[dev-4](#dev-4)], `dev` shall use the result of `decide` [[dev-3](#dev-3)] as its sole design assessment.',
-    );
-    // Only after `decide` succeeds does `dev` call `code`, with the
-    // `decide`-owned commit and evaluated revision from `decide`'s result.
-    expect(gearsSection('dev-4')).toContain(
-      'When `decide` succeeds [[dev-3](#dev-3)] [[dev-35](#dev-35)], Captain shall call playbook `code`:',
-    );
-    expect(gearsSection('dev-26')).toContain(
-      '- the `decide`-owned commit and exact evaluated repository revision passed to `code` [[dev-4](#dev-4)], from the result of `decide` [[dev-3](#dev-3)];',
-    );
-    // On the plain paths `code` success completes `dev`, which calls neither
-    // `branch` nor `pr`; on the pull-request paths `pr` success does.
-    expect(gearsSection('dev-8')).toContain(
-      "When the final child call of the selected path succeeds [[dev-35](#dev-35)], `dev` shall complete with that call's successful result:\n\n- `code` on the code path [[dev-2](#dev-2)] and on the decide then code path [[dev-4](#dev-4)];\n- `pr` on the code via pull request path and on the decide then code via pull request path [[dev-6](#dev-6)].",
-    );
-    expect(gearsSection('dev-24')).toContain(
-      'While the selected path is code or decide then code, `dev` shall call neither `branch` [[dev-5](#dev-5)] nor `pr` [[dev-6](#dev-6)].',
-    );
-    // On a pull-request path, only after `code` succeeds does `dev` call `pr`.
-    expect(gearsSection('dev-6')).toContain(
-      'While the selected path is code via pull request or decide then code via pull request, when `code` succeeds [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)], Captain shall call playbook `pr`:',
-    );
-    expect(gearsSection('dev-35')).toContain('exact clean, verified `complete` shape');
-    // Only after `branch` succeeds does `dev` continue with `code`, or with
-    // `decide` and then `code`, through the plain path's own call.
-    expect(gearsSection('dev-2')).toContain(
-      'When Analyst chooses the code path [[dev-1](#dev-1)] or `branch` succeeds on the code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `code`:',
-    );
-    expect(gearsSection('dev-3')).toContain(
-      'When Analyst chooses the decide then code path [[dev-1](#dev-1)] or `branch` succeeds on the decide then code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `decide`:',
-    );
-    // The `pr` call's identities come from the `branch` and `code` results.
-    expect(gearsSection('dev-26')).toContain(
-      '- the issue or request summary, branch and base revision passed to `pr` [[dev-6](#dev-6)], from the result of `branch` [[dev-5](#dev-5)];\n- the last `code`-owned commit and exact final evaluated repository revision passed to `pr` [[dev-6](#dev-6)], from the result of `code` [[dev-2](#dev-2)] [[dev-4](#dev-4)].',
-    );
-
-    const states = (devMachine as unknown as {
-      config: { states: Record<string, RawChildState> };
-    }).config.states;
-    const createBranch = states.createBranch?.invoke;
-    const callCode = states.callCode?.invoke;
-    const callDecide = states.callDecide?.invoke;
-    const callCodeAfterDecide = states.callCodeAfterDecide?.invoke;
-    const openPullRequest = states.openPullRequest?.invoke;
-    expect({
-      branchForCode: route(arms(createBranch?.onDone)[0]),
-      branchForDecide: route(arms(createBranch?.onDone)[1]),
-      branchInsufficient: route(arms(createBranch?.onDone)[2]),
-      branchAuthoredFailure: route(arms(createBranch?.onError)[0]),
-      branchControlFailure: route(arms(createBranch?.onError)[1]),
-      codeSuccessViaPullRequest: route(arms(callCode?.onDone)[0]),
-      codeSuccess: route(arms(callCode?.onDone)[1]),
-      codeInsufficient: route(arms(callCode?.onDone)[2]),
-      codeAuthoredFailure: route(arms(callCode?.onError)[0]),
-      codeControlFailure: route(arms(callCode?.onError)[1]),
-      decideSuccess: route(arms(callDecide?.onDone)[0]),
-      decideInsufficient: route(arms(callDecide?.onDone)[1]),
-      decideAuthoredFailure: route(arms(callDecide?.onError)[0]),
-      decideControlFailure: route(arms(callDecide?.onError)[1]),
-      finalSuccessViaPullRequest: route(arms(callCodeAfterDecide?.onDone)[0]),
-      finalSuccess: route(arms(callCodeAfterDecide?.onDone)[1]),
-      finalInsufficient: route(arms(callCodeAfterDecide?.onDone)[2]),
-      finalAuthoredFailure: route(arms(callCodeAfterDecide?.onError)[0]),
-      finalControlFailure: route(arms(callCodeAfterDecide?.onError)[1]),
-      prSuccess: route(arms(openPullRequest?.onDone)[0]),
-      prInsufficient: route(arms(openPullRequest?.onDone)[1]),
-      prAuthoredFailure: route(arms(openPullRequest?.onError)[0]),
-      prControlFailure: route(arms(openPullRequest?.onError)[1]),
-    }).toEqual({
-      branchForCode: {
-        guard: 'branchSucceededForCode',
-        target: 'callCode',
-        actions: branchSuccessActions,
-      },
-      branchForDecide: {
-        guard: 'branchSucceededForDecide',
-        target: 'callDecide',
-        actions: branchSuccessActions,
-      },
-      branchInsufficient: {
-        guard: undefined,
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithInsufficientResult',
-          params: { playbookId: 'branch' },
-        },
-      },
-      branchAuthoredFailure: {
-        guard: 'authoredBranchResult',
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithAuthoredChildResult',
-          params: { playbookId: 'branch' },
-        },
-      },
-      branchControlFailure: {
-        guard: undefined,
-        target: 'failed',
-        actions: 'rememberActorError',
-      },
-      codeSuccessViaPullRequest: {
-        guard: 'codeSucceededOnPullRequestPath',
-        target: 'openPullRequest',
-        actions: prCodeActions,
-      },
-      codeSuccess: {
-        guard: 'codeSucceededOnPlainPath',
-        target: 'done',
-        actions: plainCodeActions,
-      },
-      codeInsufficient: {
-        guard: undefined,
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithInsufficientResult',
-          params: { playbookId: 'code' },
-        },
-      },
-      codeAuthoredFailure: {
-        guard: 'authoredCodeResult',
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithAuthoredChildResult',
-          params: { playbookId: 'code' },
-        },
-      },
-      codeControlFailure: {
-        guard: undefined,
-        target: 'failed',
-        actions: 'rememberActorError',
-      },
-      decideSuccess: {
-        guard: 'decideSucceeded',
-        target: 'callCodeAfterDecide',
-        actions: 'rememberDecideResult',
-      },
-      decideInsufficient: {
-        guard: undefined,
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithInsufficientResult',
-          params: { playbookId: 'decide' },
-        },
-      },
-      decideAuthoredFailure: {
-        guard: 'authoredDecideResult',
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithAuthoredChildResult',
-          params: { playbookId: 'decide' },
-        },
-      },
-      decideControlFailure: {
-        guard: undefined,
-        target: 'failed',
-        actions: 'rememberActorError',
-      },
-      finalSuccessViaPullRequest: {
-        guard: 'codeSucceededOnPullRequestPath',
-        target: 'openPullRequest',
-        actions: prCodeActions,
-      },
-      finalSuccess: {
-        guard: 'codeSucceededOnPlainPath',
-        target: 'done',
-        actions: plainCodeActions,
-      },
-      finalInsufficient: {
-        guard: undefined,
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithInsufficientResult',
-          params: { playbookId: 'code' },
-        },
-      },
-      finalAuthoredFailure: {
-        guard: 'authoredCodeResult',
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithAuthoredChildResult',
-          params: { playbookId: 'code' },
-        },
-      },
-      finalControlFailure: {
-        guard: undefined,
-        target: 'failed',
-        actions: 'rememberActorError',
-      },
-      prSuccess: {
-        guard: 'prSucceeded',
-        target: 'done',
-        actions: {
-          type: 'completeWithChildSuccess',
-          params: { childPlaybookId: 'pr' },
-        },
-      },
-      prInsufficient: {
-        guard: undefined,
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithInsufficientResult',
-          params: { playbookId: 'pr' },
-        },
-      },
-      prAuthoredFailure: {
-        guard: 'authoredPrResult',
-        target: 'reportedChildFailure',
-        actions: {
-          type: 'completeWithAuthoredChildResult',
-          params: { playbookId: 'pr' },
-        },
-      },
-      prControlFailure: {
-        guard: undefined,
-        target: 'failed',
-        actions: 'rememberActorError',
-      },
-    });
-  });
-
-  it('publishes a distinct terminal meaning per authored outcome', () => {
-    const states = (devMachine as unknown as {
-      config: {
-        states: Record<
-          string,
-          { type?: string; description?: string } & RawChildState
-        >;
-      };
-    }).config.states;
-
-    const finalIds = Object.entries(states)
-      .filter(([, state]) => state.type === 'final')
-      .map(([id]) => id)
-      .sort();
-    // DR-050 adds no terminal: `branch` and `pr` failures relay through the
-    // existing failure terminal and `pr` success completes the existing one.
-    expect(finalIds).toEqual([
-      'discussionComplete',
-      'done',
-      'reportedChildFailure',
-    ]);
-
-    const entering = new Map<string, string[]>();
-    for (const state of Object.values(states)) {
-      for (const arm of [
-        ...arms(state.invoke?.onDone),
-        ...arms(state.invoke?.onError),
-      ]) {
-        if (arm.target === undefined || !finalIds.includes(arm.target)) {
-          continue;
-        }
-        entering.set(arm.target, [
-          ...(entering.get(arm.target) ?? []),
-          actionLabels(arm.actions),
-        ]);
-      }
-    }
-
-    // Every arm entering a terminal state carries that state's own outcome,
-    // so the description a host quotes holds however the run arrived there.
-    expect(entering.get('done')).toEqual([
-      'completeWithChildSuccess(code),playbook.deliveryMilestone',
-      'completeWithChildSuccess(code),playbook.deliveryMilestone',
-      'completeWithChildSuccess(pr)',
-    ]);
-    expect(
-      entering
-        .get('discussionComplete')
-        ?.map((actions) => actions.includes('completeDiscussion')),
-    ).toEqual([true]);
-    expect(entering.get('reportedChildFailure')?.sort()).toEqual([
-      'completeWithAuthoredChildResult(branch)',
-      'completeWithAuthoredChildResult(code)',
-      'completeWithAuthoredChildResult(code)',
-      'completeWithAuthoredChildResult(decide)',
-      'completeWithAuthoredChildResult(pr)',
-      'completeWithInsufficientResult(branch)',
-      'completeWithInsufficientResult(code)',
-      'completeWithInsufficientResult(code)',
-      'completeWithInsufficientResult(decide)',
-      'completeWithInsufficientResult(pr)',
-    ]);
-    expect(states.discussionComplete?.description).toContain(
-      'no child call or repository change',
-    );
-    expect(states.done?.description).toContain('successful result');
-    for (const reason of [
-      'was aborted, failed, or did not return the result DEV needs',
-      'DEV needs CODE to finish with a clean review',
-    ]) {
-      expect(states.reportedChildFailure?.description).toContain(reason);
-    }
-    expect(states.reportedChildFailure?.description).not.toContain(
-      'successful result',
-    );
-  });
-
-  it('publishes stable descriptions and the correct runtime tags', () => {
-    const states = (devMachine as unknown as {
-      config: {
-        states: Record<
-          string,
-          {
-            type?: string;
-            description?: string;
-            tags?: readonly string[];
-            meta?: unknown;
-          }
-        >;
-      };
-    }).config.states;
-    // DR-048: every final state declares whether its outcome means success
-    // or failure. DEV's two completions are successes and its relayed child
-    // failure is a failure, so DEV's own caller routes it mechanically.
-    const terminalKinds: Readonly<Record<string, 'success' | 'failure'>> = {
-      discussionComplete: 'success',
-      done: 'success',
-      reportedChildFailure: 'failure',
-    };
-    expect(
-      Object.entries(states)
-        .filter(([, state]) => state.type === 'final')
-        .map(([id]) => id)
-        .sort(),
-    ).toEqual(Object.keys(terminalKinds).sort());
-    expect(states.planAnalysis?.tags).toContain('playbook.busy');
-    for (const id of [
-      'createBranch',
-      'callCode',
-      'callDecide',
-      'callCodeAfterDecide',
-      'openPullRequest',
-    ]) {
-      expect(states[id]?.tags).toContain('playbook.suspended');
-    }
-    for (const id of ['ready', 'awaitBossReply', 'failed']) {
-      expect(states[id]?.tags).toContain('playbook.parked');
-    }
-    const declaredRoles = new Map(
-      enumeratePlayerStates(devMachine).map(({ stateId, sourceItem }) => [
-        stateId,
-        gearsItemFor(gears, sourceItem)?.player?.toLowerCase(),
-      ]),
-    );
+    // PR's own milestones are DEV's; no other child's are.
     for (const [id, state] of Object.entries(states)) {
-      const delegated = declaredRoles.has(id);
-      const role = declaredRoles.get(id);
-      if (delegated) expect(role, id).toBeDefined();
+      expect(state.meta?.playbook.delivery, id).toEqual(id === of('dev-6') ? { relay: true } : undefined);
+    }
+  });
+
+  // playbook-38: DEV's one command stands between CODE and PR.
+  it('calls PR only after its own command has found HEAD at the reviewed commit', () => {
+    const command = /\(`\$`\):\n\n((?:>.*\n)+)/.exec(sourceText)![1]!.trimEnd().replace(/^> ?/gm, '');
+    for (const context of [VIA_PR, DECIDED_VIA_PR].map((planned) => ({ ...planned, lastCodeCommit: WORK, finalEvaluatedRevision: REVIEWED }))) {
+      expect(inputOf('dev-53', context)).toMatchObject({ command, values: { 'final-evaluated-revision': REVIEWED } });
+      expect(returns('dev-53', context, { guard: 'passed', exitStatus: 0 })).toMatchObject({ to: of('dev-6'), milestones: [], outcomes: [] });
+      for (const output of [{ guard: 'refused', exitStatus: 1 }, { guard: 'passed', exitStatus: 1 }, undefined]) {
+        expect(returns('dev-53', context, output), JSON.stringify(output)).toMatchObject({ to: 'failed', milestones: [] });
+      }
+    }
+  });
+
+  it('names in the delivery scope the decision and the change the pull request carries', () => {
+    const decision = `It includes the decision commit ${DECISION} and its review fixes through its evaluated revision ${DESIGN}.`;
+    const candidate = `For PR delivery it includes the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry ${ENTRY}.`;
+    const whole = 'The entire authorized change.';
+    expect(returns('dev-1', CONTEXT, { guard: 'code', planningResult: 'x' }).context.deliveryScope).toBe(whole);
+    expect(returns('dev-5', plannedAs('codeViaPullRequest'), BRANCH).context.deliveryScope).toBe(`${whole} ${candidate}`);
+    expect(returns('dev-3', plannedAs('decideThenCode'), DECIDE).context.deliveryScope).toBe(`${whole} ${decision}`);
+    expect(returns('dev-3', plannedAs('decideThenCodeViaPullRequest', ON_BRANCH), FINDINGS).context)
+      .toMatchObject({ deliveryScope: `${whole} ${decision} ${candidate}`, designFindings: FINDINGS.reviewerOutput });
+  });
+
+  it('stops on a child result other than the success its path requires, relaying it', () => {
+    const without = (value: object, key: string) => Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
+    const table: Array<[string, string, DevContext[], unknown[]]> = [
+      ['dev-5', 'branch', [plannedAs('codeViaPullRequest'), plannedAs('decideThenCodeViaPullRequest')], [
+        { ...BRANCH, status: 'done' }, { ...BRANCH, branch: ' ' }, { ...BRANCH, issueSummary: '' },
+        { ...BRANCH, baseRevision: 'abc1234' }, { ...BRANCH, baseRevision: ENTRY.toUpperCase() },
+        without(BRANCH, 'baseRevision'), { ...BRANCH, extra: 1 },
+      ]],
+      ['dev-3', 'decide', [plannedAs('decideThenCode'), plannedAs('decideThenCodeViaPullRequest', ON_BRANCH)], [
+        { ...DECIDE, status: 'blocked' }, { ...DECIDE, evaluatedRevision: DESIGN.toUpperCase() },
+        { ...DECIDE, reviewerOutput: 'x' }, { ...FINDINGS, reviewerOutput: ' ' }, without(FINDINGS, 'reviewerOutput'), null,
+      ]],
+      ...[['dev-2', PLAIN, VIA_PR], ['dev-4', DECIDED, DECIDED_VIA_PR]].map(([item, ...contexts]) => [item, 'code', contexts, [
+        { ...CODE, allReviewsPassed: false }, { ...CODE, lastCodeCommit: 'short' }, { ...CODE, status: 'ready-with-findings' },
+        { ...CODE, reviewerOutput: 'x' }, without(CODE, 'finalEvaluatedRevision'), undefined,
+      ]] as [string, string, DevContext[], unknown[]]),
+      ['dev-6', 'pr', [VIA_PR, DECIDED_VIA_PR], [
+        { ...PR, status: 'open' }, { ...PR, pullRequest: 34 }, { ...PR, pullRequest: '034' }, { ...PR, pullRequestUrl: '' },
+        { ...PR, localDefaultUpdated: 'yes' }, { ...PR, mergedHead: REVIEWED }, undefined,
+      ]],
+    ];
+    for (const [item, playbookId, contexts, outputs] of table) {
+      for (const context of contexts) {
+        for (const output of outputs) {
+          const next = returns(item, context, output);
+          expect(next, `${item} ${JSON.stringify(output)}`).toMatchObject({ to: 'stopped', milestones: [] });
+          expect(next.output).toEqual({
+            status: 'child-failed',
+            childResult: { playbookId, status: 'ok', ...(output === undefined ? {} : { output }) },
+          });
+        }
+        const refusal = { status: 'ok', playbookId, output: { reason: 'x' }, terminal: { stateId: 'refused', kind: 'failure', description: 'Refused.' } };
+        const broken = { status: 'error', playbookId, error: { name: 'E', message: 'broke' } };
+        for (const [result, childResult] of [
+          [refusal, { playbookId, status: 'ok', output: { reason: 'x' } }],
+          [broken, broken],
+          [{ status: 'aborted', playbookId }, { playbookId, status: 'aborted', error: { name: 'AbortError', message: 'The playbook call was aborted.' } }],
+        ] as Array<[object, { playbookId: string }]>) {
+          expect(throws(item, context, childError(result)), `${item} ${JSON.stringify(result)}`)
+            .toMatchObject({ to: 'stopped', output: { status: 'child-failed', childResult }, milestones: [] });
+        }
+        // An error that is not this child's own result parks the run.
+        for (const error of [new Error('no such playbook'), childError({ status: 'error', playbookId: 'other', error: broken.error })]) {
+          expect(throws(item, context, error)).toMatchObject({ to: 'failed', context: { lastError: { message: error.message } } });
+        }
+      }
+    }
+  });
+
+  it('takes a new request only where it is parked, clean of the earlier one, and jumps nowhere', () => {
+    const before = { ...ANSWERED, ...DECIDED_VIA_PR, discussionContext: 'Earlier.', runResults: 'Tests: 3 failed', designFindings: 'F1', pendingBossQuestion: PENDING };
+    for (const id of Object.keys(states)) {
+      const { to, context } = follow(id, before, { type: 'BOSS_INTENT', bossIntent: 'Rename the flag.' });
+      if (['ready', 'awaitBossReply', 'failed'].includes(id)) {
+        expect(to, id).toBe(of('dev-1'));
+        expect(Object.fromEntries(Object.entries(context).filter(([, value]) => value !== undefined))).toEqual({
+          developmentRequest: 'Rename the flag.', discussionContext: '', runResults: 'Tests: 3 failed', bossReplyReceived: false,
+        });
+      } else {
+        expect(to, id).toBe(id);
+      }
+      expect(Object.keys(states[id]!.on ?? {}), id).not.toContain('BOSS_INTERRUPT');
+    }
+    expect(Object.keys(root.on ?? {})).toEqual([]);
+    const reply = (answer: string, questionId?: string) =>
+      follow('awaitBossReply', { ...CONTEXT, pendingBossQuestion: PENDING }, { type: 'BOSS_REPLY', answer, ...(questionId === undefined ? {} : { questionId }) });
+    expect(reply('Local.')).toMatchObject({ to: of('dev-1'), context: { bossReply: 'Local.', pendingBossQuestion: PENDING } });
+    expect(reply('Local.', 'planning').to).toBe(of('dev-1'));
+    for (const next of [reply(' '), reply('Local.', 'other')]) expect(next.to).toBe('failed');
+  });
+
+  it('publishes each state with its description, tag and, at an end, what it means', () => {
+    const ending: Record<string, string> = { done: 'success', discussionComplete: 'success', stopped: 'failure' };
+    const parked = ['ready', 'awaitBossReply', 'failed'];
+    expect(Object.keys(states).filter((id) => states[id]!.type === 'final').sort()).toEqual(Object.keys(ending).sort());
+    for (const [id, state] of Object.entries(states)) {
+      const step = steps.find(({ stateId }) => stateId === id);
       expect(state.description, id).toBeTruthy();
       expect(state.meta, id).toEqual({
         playbook: {
-          stateId: id,
-          description: state.description,
-          ...(delegated ? { role } : {}),
-          ...(id === 'openPullRequest' ? { delivery: { relay: true } } : {}),
-          ...(terminalKinds[id] === undefined
-            ? {}
-            : { terminal: terminalKinds[id] }),
+          stateId: id, description: state.description,
+          ...(step?.actor === 'player' ? { role: 'analyst' } : {}),
+          ...(id === of('dev-6') ? { delivery: { relay: true } } : {}),
+          ...(ending[id] === undefined ? {} : { terminal: ending[id] }),
         },
       });
+      if (ending[id] === undefined) {
+        expect(state.tags, id).toEqual([parked.includes(id) ? 'playbook.parked' : step!.actor === 'playbook' ? 'playbook.suspended' : 'playbook.busy']);
+      }
     }
-    expect(enumerateRootEvents(devMachine).startDev.target).toBe(
-      'planAnalysis',
-    );
+    expect(new Set(Object.keys(ending).map((id) => states[id]!.description)).size).toBe(3);
+    expect(states.discussionComplete!.description).toContain('no repository work should follow');
+    expect(states.stopped!.description).toMatch(/abort, failure or insufficient success/);
   });
 });

@@ -23,6 +23,6 @@ The compiler and its integration evidence follow the existing shared factory pro
 
 ## Consequences
 
-Existing valid scalar flat artifacts and keyed parallel artifacts retain their behavior, API, artifact schema, and repository receipt guarantees.
+Existing valid scalar flat artifacts and keyed parallel artifacts retain their behavior, API, and artifact schema.
 Flat keyed artifacts require FSM regeneration; successful execution of a path that asks no question does not prove Boss-reply compatibility.
-The integration evidence includes a materialized and compiled flat artifact running through the shared factory, with exact question discovery, resumed reply, and unchanged Git receipts.
+The integration evidence includes a materialized and compiled flat artifact running through the shared factory, with exact question discovery and resumed reply.

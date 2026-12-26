@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted.
+Accepted; revised (2026-12-25).
 Amends [DR-051](051-host-selected-runtime-recovery.md).
-Amended by [DR-063](063-failures-explain-themselves.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md).
+Amended by [DR-063](063-failures-explain-themselves.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -23,14 +23,12 @@ An exit that works only while the provider is healthy is not an exit.
 
 ## Decision
 
-- The shell publishes Boss-facing controls of its own between turns, disjoint from the leaf's advertised runtime actions and each carrying its standing like every advertised action ([DR-063](063-failures-explain-themselves.md)): a give-up while a root is engaged, an investigation wherever [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) makes one available, including an ended run while idle.
+- The shell publishes Boss-facing controls of its own between turns, disjoint from the leaf's advertised runtime actions and each an id and label like them ([DR-063](063-failures-explain-themselves.md)): a give-up while a root is engaged, an investigation wherever [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) makes one available, including an ended run while idle.
   It offers a distinct control for a stopped run whose delivery is proved complete under [DR-117](117-close-a-delivered-run.md).
   The shell publishes no controls while a turn is active.
 - A host may select the give-up as the next Boss turn's decision, exactly as it may select a runtime action. The turn enters decided, reaches the shell through the controller port as `dismiss`, and every validation that selection carries is unchanged.
 - A give-up turn makes no model call. Its decision is the host's, and its closing reply is the shell's own deterministic rendering of that settlement, presented through the one presentation seam under the same single-attempt rule. The durable conversation learns of the turn through the catch-up this shell already defines, never through a second memory channel.
 - A give-up clears the root's retained generation instead of retaining it. An ordinary dismissal preserves the turn-start candidate so the work can resume; a Boss who gave up is not offered it back on their next message.
-- A give-up reports unresolved repository effects rather than reconciling them. The control advertises whether or not the root stands behind the retained-effect fence, and the settlement carries the fence's own ordered report, so effects of unknown standing are named to the Boss and never vanish with the run.
-- Where unresolved effects remain, give-up uses the existing durable abandonment transaction before removing the root; it needs no leaf action, and any persistence or disposal failure retains the unsafe boundary and cannot produce a successful-stop reply.
 - The host surface stays additive and optional: a shell publishing neither member advertises nothing, which is what an older shell already means to a host.
 
 ## Consequences

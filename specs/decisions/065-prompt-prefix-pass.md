@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted; revised (2026-12-25).
 Amended by [DR-108](108-compiled-gears-is-a-spec-package.md).
 
 ## Context
@@ -16,12 +16,12 @@ The maintained sources put the relayed values first — the caller's request, th
 LLM providers cache prompts by prefix: OpenAI, Anthropic, and Google each serve the longest already-seen prefix and process the rest afresh, and each documents the same rule — static instructions first, variable content last [[2]], [[3]], [[4]].
 A prompt that opens with this run's request shares no prefix with the previous run's prompt for the same item, so the shared instructions — often the larger part — are processed on every fresh call.
 
-slc's pass architecture ([slc DR-013](https://github.com/sublang-ai/slc/blob/main/specs/decisions/013-normalize-and-pass-phases.md) [[5]]) already places format-preserving, Playbook-owned definitions between `text2gears` and `gears2fsm`, after the Source-fidelity gate has accepted the raw GEARS; `optimize.md` ([DR-016](016-script-actors-and-optimize-pass.md)) is the first such pass.
-A second pass is the natural home for the reorder: the compiled artifact shows the prompt a player actually receives, `gears2fsm` and the emitted suites already hold the FSM to the canonical GEARS, and the runtime composer needs no change.
+slc's pass architecture ([slc DR-013](https://github.com/sublang-ai/slc/blob/main/specs/decisions/013-normalize-and-pass-phases.md) [[5]]) already places format-preserving, Playbook-owned definitions between `text2gears` and `gears2fsm`, after the Source-fidelity gate has accepted the raw GEARS.
+Such a pass is the natural home for the reorder: the compiled artifact shows the prompt a player actually receives, `gears2fsm` and the emitted suites already hold the FSM to the canonical GEARS, and the runtime composer needs no change.
 
 ## Decision
 
-### 1. A second pass: `slc/prefix.md`
+### 1. The pass: `slc/prefix.md`
 
 - The definition rewrites each eligible acting prompt so that every standalone relay block — a maximal run of quoted relay lines bounded by blank lines, whether Source authored it as a separate quoted relay or set it apart inside a fenced instruction — follows the last instruction line, keeping each line byte-for-byte except the blank lines bounding a moved block, which collapse to one, the instruction lines in their order, and the relay blocks in theirs.
   A GEARS file cannot tell those two authored forms apart, so the unit the pass moves and the unit the checker accepts are defined identically over blank-bounded quoted runs.
@@ -29,8 +29,8 @@ A second pass is the natural home for the reorder: the compiled artifact shows t
 - Source prose that orders a prompt's composition — a relay "after the instruction", an instruction "at the end of the prompt" — binds `text2gears`, not this pass: the pass overrides that order by design, and `--no-optimize` restores it.
 - The layout is its own provenance: a GEARS blockquote is the composed prompt verbatim, so a list of rewritten items would only repeat what each prompt shows, and the pass records nothing beside the rewritten prompts.
   It removes a `## Prefixed prompts` section an earlier revision of the pass appended, and re-running it is a no-op because an item whose relays already trail is not eligible.
-- The pass name sorts after `optimize`, so a default compile runs `text2gears → optimize → prefix → gears2fsm`; it preserves every other item and every section heading, and no `## Optimizations` section exists ([DR-108](108-compiled-gears-is-a-spec-package.md)).
-- The definition ships beside the other definitions through `./slc/*`, compilable by `slc slc` like any phase, with no `## Compiled execution` section and no compiled bundle, as for `optimize.md` ([DR-047](047-compiled-execution-contract-in-definitions.md)).
+- It is the pipeline's one pass, so a default compile runs `text2gears → prefix → gears2fsm`; it preserves every other item and every section heading.
+- The definition ships beside the other definitions through `./slc/*`, compilable by `slc slc` like any phase, with no `## Compiled execution` section and no compiled bundle ([DR-047](047-compiled-execution-contract-in-definitions.md)).
 
 ### 2. A deterministic tool: `slc/prefix-prompts.mjs`
 
@@ -39,15 +39,15 @@ A second pass is the natural home for the reorder: the compiled artifact shows t
 
 ### 3. Fidelity checking reads the layout from each prompt
 
-- The Source-to-GEARS checker accepts every item either in Source order, which every authored fragment occurrence it carries must keep, or in the prefix-first layout: instruction units in Source order, relay units in Source order, and every relay after the last instruction, with every unit the item carries intact and used once.
-  A script item, which the pass never rewrites, is held to Source order.
+- The Source-to-GEARS checker accepts every item but a script either in Source order, which every authored fragment occurrence it carries must keep, or in the prefix-first layout: instruction units in Source order, relay units in Source order, and every relay after the last instruction, with every unit the item carries intact and used once.
+  A script item has no prompt: its blockquote is the command the Source states ([DR-016](016-script-actors.md)).
 - Conservation stays counted by fragment text across the package: each item supplies the fragments of one layout it is accepted in, so one occurrence never stands for two authored fragments.
 - slc keeps its own copy of the checker and also runs it over the installed maintained bundles, so that copy carries the same acceptance rule, rule for rule.
 
 ## Consequences
 
 - A fresh player call for the same item shares its whole instruction block with every earlier call as a prompt prefix; a provider that matches token prefixes serves it from cache.
-  The gain lands on fresh calls: a resumed call already shares its conversation as a prefix, and a runtime-appended block such as the pre-existing-changes list ([DR-062](062-pre-existing-changes-are-context.md)) follows the body and changes nothing before it.
+  The gain lands on fresh calls: a resumed call already shares its conversation as a prefix.
 - Where a transport sends the composed prompt as one content block whose boundary is the only cache checkpoint, the prefix exists but is not yet cached; splitting the static region from the trailing relay region at the blank line between them is that transport's follow-up, which this layout makes deterministic.
 - The maintained artifacts take the new layout when they are recompiled; their GEARS carry no provenance section, and their conformance suites assert the layout itself.
   A `## Prefixed prompts` section left in an artifact compiled by the earlier revision is ignored by both checkers and removed by the next pass run.

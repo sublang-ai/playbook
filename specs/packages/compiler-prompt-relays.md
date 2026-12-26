@@ -5,7 +5,7 @@
 
 ## Intent
 
-This package specifies how the compiler delivers Source-authored runtime context through acting prompts and typed actor inputs, including relays stated in prose, conditional input lines and values defined as a labelled section of another relayed text.
+This package specifies how the compiler delivers Source-authored runtime context through acting prompts and typed actor inputs, including relays stated in prose, conditional input lines, values defined as a labelled section of another relayed text and a command's kept output.
 It introduces no new domain behavior or semantic adjudicator.
 
 ## External Behavior
@@ -39,6 +39,13 @@ Where GEARS defines a placeholder as a labelled section of another relayed text,
 
 Where Source conditions inclusion of one line of a delegated input, text2gears shall keep the whole authored line in one prompt template and state its inclusion condition as a requirement item citing that call, without splitting the call into variants.
 
+### compiler-prompt-relays-12
+
+Where Source relays a command's kept output [[compiler-results-26](compiler-results.md#compiler-results-26)], text2gears and gears2fsm shall relay it as any other retained value ([DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md)):
+
+- into an acting prompt or a nested call's input, through its placeholder and the actor's typed input field;
+- into a later command, through its placeholder on an assignment line that opens the command [[compiler-results-24](compiler-results.md#compiler-results-24)], where the runtime puts it in with every character kept [[playbook-runtime-118](playbook-runtime.md#playbook-runtime-118)].
+
 ## Verification
 
 ### compiler-prompt-relays-2
@@ -60,3 +67,7 @@ When the integration suite reads the shipped text2gears and gears2fsm definition
 ### compiler-prompt-relays-11
 
 When the integration suite reads the shipped text2gears definition and parses the maintained DEV Source and GEARS, it shall verify that the definition requires one complete conditional input line in one template with a requirement citing its call, and that DEV's design-corrections line occurs intact in one CODE call with a citing requirement including it only on ready-with-findings success and omitting it on clean success [[compiler-prompt-relays-10](#compiler-prompt-relays-10)].
+
+### compiler-prompt-relays-13
+
+When the integration suite runs a machine whose first command keeps an output holding quotes, command substitutions, backslashes and several lines, it shall verify that a later player prompt carries the exact text through its placeholder and that a later command receives it in its variable without executing any of it [[compiler-prompt-relays-12](#compiler-prompt-relays-12)].

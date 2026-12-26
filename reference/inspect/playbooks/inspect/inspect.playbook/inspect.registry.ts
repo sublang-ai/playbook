@@ -4,10 +4,8 @@
 import createPlaybookRuntime, {
   validateOptions,
   type PlaybookRuntimeOptions,
-  type PlaybookHostCapabilities,
   type PlaybookRuntime,
 } from './inspect.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -24,11 +22,11 @@ export interface InspectPlaybookRegistryEntry {
   id: 'inspect';
   command: 'inspect';
   intent: string;
-  artifactSchema: 3;
+  artifactSchema: 4;
   runtimeProfile: {
     readonly kind: 'shared-factory';
     readonly compat: {
-      readonly artifactSchema: 3;
+      readonly artifactSchema: 4;
       readonly runtimeAbi: number;
     };
   };
@@ -36,13 +34,7 @@ export interface InspectPlaybookRegistryEntry {
   concurrentRoleSets: readonly [];
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): InspectOptions;
-  // The linked module types live authority as opaque (link-materialization);
-  // the Captain entry binds its own construction capabilities here.
-  createRuntime(
-    options: InspectOptions,
-    hostCapabilities: PlaybookHostConstructionCapabilities &
-      PlaybookHostCapabilities,
-  ): PlaybookRuntime;
+  createRuntime(options: InspectOptions): PlaybookRuntime;
 }
 
 // INSPECT counts its delegated evidence-gathering calls as inspection rounds.
@@ -89,8 +81,8 @@ export const inspectPlaybookRegistryEntry: InspectPlaybookRegistryEntry = {
   id: 'inspect',
   command: 'inspect',
   intent:
-    'inspect supplied material or a running web interface and explain observed evidence without changing the repository',
-  artifactSchema: 3,
+    'inspect supplied material or a running web interface and explain observed evidence',
+  artifactSchema: 4,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
@@ -99,11 +91,8 @@ export const inspectPlaybookRegistryEntry: InspectPlaybookRegistryEntry = {
   concurrentRoleSets: [],
   summaryPolicy: inspectSummaryPolicy,
   validateOptions: validateInspectOptions,
-  createRuntime(options, hostCapabilities) {
-    return createPlaybookRuntime({
-      configuredOptions: options,
-      hostCapabilities,
-    });
+  createRuntime(options) {
+    return createPlaybookRuntime(options);
   },
 };
 

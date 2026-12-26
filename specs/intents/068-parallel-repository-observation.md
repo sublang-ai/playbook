@@ -9,7 +9,7 @@ Completed (2026-09-12).
 
 ## Intent
 
-Reduce the existing repository observer's latency while preserving its complete projection and fail-closed receipt contract [[playbook-runtime-67](../packages/playbook-runtime.md#playbook-runtime-67)].
+Reduce the existing repository observer's latency while preserving its complete projection and fail-closed receipt contract.
 Retain the change only with measured improvement and the existing real Git integration matrix; this intent makes no model or whole-workflow performance claim.
 
 ## Deliverables
@@ -20,7 +20,7 @@ Retain the change only with measured improvement and the existing real Git integ
 
 ## Tasks
 
-1. [x] Measure, review and commit the bounded observer change with its benchmark and results; preserve [[playbook-runtime-68](../packages/playbook-runtime.md#playbook-runtime-68)]'s observation cases and [[playbook-runtime-70](../packages/playbook-runtime.md#playbook-runtime-70)]'s durable-effect cases.
+1. [x] Measure, review and commit the bounded observer change with its benchmark and results; preserve observation cases and durable-effect cases.
 
 ## Verification
 
@@ -29,5 +29,5 @@ Every full observation and receipt matched, with median paired savings of 134–
 The private candidate passed all 85 cases in the existing repository-effects and public host-capabilities facade integration suites.
 The maintained benchmark independently reproduced 116–133 ms median paired savings and 78 wins in 80 pairs, with every observation and receipt equal.
 The integration candidate passes the same 85 real-Git cases in 39.15 seconds; two independent source reviews and the timing-evidence review found no actionable issue.
-The [report and reproduction](../../scripts/experiments/repository-observation.md) and [sanitized paired evidence](../../scripts/experiments/repository-observation-evidence.json) retain the measured scope and exact identities.
+The [report and reproduction](https://github.com/sublang-ai/playbook/blob/v21.0.0/scripts/experiments/repository-observation.md) and [sanitized paired evidence](https://github.com/sublang-ai/playbook/blob/v21.0.0/scripts/experiments/repository-observation-evidence.json) retain the measured scope and exact identities.
 Spex 3.0 reports zero errors with 233 existing advisory warnings, and all relative links resolve.

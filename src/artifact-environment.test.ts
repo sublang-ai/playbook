@@ -45,7 +45,7 @@ async function bundle(inside = false) {
     schema: BUILD_MANIFEST_SCHEMA,
     entry: { path: slash(relative(dir, entry)), format: 'esm-javascript' },
     compiler: { package: '@sublang/slc', version: 'test', buildIdentity: 'fixture' },
-    runtime: { playbook: environment.playbook, xstate: environment.xstate, runtimeAbi: environment.runtimeAbi, artifactSchema: 3 },
+    runtime: { playbook: environment.playbook, xstate: environment.xstate, runtimeAbi: environment.runtimeAbi, artifactSchema: 4 },
     inputs: [{ path: '/missing-original.md', sha256: sha('source'), snapshot: '.slc/missing-snapshot.md' }],
     files: [
       { path: slash(relative(dir, entry)), kind: 'entry', format: 'esm-javascript', sha256: sha(texts.entry) },
@@ -118,7 +118,7 @@ describe('workflow-owned artifact environment integration', () => {
   it.each([false, true])('validates actual entry layout (inside=%s) without compiler archives', async (inside) => {
     const b = await bundle(inside);
     expect(await locateBuildManifest(b.entry)).toBe(b.manifestPath);
-    expect((await validateArtifactManifest(b.entry))?.runtime.artifactSchema).toBe(3);
+    expect((await validateArtifactManifest(b.entry))?.runtime.artifactSchema).toBe(4);
     await unlink(b.manifestPath);
     await expect(validateArtifactManifest(b.entry)).rejects.toThrow('managed build manifest is missing');
   }, 30_000);
@@ -171,7 +171,7 @@ describe('workflow-owned artifact environment integration', () => {
       const selected = await inspectArtifactEnvironment();
       const initialManifest = JSON.parse(await readFile(b.manifestPath, 'utf8'));
       assert.equal(initialManifest.runtime.xstate.root, selected.xstate.root);
-      initialManifest.runtime = {playbook:selected.playbook,xstate:selected.xstate,runtimeAbi:selected.runtimeAbi,artifactSchema:3};
+      initialManifest.runtime = {playbook:selected.playbook,xstate:selected.xstate,runtimeAbi:selected.runtimeAbi,artifactSchema:4};
       await writeFile(b.manifestPath, JSON.stringify(initialManifest));
       if (typeof nodeModule.registerHooks !== 'function') {
         await assert.rejects(importFreshArtifact(b.entry), /fresh artifact loading requires/);
@@ -215,7 +215,7 @@ describe('workflow-owned artifact environment integration', () => {
     const env = await inspectArtifactEnvironment();
     expect(env.playbook.name).toBe('@sublang/playbook');
     expect(env.xstate.name).toBe('xstate');
-    expect(env.supportedArtifactSchemas).toContain(3);
+    expect(env.supportedArtifactSchemas).toContain(4);
     expect(env.playbook.identityFiles.some((f) => f.path === 'src/xstate-runtime.js')).toBe(true);
     expect(env.playbook.identityFiles.some((f) => f.path === 'src/xstate-runtime.d.ts')).toBe(true);
     expect(env.playbook.identityFiles.some((f) => /README|\.test\./.test(f.path))).toBe(false);
@@ -260,7 +260,7 @@ describe('workflow-owned artifact environment integration', () => {
     for (const variant of ['valid', 'missing-header', 'malformed-header', 'duplicate-header', 'missing-manifest', 'malformed-manifest', 'legacy-ts']) {
       const b = await bundle();
       let entry = b.entry;
-      const moduleText = "export default {id:'workflow',command:'workflow',intent:'marker acceptance',artifactSchema:3,runtimeProfile:{kind:'bespoke',artifactSchema:3},requiredRoleIds:['coder'],concurrentRoleSets:[],validateOptions:()=>({}),createRuntime:()=>({})};\n";
+      const moduleText = "export default {id:'workflow',command:'workflow',intent:'marker acceptance',artifactSchema:4,runtimeProfile:{kind:'bespoke',artifactSchema:4},requiredRoleIds:['coder'],concurrentRoleSets:[],validateOptions:()=>({}),createRuntime:()=>({})};\n";
       const marker = BUILD_MANIFEST_MARKER + JSON.stringify('./flow.playbook/build-manifest.json') + '\n';
       let entryText = marker + moduleText;
       if (variant === 'missing-header') entryText = moduleText;
