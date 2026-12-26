@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { readFixtureManifest, readFixtureReplay, writeFixtureReplay, writeFixtureFile as writeFile } from './test-support/session-persistence.js';
-import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import {
   chmod,
@@ -17,7 +16,6 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
 import {
   AGENT_RUNTIME_TARGETS,
   createEvent,
@@ -38,8 +36,11 @@ import type {
   PlaybookSession,
   PlaybookState,
 } from '../../../src/runtime.js';
-import { emptyPlaybookEffectLedger } from '../../../src/xstate-runtime.js';
 import { loadLaunchPlan, openSessionHost } from './session-host.js';
+import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
+import decidePlaybookRegistryEntry from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
+import reviewPlaybookRegistryEntry from '../../review/playbooks/review/review.playbook/review.registry.js';
+import { git, initWorktree } from './test-support/worktree.js';
 
 const quoteReplay = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
 
@@ -54,12 +55,8 @@ const {
 const { createCaptainSessionStore, sanitizeReplayRecord } = await import(
   new URL('./bin/session-store.js', import.meta.url).href
 );
-const { createRepositoryEffectCapabilities } = await import(
-  new URL('./bin/repository-effects.js', import.meta.url).href
-);
 
 const tempDirs: string[] = [];
-const execFileAsync = promisify(execFile);
 
 afterEach(async () => {
   FakeAdapter.calls = [];
@@ -171,7 +168,7 @@ function runtimeSnapshot(
 ): PlaybookRuntimeSnapshot {
   const state = activeState('playbook.parked');
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId,
     machine: { value: state.value, status: state.status },
     roleResumeTokens: {},
@@ -185,67 +182,20 @@ function runtimeSnapshot(
     },
     state,
     pendingBossQuestions: [],
-    effectLedger: emptyPlaybookEffectLedger(),
   };
 }
 
-function preEffectSessionRecord(
-  value: any,
-  schemaVersion: 3 | 4,
-  retainGenerations: boolean,
-) {
-  const record = JSON.parse(JSON.stringify(value));
-  const downgradeRuntime = (runtime: any) => {
-    runtime.schemaVersion = 3;
-    delete runtime.effectLedger;
-  };
-  record.schemaVersion = schemaVersion;
-  delete record.replay;
-  delete record.contextSeq;
-  delete record.effectLedger;
-  delete record.unresolvedEffects;
-  record.snapshot.schemaVersion = 3;
-  delete record.snapshot.effectLedger;
-  downgradeRuntime(record.snapshot.captain.runtime);
-  for (const frame of record.snapshot.frames ?? []) {
-    downgradeRuntime(frame.runtime);
-  }
-  if (!retainGenerations) {
-    delete record.retainedGenerations;
-  } else {
-    for (const generation of Object.values(
-      record.retainedGenerations ?? {},
-    ) as any[]) {
-      for (const frame of generation.frames ?? []) {
-        downgradeRuntime(frame.runtime);
-      }
-    }
-  }
-  return record;
-}
-
-function preUnresolvedEffectsSessionRecord(value: any) {
-  const record = JSON.parse(JSON.stringify(value));
-  record.schemaVersion = 5;
-  delete record.replay;
-  delete record.contextSeq;
-  delete record.unresolvedEffects;
-  for (const projection of [
-    record.structuralProjection,
-    record.lastAppliedExecutionProjection,
-    record.uncertain?.attemptedExecutionProjection,
-  ]) {
-    for (const item of Object.values(projection?.catalog ?? {}) as any[]) {
-      item.artifactSchema = 2;
-    }
-  }
-  return record;
+/** A record as an earlier release wrote it: only its number is read. */
+function earlierSessionRecord(value: any, schemaVersion: number) {
+  const { replay: _replay, contextSeq: _contextSeq, ...record } = JSON.parse(JSON.stringify(value));
+  return { ...record, schemaVersion };
 }
 
 function scriptedCaptainRuntime(
   inputs: string[],
   selectedDecision?: { action: string; playbookId?: string },
   selectAfterInit = false,
+  closingItem = 'captain-3',
 ) {
   return ({ controller }: any): PlaybookRuntime => {
     let session: PlaybookSession;
@@ -282,7 +232,7 @@ function scriptedCaptainRuntime(
             topic: 'playbook.trace',
             payload: {
               type: 'captain.call.started',
-              payload: { stateId: 'reporting' },
+              payload: { stateId: 'closing', sourceItem: closingItem },
             },
           });
           await session.ports.callCaptain('compose closing reply', signal, {
@@ -316,8 +266,8 @@ function nestedEntries(events: string[]) {
     id: 'code',
     command: 'code',
     intent: 'implement with review',
-    artifactSchema: 3 as const,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+    artifactSchema: 4 as const,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [] as const,
     validateOptions: (value: unknown) => value,
@@ -376,8 +326,8 @@ function nestedEntries(events: string[]) {
     id: 'review',
     command: 'review',
     intent: 'review work',
-    artifactSchema: 3 as const,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+    artifactSchema: 4 as const,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [] as const,
     validateOptions: (value: unknown) => value,
@@ -427,8 +377,8 @@ function retainedRootEntry(
     id: 'code',
     command: 'code',
     intent: 'retain a parked root',
-    artifactSchema: 3 as const,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+    artifactSchema: 4 as const,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [] as const,
     validateOptions: (value: unknown) => value,
@@ -456,7 +406,7 @@ function retainedRootEntry(
         },
         exportSnapshot() {
           return {
-            schemaVersion: 4,
+            schemaVersion: 5,
             playbookId: 'code',
             machine: { value: state.value, status: state.status },
             roleResumeTokens: session.playerSessions!.snapshot(),
@@ -470,7 +420,6 @@ function retainedRootEntry(
             },
             state,
             pendingBossQuestions: [],
-            effectLedger: emptyPlaybookEffectLedger(),
           } as PlaybookRuntimeSnapshot;
         },
         async handleBossInput({ text, signal }) {
@@ -513,8 +462,8 @@ function nestedParkedEntries(
     id: 'code',
     command: 'code',
     intent: 'park on nested review',
-    artifactSchema: 3 as const,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+    artifactSchema: 4 as const,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [] as const,
     validateOptions: (value: unknown) => value,
@@ -545,7 +494,7 @@ function nestedParkedEntries(
         },
         exportSnapshot() {
           return {
-            schemaVersion: 4,
+            schemaVersion: 5,
             playbookId: 'code',
             machine: { value: state.value, status: state.status },
             roleResumeTokens: {},
@@ -559,7 +508,6 @@ function nestedParkedEntries(
             },
             state,
             pendingBossQuestions: [],
-            effectLedger: emptyPlaybookEffectLedger(),
             ...(suspendedCall === undefined ? {} : { suspendedCall }),
           } as PlaybookRuntimeSnapshot;
         },
@@ -615,8 +563,8 @@ function nestedParkedEntries(
     id: 'review',
     command: 'review',
     intent: 'park then accept exact Boss reply',
-    artifactSchema: 3 as const,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+    artifactSchema: 4 as const,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [] as const,
     validateOptions: (value: unknown) => value,
@@ -643,7 +591,7 @@ function nestedParkedEntries(
         },
         exportSnapshot() {
           return {
-            schemaVersion: 4,
+            schemaVersion: 5,
             playbookId: 'review',
             machine: { value: state.value, status: state.status },
             roleResumeTokens: {},
@@ -657,7 +605,6 @@ function nestedParkedEntries(
             },
             state,
             pendingBossQuestions: [],
-            effectLedger: emptyPlaybookEffectLedger(),
           } as PlaybookRuntimeSnapshot;
         },
         async handleBossInput({ text }) {
@@ -693,26 +640,10 @@ async function writeConfig(contents: string) {
   return path;
 }
 
-async function initHeadlessTestRepository(prefix: string) {
+async function testFolder(prefix: string) {
   const cwd = await mkdtemp(join(tmpdir(), prefix));
   tempDirs.push(cwd);
-  await initializeHeadlessTestRepository(cwd);
   return cwd;
-}
-
-async function initializeHeadlessTestRepository(cwd: string) {
-  await execFileAsync('git', ['init', '-q', cwd]);
-  await execFileAsync('git', ['-C', cwd, 'config', 'user.name', 'Playbook Test']);
-  await execFileAsync('git', [
-    '-C',
-    cwd,
-    'config',
-    'user.email',
-    'playbook-test@example.invalid',
-  ]);
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['-C', cwd, 'add', 'tracked.txt']);
-  await execFileAsync('git', ['-C', cwd, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline']);
 }
 
 function sharedConfig() {
@@ -862,9 +793,9 @@ async function formerDefaultSession(useXdg = true) {
   expect(first.result.code, first.stderr).toBe(0);
   const id = first.result.sessionId;
   const record = await createCaptainSessionStore({ sessionsDir: sourceDir }).read(id);
-  expect(record.schemaVersion).toBe(6);
+  expect(record.schemaVersion).toBe(8);
   const sourcePath = join(sourceDir, `${id}.json`);
-  const sourceBytes = `${JSON.stringify(record)}\n`;
+  const sourceBytes = `${JSON.stringify({ ...record, schemaVersion: 6 })}\n`;
   // The former default's layout: a schema-6 record beside its replay file.
   const replayBytes = await readFixtureReplay(join(sourceDir, `${id}.replay.json`));
   await writeFile(sourcePath, sourceBytes);
@@ -1620,61 +1551,25 @@ playbooks:
     expect(out.result.config).not.toHaveProperty('presentation');
   });
 
-  it('injects current-lease capabilities into schema-3 root and nested runtimes', async () => {
-    const constructed: Array<{
-      playbookId: string;
-      options: unknown;
-      capability: any;
-    }> = [];
-    let writerLease: any;
-    const out = await headlessHarness(['run', '/code implement it'], {
-      entryTransform: (entry: any) => ({
-        ...entry,
-        artifactSchema: 3,
-        runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
-        createRuntime(options: unknown, capability: unknown) {
-          constructed.push({ playbookId: entry.id, options, capability });
-          return entry.createRuntime(options);
-        },
-      }),
-      createEffectLedgerWriteAhead: (lease: unknown) => {
-        writerLease = lease;
-        const effectLedger = emptyPlaybookEffectLedger();
-        return {
-          snapshot: () => effectLedger,
-          writeAhead: async () => effectLedger,
-        };
-      },
+  it('tells a Captain call apart by the item it cites, in any letter case', async () => {
+    const published = await headlessHarness(['run', '/review check it'], {
+      createCaptainRuntime: scriptedCaptainRuntime([], undefined, false, 'CAPTAIN-3'),
     });
+    expect(published.result.code).toBe(0);
+    expect(published.stdout).toBe('Nested CODE and REVIEW completed.\n');
+    expect(FakeAdapter.calls).toHaveLength(3);
+    expect(FakeAdapter.calls[2]?.prompt).toContain('Outcome report facts (verbatim):');
 
-    expect(out.result.code, out.stderr).toBe(0);
-    expect(constructed.map(({ playbookId }) => playbookId)).toEqual([
-      'code',
-      'review',
-    ]);
-    for (const construction of constructed) {
-      expect(construction.options).toEqual({});
-      expect(construction.capability.authority).toMatchObject({
-        playbookId: construction.playbookId,
-        artifactSchema: 3,
-        cwd: process.cwd(),
-        sessionId: out.result.sessionId,
-        leaseOwnerToken: writerLease.ownerToken,
-      });
-      expect(construction.capability.repository.identity).toBe(
-        construction.capability.authority.canonicalWorktree,
-      );
-      expect(construction.capability.effectLedger.writeAhead).toEqual(
-        expect.any(Function),
-      );
-    }
-    expect(JSON.stringify(out.result.config)).not.toContain(
-      writerLease.ownerToken,
-    );
-    expect(JSON.stringify(out.result.snapshot)).not.toContain(
-      writerLease.ownerToken,
-    );
-    expect(out.result.config).not.toHaveProperty('hostCapabilities');
+    // An item the shell does not serve reaches no provider: taken for a
+    // decision, the reply would lose the run's results without a word.
+    FakeAdapter.calls = [];
+    const unknown = await headlessHarness(['run', '/review check it'], {
+      createCaptainRuntime: scriptedCaptainRuntime([], undefined, false, 'captain-9'),
+    });
+    expect(unknown.result.code).toBe(2);
+    expect(unknown.stdout).toBe('');
+    expect(unknown.stderr).toContain('call cites "captain-9", which is no call this shell serves');
+    expect(FakeAdapter.calls.map(({ prompt }) => prompt)).toEqual(['review-coder', 'review-reviewer']);
   });
 
   it('runs configured REVIEW as a root through the same Captain', async () => {
@@ -2062,7 +1957,7 @@ playbooks:
       createCaptainRuntime: () =>
         createXStatePlaybookRuntime(captainMachine, {
           label: 'CAPTAIN',
-          compat: { artifactSchema: 3, runtimeAbi: 999 },
+          compat: { artifactSchema: 4, runtimeAbi: 999 },
           snapshotOptions: () => ({}),
           machineInput: () => ({ enabledPlaybooks: [] }),
           roleStates: {},
@@ -2558,7 +2453,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     await held.release();
   });
 
-  it('skips a pre-cutover record for fresh work and explains explicit selection', async () => {
+  it('skips a record of an earlier release for fresh work and explains explicit selection', async () => {
     const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-pre-cutover-'));
     tempDirs.push(stateRoot);
     const sessionsDir = join(stateRoot, 'sessions');
@@ -2570,7 +2465,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     const preCutoverPath = join(sessionsDir, `${firstId}.json`);
     const canonical = (await readFixtureManifest(preCutoverPath));
     const preCutoverBytes = `${JSON.stringify(
-      preUnresolvedEffectsSessionRecord(canonical),
+      earlierSessionRecord(canonical, 5),
     )}\n`;
     await writeFile(preCutoverPath, preCutoverBytes, 'utf8');
 
@@ -2590,9 +2485,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(explicit.inputs).toEqual([]);
     expect(explicitHosts).toBe(0);
     expect(explicit.stderr).toContain('storage schema 5 is unsupported');
-    expect(explicit.stderr).not.toContain(
-      'missing field "unresolvedEffects"',
-    );
 
     const fresh = await headlessHarness(['run', 'unrelated fresh work'], {
       sessionsDir,
@@ -2601,15 +2493,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(fresh.result.code).toBe(0);
     expect(fresh.result.sessionId).toBe(secondId);
     expect(fresh.inputs).toEqual(['unrelated fresh work']);
-    expect(fresh.stderr).toContain(
-      `skipping legacy Captain session "${firstId}" at "${preCutoverPath}"`,
-    );
-    expect(fresh.stderr).toContain(
-      'session storage schema 5 is unsupported',
-    );
-    expect(fresh.stderr).toContain(
-      'move it outside the sessions directory or remove it',
-    );
+    expect(fresh.stderr).not.toContain(firstId);
     expect(await readFile(preCutoverPath, 'utf8')).toBe(preCutoverBytes);
   });
 
@@ -2668,7 +2552,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
   const thirdId = '90000000-0000-4000-8000-000000000013';
   const fourthId = '90000000-0000-4000-8000-000000000014';
 
-  it('persists a closed v7 record before stdout without semantic disposal', async () => {
+  it('persists a closed v8 record before stdout without semantic disposal', async () => {
     const order: string[] = [];
     let disposals = 0;
     const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-order-state-'));
@@ -2727,7 +2611,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       'stdout:Captain acknowledged the message.\n',
     ]);
     expect(record).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       kind: 'captain-session',
       state: 'settled',
       sessionId: firstId,
@@ -2747,11 +2631,9 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         },
       },
       snapshot: {
-        schemaVersion: 4,
+        schemaVersion: 5,
         mode: 'chat',
-        effectLedger: emptyPlaybookEffectLedger(),
       },
-      effectLedger: emptyPlaybookEffectLedger(),
       retainedGenerations: {},
     });
     expect((await stat(out.sessionsDir)).mode & 0o777).toBe(0o700);
@@ -2824,7 +2706,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
 
   it('restores an explicit session instead of init and preserves cwd and timestamps', async () => {
     const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-continue-'));
-    const frozenCwd = await initHeadlessTestRepository(
+    const frozenCwd = await testFolder(
       'playbook-frozen-cwd-',
     );
     tempDirs.push(stateRoot);
@@ -3046,37 +2928,10 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       reviewInits: 0,
       reviewRestores: 0,
     };
-    const schema2Entries = nestedParkedEntries(events, lifecycle);
-    schema2Entries.review.validateOptions = () => ({
+    const entries = nestedParkedEntries(events, lifecycle);
+    entries.review.validateOptions = () => ({
       normalizedByRegistry: true,
     });
-    const constructions: Array<{
-      playbookId: string;
-      options: unknown;
-      capability: any;
-    }> = [];
-    const promoteEntry = (entry: any) => ({
-      ...entry,
-      artifactSchema: 3,
-      runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
-      createRuntime(options: unknown, capability: unknown) {
-        constructions.push({ playbookId: entry.id, options, capability });
-        return entry.createRuntime(options);
-      },
-    });
-    const entries = {
-      code: promoteEntry(schema2Entries.code),
-      review: promoteEntry(schema2Entries.review),
-    };
-    const writerLeases: any[] = [];
-    const createEffectLedgerWriteAhead = (lease: unknown) => {
-      writerLeases.push(lease);
-      const effectLedger = emptyPlaybookEffectLedger();
-      return {
-        snapshot: () => effectLedger,
-        writeAhead: async () => effectLedger,
-      };
-    };
     const captainRuntime = scriptedCaptainRuntime([], { action: 'deliver' });
     const loadModule = async (specifier: string) => ({
       default: specifier === 'mod://code' ? entries.code : entries.review,
@@ -3087,7 +2942,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       loadModule,
       createCaptainRuntime: captainRuntime,
       createLogicalSessionId: () => firstId,
-      createEffectLedgerWriteAhead,
     });
     expect(first.result.code).toBe(0);
     const parked = (await readFixtureManifest(join(sessionsDir, `${firstId}.json`)));
@@ -3119,14 +2973,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     });
     expect(parked.structuralProjection.catalog.review.options).toEqual({});
     expect(lifecycle.childCalls).toBe(1);
-    const parkedProjection = JSON.stringify(parked);
-    for (const key of [
-      'hostCapabilities',
-      'leaseOwnerToken',
-    ]) {
-      expect(parkedProjection).not.toContain(`"${key}"`);
-    }
-    expect(parked.effectLedger).toEqual(emptyPlaybookEffectLedger());
 
     const exactReply = '  exact review reply\nwith context\n';
     const second = await headlessHarness(
@@ -3136,8 +2982,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         loadModule,
         createCaptainRuntime: captainRuntime,
         readStdin: async () => exactReply,
-        cwd: '/must/not/replace/stored/schema-3/cwd',
-        createEffectLedgerWriteAhead,
+        cwd: '/must/not/replace/stored/cwd',
       },
     );
     expect(second.result.code).toBe(0);
@@ -3156,45 +3001,14 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       reviewInits: 1,
       reviewRestores: 1,
     });
-    expect(writerLeases).toHaveLength(2);
-    expect(writerLeases[0].ownerToken).not.toBe(writerLeases[1].ownerToken);
-    expect(constructions.map(({ playbookId }) => playbookId)).toEqual([
-      'code',
-      'review',
-      'code',
-      'review',
-    ]);
-    for (const [index, construction] of constructions.entries()) {
-      const lease = writerLeases[index < 2 ? 0 : 1];
-      expect(construction.capability.authority).toMatchObject({
-        playbookId: construction.playbookId,
-        sessionId: firstId,
-        leaseOwnerToken: lease.ownerToken,
-        cwd: process.cwd(),
-      });
-      expect(construction.capability.authority.canonicalWorktree.worktree).toBe(
-        process.cwd(),
-      );
-    }
     expect(second.stderr).not.toContain('/review called by /code');
     const settled = (await readFixtureManifest(join(sessionsDir, `${firstId}.json`)));
-    const settledProjection = JSON.stringify(settled);
-    for (const key of [
-      'hostCapabilities',
-      'leaseOwnerToken',
-    ]) {
-      expect(settledProjection).not.toContain(`"${key}"`);
-    }
-    for (const lease of writerLeases) {
-      expect(settledProjection).not.toContain(lease.ownerToken);
-    }
     expect(settled.snapshot.mode).toBe('chat');
-    expect(settled.effectLedger).toEqual(emptyPlaybookEffectLedger());
     expect(settled.retainedGenerations).toEqual({});
   });
 
   it('rekeys a stopped job on adoption and resumes its player before and after a second reopen', async () => {
-    const cwd = await initHeadlessTestRepository('playbook-host-rekey-');
+    const cwd = await testFolder('playbook-host-rekey-');
     const sessionsDir = join(cwd, 'sessions');
     const code = retainedRootEntry([], { inits: 0, restores: 0, adopts: 0 });
     const { review } = nestedEntries([]);
@@ -3498,11 +3312,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         mkdir(path, { recursive: true }),
       ),
     );
-    await Promise.all(
-      [localCwd, foreignCwd, unmatchedCwd].map((path) =>
-        initializeHeadlessTestRepository(path),
-      ),
-    );
 
     const local = await headlessHarness(['run', 'local session'], {
       sessionsDir,
@@ -3570,7 +3379,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     );
   });
 
-  it('selects the newest resumable same-cwd session and refuses pre-effect records', async () => {
+  it('selects the newest resumable same-cwd session and refuses records of earlier releases', async () => {
     const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-latest-'));
     tempDirs.push(stateRoot);
     const sessionsDir = join(stateRoot, 'sessions');
@@ -3586,7 +3395,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     });
     expect([first.result.code, second.result.code]).toEqual([0, 0]);
     const legacyPath = join(sessionsDir, `${thirdId}.json`);
-    const memberlessSchema3Path = join(sessionsDir, `${fourthId}.json`);
+    const schema3Path = join(sessionsDir, `${fourthId}.json`);
     const settledRecord = (await readFixtureManifest(join(sessionsDir, `${secondId}.json`)));
     await writeFile(
       legacyPath,
@@ -3603,16 +3412,9 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       })}\n`,
       { mode: 0o600 },
     );
-    const memberlessSchema3 = preEffectSessionRecord(
-      {
-        ...settledRecord,
-        sessionId: fourthId,
-      },
-      3,
-      false,
-    );
-    const memberlessSchema3Bytes = `${JSON.stringify(memberlessSchema3)}\n`;
-    await writeFile(memberlessSchema3Path, memberlessSchema3Bytes, {
+    const schema3 = earlierSessionRecord({ ...settledRecord, sessionId: fourthId }, 3);
+    const schema3Bytes = `${JSON.stringify(schema3)}\n`;
+    await writeFile(schema3Path, schema3Bytes, {
       mode: 0o600,
     });
 
@@ -3644,98 +3446,31 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(continued.result.sessionId).toBe(secondId);
     expect(continued.inputs).toEqual(['latest reply']);
     expect(continued.stderr).toContain(
-      `skipping legacy Captain session "${thirdId}" at "${legacyPath}"`,
+      'playbook run: passed over saved sessions that cannot be continued: 2; --session <id> says why for one\n',
     );
-    expect(continued.stderr).toContain(
-      'session storage schema 2 is unsupported',
-    );
-    expect(continued.stderr).toContain(
-      `skipping legacy Captain session "${fourthId}" at "${memberlessSchema3Path}"`,
-    );
-    expect(continued.stderr).toContain(
-      'session storage schema 3 is unsupported',
-    );
-    expect(continued.stderr).toContain(
-      'move it outside the sessions directory or remove it',
-    );
-    expect(await readFile(memberlessSchema3Path, 'utf8')).toBe(
-      memberlessSchema3Bytes,
+    expect(continued.stderr).not.toContain(thirdId);
+    expect(continued.stderr).not.toContain(fourthId);
+    expect(await readFile(schema3Path, 'utf8')).toBe(
+      schema3Bytes,
     );
 
-    let explicitPreEffectHosts = 0;
-    const explicitPreEffect = await headlessHarness(
+    let explicitSchema3Hosts = 0;
+    const explicitSchema3 = await headlessHarness(
       ['run', '--session', fourthId, 'must not run'],
       {
         sessionsDir,
         now: () => new Date('2026-08-11T20:20:03.000Z'),
         createHostRuntime: async () => {
-          explicitPreEffectHosts += 1;
+          explicitSchema3Hosts += 1;
           throw new Error('must not construct host for schema 3');
         },
       },
     );
-    expect(explicitPreEffect.result.code).toBe(1);
-    expect(explicitPreEffect.stdout).toBe('');
-    expect(explicitPreEffect.inputs).toEqual([]);
-    expect(explicitPreEffectHosts).toBe(0);
-    expect(explicitPreEffect.stderr).toContain('storage schema 3 is unsupported');
-
-    const transientSchema4 = preEffectSessionRecord(
-      { ...settledRecord, sessionId: fourthId },
-      4,
-      true,
-    );
-    const transientSchema4Bytes = `${JSON.stringify(transientSchema4)}\n`;
-    await writeFile(memberlessSchema3Path, transientSchema4Bytes, 'utf8');
-    let explicitSchema4Hosts = 0;
-    const continuedSchema4 = await headlessHarness(
-      ['run', '--session', fourthId, 'must not run'],
-      {
-        sessionsDir,
-        now: () => new Date('2026-08-11T20:20:04.000Z'),
-        createHostRuntime: async () => {
-          explicitSchema4Hosts += 1;
-          throw new Error('must not construct host for schema 4');
-        },
-      },
-    );
-    expect(continuedSchema4.result.code).toBe(1);
-    expect(continuedSchema4.stdout).toBe('');
-    expect(continuedSchema4.inputs).toEqual([]);
-    expect(explicitSchema4Hosts).toBe(0);
-    expect(continuedSchema4.stderr).toContain('storage schema 4 is unsupported');
-    expect(await readFile(memberlessSchema3Path, 'utf8')).toBe(
-      transientSchema4Bytes,
-    );
-
-    const malformedPreEffect = preEffectSessionRecord(
-      { ...settledRecord, sessionId: fourthId },
-      3,
-      false,
-    );
-    malformedPreEffect.snapshot.captain.runtime.schemaVersion = 2;
-    await writeFile(
-      memberlessSchema3Path,
-      `${JSON.stringify(malformedPreEffect)}\n`,
-      'utf8',
-    );
-    let malformedHosts = 0;
-    const malformed = await headlessHarness(
-      ['run', '--session', fourthId, 'must not run'],
-      {
-        sessionsDir,
-        createHostRuntime: async () => {
-          malformedHosts += 1;
-          throw new Error('must not construct host for malformed schema 3');
-        },
-      },
-    );
-    expect(malformed.result.code).toBe(1);
-    expect(malformed.stdout).toBe('');
-    expect(malformed.inputs).toEqual([]);
-    expect(malformedHosts).toBe(0);
-    // DR-111: an earlier record is not validated, only reported unsupported.
-    expect(malformed.stderr).toContain('storage schema 3 is unsupported');
+    expect(explicitSchema3.result.code).toBe(1);
+    expect(explicitSchema3.stdout).toBe('');
+    expect(explicitSchema3.inputs).toEqual([]);
+    expect(explicitSchema3Hosts).toBe(0);
+    expect(explicitSchema3.stderr).toContain('storage schema 3 is unsupported');
   });
 
   it.each([
@@ -3751,7 +3486,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         delete runtime.roleResumeTokens;
       },
       diagnostic:
-        'Captain shell snapshot schemaVersion 1 has incompatible player identity',
+        'Captain shell snapshot.schemaVersion 1 is not supported (expected 5)',
     },
     {
       name: 'runtime schema 1',
@@ -3762,7 +3497,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         delete runtime.roleResumeTokens;
       },
       diagnostic:
-        'runtime snapshot schemaVersion 1 is not supported (expected 4)',
+        'runtime snapshot schemaVersion 1 is not supported (expected 5)',
     },
     {
       name: 'runtime schema 2',
@@ -3773,7 +3508,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         delete runtime.roleResumeTokens;
       },
       diagnostic:
-        'runtime snapshot schemaVersion 2 is not supported (expected 4)',
+        'runtime snapshot schemaVersion 2 is not supported (expected 5)',
     },
   ])('rejects explicit released $name before host work', async ({
     mutate,
@@ -4130,8 +3865,8 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       id: 'code',
       command: 'code',
       intent: 'finish unsuccessfully on the first turn',
-      artifactSchema: 3 as const,
-      runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+      artifactSchema: 4 as const,
+      runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
       requiredRoleIds: ['coder'],
       concurrentRoleSets: [] as const,
       validateOptions: (value: unknown) => value,
@@ -4308,7 +4043,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         baseUpdatedAt: expect.any(String),
         input: exactInput,
         attemptId: secondId,
-        attemptNumber: 1,
       },
     });
     expect(markerDuringTurn.uncertain.markedAt).toBe(
@@ -4374,7 +4108,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       uncertain: {
         input: exactInput,
         attemptId: thirdId,
-        attemptNumber: 2,
       },
     });
     expect(retryMarker.uncertain.markedAt).toBe(retryMarker.updatedAt);
@@ -4393,575 +4126,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(settled.lastAppliedExecutionProjection).toEqual(
       markerDuringTurn.uncertain.attemptedExecutionProjection,
     );
-  });
-
-  it('reports an all-unchanged multi-attempt suffix without replay', async () => {
-    const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-effect-retry-'));
-    tempDirs.push(stateRoot);
-    const sessionsDir = join(stateRoot, 'sessions');
-    const repositoryCwd = await initHeadlessTestRepository(
-      'playbook-effect-retry-repo-',
-    );
-    const events: string[] = [];
-    const lifecycle = {
-      childCalls: 0,
-      parentResumes: 0,
-      codeInits: 0,
-      codeRestores: 0,
-      reviewInits: 0,
-      reviewRestores: 0,
-    };
-    const baseEntries = nestedParkedEntries(events, lifecycle);
-    const restoredFrameLedgers: Array<{
-      playbookId: string;
-      ledger: unknown;
-    }> = [];
-    const promoteEntry = (entry: any) => ({
-      ...entry,
-      artifactSchema: 3,
-      runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
-      createRuntime(options: unknown, capability: any) {
-        const runtime = entry.createRuntime(options);
-        return {
-          ...runtime,
-          async restore(session: unknown, snapshot: any) {
-            restoredFrameLedgers.push({
-              playbookId: entry.id,
-              ledger: snapshot.effectLedger,
-            });
-            return runtime.restore(session, snapshot);
-          },
-          exportSnapshot() {
-            return {
-              ...runtime.exportSnapshot(),
-              effectLedger: capability.effectLedger.snapshot(),
-            };
-          },
-        };
-      },
-    });
-    const entries = {
-      code: promoteEntry(baseEntries.code),
-      review: promoteEntry(baseEntries.review),
-    };
-    const loadModule = async (specifier: string) => ({
-      default: specifier === 'mod://code' ? entries.code : entries.review,
-    });
-    const captainInputs: string[] = [];
-    const captainRuntime = scriptedCaptainRuntime(captainInputs, {
-      action: 'deliver',
-    });
-    const createCaptainSessionId = uuidSequence();
-    const first = await headlessHarness(['run', '/code inspect it'], {
-      sessionsDir,
-      loadModule,
-      createCaptainRuntime: captainRuntime,
-      createCaptainSessionId,
-      createLogicalSessionId: () => firstId,
-      cwd: repositoryCwd,
-    });
-    expect(first.result.code, first.stderr).toBe(0);
-    expect(first.result.snapshot).toMatchObject({
-      mode: 'engaged.parked',
-      frames: [
-        { playbookId: 'code' },
-        { playbookId: 'review' },
-      ],
-    });
-
-    const store = createCaptainSessionStore({ sessionsDir });
-    const lease = await store.acquire(firstId);
-    const settled = await lease.read();
-    const checkpoint = settled.snapshot.effectLedger;
-    await lease.beginTurn({
-      input: 'finish recovered review',
-      attemptId: secondId,
-      attemptedExecutionProjection:
-        settled.lastAppliedExecutionProjection,
-    });
-    let mirror = (await lease.read()).effectLedger;
-    const capabilities = await createRepositoryEffectCapabilities({
-      cwd: settled.cwd,
-      catalog: settled.structuralProjection.catalog,
-      sessionId: firstId,
-      sessionLease: lease,
-      createWriteAhead: () => ({
-        snapshot: () => mirror,
-        async writeAhead(authority: unknown, commands: unknown[]) {
-          mirror = await lease.writeEffectLedger(authority, commands);
-          return mirror;
-        },
-      }),
-    });
-    const appendUnchanged = async (boundaryId: string, turnId: number) => {
-      await capabilities.code.repository.runExclusive({
-        effectBoundary: {
-          boundaryId,
-          runtimeSessionId:
-            '40000000-0000-4000-8000-000000000004',
-          turnId,
-          callId: `coder:${turnId}`,
-          roleId: 'coder',
-          sourceStateId: 'implementing',
-          sourceOutcomeSchema: { type: 'object' },
-          dispositions: ['unchanged'],
-          correctionBudget: { limit: 1, spent: false },
-        },
-        operation: async () => undefined,
-      });
-    };
-    await appendUnchanged(
-      '30000000-0000-4000-8000-000000000003',
-      1,
-    );
-    await lease.beginRetry({
-      expectedAttemptId: secondId,
-      nextAttemptId: thirdId,
-    });
-    await appendUnchanged(
-      '30000000-0000-4000-8000-000000000005',
-      2,
-    );
-    const beforeRetry = await lease.read();
-    expect(beforeRetry.snapshot.effectLedger).toEqual(checkpoint);
-    expect(
-      beforeRetry.effectLedger.boundaries.map(
-        (boundary: any) => boundary.physicalReceipt.classification,
-      ),
-    ).toEqual(['unchanged', 'unchanged']);
-    expect(
-      beforeRetry.effectLedger.boundaries.map(
-        (boundary: any) => boundary.attemptNumber,
-      ),
-    ).toEqual([1, 2]);
-    await lease.release();
-
-    const retried = await headlessHarness(
-      ['run', '--session', firstId, '--retry-uncertain'],
-      {
-        sessionsDir,
-        loadModule,
-        createCaptainRuntime: captainRuntime,
-        createCaptainSessionId,
-        createAttemptId: () => fourthId,
-      },
-    );
-    expect(retried.result.code, retried.stderr).toBe(0);
-    expect(captainInputs).toEqual(['/code inspect it']);
-    expect(restoredFrameLedgers).toEqual([]);
-    expect(retried.result.snapshot.mode).toBe('chat');
-    expect(retried.result.snapshot.captain.runtime.effectLedger).toEqual(
-      emptyPlaybookEffectLedger(),
-    );
-    expect(retried.result.record.effectLedger.boundaries).toHaveLength(2);
-    expect(retried.result.snapshot.effectLedger).toEqual(
-      retried.result.record.effectLedger,
-    );
-    for (const frame of retried.result.snapshot.frames ?? []) {
-      expect(frame.runtime.effectLedger).toEqual(
-        retried.result.record.effectLedger,
-      );
-    }
-  });
-
-  it('settles earlier non-unchanged evidence without replay', async () => {
-    const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-effect-park-'));
-    tempDirs.push(stateRoot);
-    const sessionsDir = join(stateRoot, 'sessions');
-    const repositoryCwd = await initHeadlessTestRepository(
-      'playbook-effect-park-repo-',
-    );
-    const promoteEntry = (entry: any) => ({
-      ...entry,
-      artifactSchema: 3,
-      runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
-    });
-    const first = await headlessHarness(['run', 'settle baseline'], {
-      sessionsDir,
-      entryTransform: promoteEntry,
-      createLogicalSessionId: () => firstId,
-      cwd: repositoryCwd,
-    });
-    expect(first.result.code, first.stderr).toBe(0);
-
-    const store = createCaptainSessionStore({ sessionsDir });
-    const lease = await store.acquire(firstId);
-    const settled = await lease.read();
-    await lease.beginTurn({
-      input: 'must remain parked',
-      attemptId: secondId,
-      attemptedExecutionProjection:
-        settled.lastAppliedExecutionProjection,
-    });
-    let mirror = (await lease.read()).effectLedger;
-    const capabilities = await createRepositoryEffectCapabilities({
-      cwd: settled.cwd,
-      catalog: settled.structuralProjection.catalog,
-      sessionId: firstId,
-      sessionLease: lease,
-      createWriteAhead: () => ({
-        snapshot: () => mirror,
-        async writeAhead(authority: unknown, commands: unknown[]) {
-          mirror = await lease.writeEffectLedger(authority, commands);
-          return mirror;
-        },
-      }),
-    });
-    const ambiguousBoundaryId =
-      '30000000-0000-4000-8000-000000000013';
-    const baseline = await capabilities.code.repository.observe();
-    await capabilities.code.effectLedger.writeAhead([
-      {
-        kind: 'start-boundaries',
-        boundaries: [
-          {
-            boundaryId: ambiguousBoundaryId,
-            playbookId: 'code',
-            runtimeSessionId:
-              '40000000-0000-4000-8000-000000000014',
-            turnId: 1,
-            callId: 'coder:ambiguous',
-            roleId: 'coder',
-            sourceStateId: 'implementing',
-            sourceOutcomeSchema: { type: 'object' },
-            dispositions: ['unchanged'],
-            canonicalWorktree:
-              capabilities.code.authority.canonicalWorktree,
-            baseline,
-            correctionBudget: { limit: 1, spent: false },
-          },
-        ],
-      },
-    ]);
-    const started = capabilities.code.effectLedger
-      .snapshot()
-      .boundaries.at(-1);
-    await capabilities.code.effectLedger.writeAhead([
-      {
-        kind: 'replace-boundaries',
-        replacements: [
-          {
-            expected: started,
-            next: {
-              ...started,
-              physicalReceipt: {
-                classification: 'observation-ambiguous',
-                baseline,
-              },
-            },
-          },
-        ],
-      },
-    ]);
-    await lease.beginRetry({
-      expectedAttemptId: secondId,
-      nextAttemptId: thirdId,
-    });
-    await capabilities.code.repository.runExclusive({
-      effectBoundary: {
-        boundaryId: '30000000-0000-4000-8000-000000000015',
-        runtimeSessionId:
-          '40000000-0000-4000-8000-000000000016',
-        turnId: 2,
-        callId: 'coder:unchanged',
-        roleId: 'coder',
-        sourceStateId: 'implementing',
-        sourceOutcomeSchema: { type: 'object' },
-        dispositions: ['unchanged'],
-        correctionBudget: { limit: 1, spent: false },
-      },
-      operation: async () => undefined,
-    });
-    const beforeRetry = await lease.read();
-    await lease.release();
-    const beforeBytes = await readFile(
-      join(sessionsDir, `${firstId}.json`),
-      'utf8',
-    );
-
-    const captainFactory = vi.fn(scriptedCaptainRuntime([], { action: 'recover' }));
-    const retried = await headlessHarness(
-      ['run', '--session', firstId, '--retry-uncertain'],
-      {
-        sessionsDir,
-        userConfigPath: first.configPath,
-        entryTransform: promoteEntry,
-        createAttemptId: () => fourthId,
-        createCaptainRuntime: captainFactory,
-      },
-    );
-    expect(retried.result.code, retried.stderr).toBe(0);
-    expect(captainFactory).toHaveBeenCalledOnce();
-    expect(retried.events).toEqual([]);
-    const recovered = await store.read(firstId);
-    expect(recovered.state).toBe('settled');
-    expect(recovered.snapshot.mode).toBe('chat');
-    expect(recovered.snapshot.lastSettlementStatus).toBe('ok');
-    expect(JSON.stringify(recovered.snapshot.journal)).toContain('exact stopping point was not saved');
-    expect(await readFile(join(sessionsDir, `${firstId}.json`), 'utf8')).not.toBe(beforeBytes);
-    expect(recovered.effectLedger).toEqual(beforeRetry.effectLedger);
-    expect(recovered.unresolvedEffects[0].classification).toBe('observation-ambiguous');
-  });
-
-  it('settles logical-only progress without reusing the stored Boss turn', async () => {
-    const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-logical-park-'));
-    tempDirs.push(stateRoot);
-    const sessionsDir = join(stateRoot, 'sessions');
-    const repositoryCwd = await initHeadlessTestRepository(
-      'playbook-logical-park-repo-',
-    );
-    const promoteEntry = (entry: any) => ({
-      ...entry,
-      artifactSchema: 3,
-      runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
-    });
-    const first = await headlessHarness(['run', 'settle baseline'], {
-      sessionsDir,
-      entryTransform: promoteEntry,
-      createLogicalSessionId: () => firstId,
-      cwd: repositoryCwd,
-    });
-    expect(first.result.code, first.stderr).toBe(0);
-
-    const store = createCaptainSessionStore({ sessionsDir });
-    const lease = await store.acquire(firstId);
-    const settled = await lease.read();
-    await lease.beginTurn({
-      input: 'bind a question',
-      attemptId: secondId,
-      attemptedExecutionProjection:
-        settled.lastAppliedExecutionProjection,
-    });
-    let mirror = (await lease.read()).effectLedger;
-    const capabilities = await createRepositoryEffectCapabilities({
-      cwd: settled.cwd,
-      catalog: settled.structuralProjection.catalog,
-      sessionId: firstId,
-      sessionLease: lease,
-      createWriteAhead: () => ({
-        snapshot: () => mirror,
-        async writeAhead(authority: unknown, commands: unknown[]) {
-          mirror = await lease.writeEffectLedger(authority, commands);
-          return mirror;
-        },
-      }),
-    });
-    const operationId = '50000000-0000-4000-8000-000000000021';
-    await capabilities.code.repository.runExclusive({
-      effectBoundary: {
-        boundaryId: '30000000-0000-4000-8000-000000000023',
-        runtimeSessionId:
-          '40000000-0000-4000-8000-000000000024',
-        turnId: 1,
-        callId: 'coder:question',
-        roleId: 'coder',
-        sourceStateId: 'implementing',
-        sourceOutcomeSchema: { type: 'object' },
-        dispositions: ['unchanged', 'deferred'],
-        correctionBudget: { limit: 1, spent: false },
-      },
-      operation: async () => undefined,
-      completeEffectBoundary: async () => ({
-        finalText: 'May I continue?',
-        deferred: {
-          operationId,
-          pendingQuestion: {
-            questionId: 'question-1',
-            asker: { kind: 'role', roleId: 'coder' },
-            question: 'May I continue?',
-          },
-          playerContinuation: { v: 1, playerId: 'dev.coder' },
-        },
-      }),
-    });
-    const checkpointRecord = await lease.settle({
-      attemptId: secondId,
-      unresolvedEffects: [],
-      snapshot: {
-        ...settled.snapshot,
-        effectLedger: mirror,
-      },
-    });
-    await lease.beginTurn({
-      input: 'yes, but from the wrong checkpoint',
-      attemptId: thirdId,
-      attemptedExecutionProjection:
-        checkpointRecord.lastAppliedExecutionProjection,
-    });
-    const expectedOperation = mirror.logicalOperations[0];
-    await capabilities.code.effectLedger.writeAhead([
-      {
-        kind: 'replace-logical-operations',
-        replacements: [
-          {
-            expected: expectedOperation,
-            next: {
-              ...expectedOperation,
-              checkpointRestorationEligible: true,
-            },
-          },
-        ],
-      },
-    ]);
-    const beforeRetry = await lease.read();
-    expect(beforeRetry.effectLedger.boundaries).toEqual(
-      beforeRetry.snapshot.effectLedger.boundaries,
-    );
-    expect(beforeRetry.effectLedger.logicalOperations).not.toEqual(
-      beforeRetry.snapshot.effectLedger.logicalOperations,
-    );
-    await lease.release();
-    const beforeBytes = await readFile(
-      join(sessionsDir, `${firstId}.json`),
-      'utf8',
-    );
-
-    const captainFactory = vi.fn(scriptedCaptainRuntime([], { action: 'recover' }));
-    const retried = await headlessHarness(
-      ['run', '--session', firstId, '--retry-uncertain'],
-      {
-        sessionsDir,
-        userConfigPath: first.configPath,
-        entryTransform: promoteEntry,
-        createAttemptId: () => fourthId,
-        createCaptainRuntime: captainFactory,
-      },
-    );
-    expect(retried.result.code, retried.stderr).toBe(0);
-    expect(captainFactory).toHaveBeenCalledOnce();
-    expect(retried.events).toEqual([]);
-    const recovered = await store.read(firstId);
-    expect(recovered.state).toBe('settled');
-    expect(recovered.snapshot.mode).toBe('chat');
-    expect(recovered.snapshot.lastSettlementStatus).toBe('ok');
-    expect(JSON.stringify(recovered.snapshot.journal)).toContain('exact stopping point was not saved');
-    expect(await readFile(join(sessionsDir, `${firstId}.json`), 'utf8')).not.toBe(beforeBytes);
-  });
-
-  it('settles changed evidence inside the old checkpoint without replay', async () => {
-    const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-prefix-park-'));
-    tempDirs.push(stateRoot);
-    const sessionsDir = join(stateRoot, 'sessions');
-    const repositoryCwd = await initHeadlessTestRepository(
-      'playbook-prefix-park-repo-',
-    );
-    const promoteEntry = (entry: any) => ({
-      ...entry,
-      artifactSchema: 3,
-      runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
-    });
-    const first = await headlessHarness(['run', 'settle baseline'], {
-      sessionsDir,
-      entryTransform: promoteEntry,
-      createLogicalSessionId: () => firstId,
-      cwd: repositoryCwd,
-    });
-    expect(first.result.code, first.stderr).toBe(0);
-
-    const store = createCaptainSessionStore({ sessionsDir });
-    const lease = await store.acquire(firstId);
-    const settled = await lease.read();
-    await lease.beginTurn({
-      input: 'establish incomplete checkpoint',
-      attemptId: secondId,
-      attemptedExecutionProjection:
-        settled.lastAppliedExecutionProjection,
-    });
-    let mirror = (await lease.read()).effectLedger;
-    const capabilities = await createRepositoryEffectCapabilities({
-      cwd: settled.cwd,
-      catalog: settled.structuralProjection.catalog,
-      sessionId: firstId,
-      sessionLease: lease,
-      createWriteAhead: () => ({
-        snapshot: () => mirror,
-        async writeAhead(authority: unknown, commands: unknown[]) {
-          mirror = await lease.writeEffectLedger(authority, commands);
-          return mirror;
-        },
-      }),
-    });
-    const baseline = await capabilities.code.repository.observe();
-    await capabilities.code.effectLedger.writeAhead([
-      {
-        kind: 'start-boundaries',
-        boundaries: [
-          {
-            boundaryId: '30000000-0000-4000-8000-000000000033',
-            playbookId: 'code',
-            runtimeSessionId:
-              '40000000-0000-4000-8000-000000000034',
-            turnId: 1,
-            callId: 'coder:checkpoint',
-            roleId: 'coder',
-            sourceStateId: 'implementing',
-            sourceOutcomeSchema: { type: 'object' },
-            dispositions: ['unchanged'],
-            canonicalWorktree:
-              capabilities.code.authority.canonicalWorktree,
-            baseline,
-            correctionBudget: { limit: 1, spent: false },
-          },
-        ],
-      },
-    ]);
-    const checkpointRecord = await lease.settle({
-      attemptId: secondId,
-      unresolvedEffects: [],
-      snapshot: { ...settled.snapshot, effectLedger: mirror },
-    });
-    await lease.beginTurn({
-      input: 'must not replay changed checkpoint',
-      attemptId: thirdId,
-      attemptedExecutionProjection:
-        checkpointRecord.lastAppliedExecutionProjection,
-    });
-    const incomplete = mirror.boundaries[0];
-    await capabilities.code.effectLedger.writeAhead([
-      {
-        kind: 'replace-boundaries',
-        replacements: [
-          {
-            expected: incomplete,
-            next: {
-              ...incomplete,
-              after: baseline,
-              physicalReceipt: {
-                classification: 'unchanged',
-                baseline,
-                after: baseline,
-              },
-            },
-          },
-        ],
-      },
-    ]);
-    await lease.release();
-    const beforeBytes = await readFile(
-      join(sessionsDir, `${firstId}.json`),
-      'utf8',
-    );
-
-    const captainFactory = vi.fn(scriptedCaptainRuntime([], { action: 'recover' }));
-    const retried = await headlessHarness(
-      ['run', '--session', firstId, '--retry-uncertain'],
-      {
-        sessionsDir,
-        userConfigPath: first.configPath,
-        entryTransform: promoteEntry,
-        createAttemptId: () => fourthId,
-        createCaptainRuntime: captainFactory,
-      },
-    );
-    expect(retried.result.code, retried.stderr).toBe(0);
-    expect(captainFactory).toHaveBeenCalledOnce();
-    expect(retried.events).toEqual([]);
-    const recovered = await store.read(firstId);
-    expect(recovered.state).toBe('settled');
-    expect(recovered.snapshot.mode).toBe('chat');
-    expect(recovered.snapshot.lastSettlementStatus).toBe('ok');
-    expect(JSON.stringify(recovered.snapshot.journal)).toContain('exact stopping point was not saved');
-    expect(await readFile(join(sessionsDir, `${firstId}.json`), 'utf8')).not.toBe(beforeBytes);
   });
 
   it('restores the attempted tuning without rerunning its input', async () => {
@@ -5031,7 +4195,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(markerB.uncertain).toMatchObject({
       input: attemptedInput,
       attemptId: secondId,
-      attemptNumber: 1,
       attemptedExecutionProjection: {
         captain: {
           model: { kind: 'value', value: 'captain-B' },
@@ -5261,63 +4424,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       state: 'settled',
       snapshot: { sequences: { turn: 0 } },
       retainedGenerations: {},
-    });
-
-    const settledTurnZero = (await readFixtureManifest(join(sessionsDir, `${secondId}.json`)));
-    const {
-      retainedGenerations: _retainedGenerations,
-      ...legacyNeverSettled
-    } = settledTurnZero;
-    const legacyMarkedAt = '2026-08-11T20:59:00.000Z';
-    const legacyPath = join(sessionsDir, `${fourthId}.json`);
-    await writeFile(
-      legacyPath,
-      `${JSON.stringify({
-        ...legacyNeverSettled,
-        state: 'uncertain',
-        sessionId: fourthId,
-        createdAt: legacyMarkedAt,
-        updatedAt: legacyMarkedAt,
-        uncertain: {
-          baseUpdatedAt: null,
-          input: 'legacy never-settled turn',
-          attemptId: thirdId,
-          attemptNumber: 1,
-          markedAt: legacyMarkedAt,
-          attemptedExecutionProjection:
-            settledTurnZero.lastAppliedExecutionProjection,
-        },
-      })}\n`,
-      { mode: 0o600 },
-    );
-    const legacyCalls = { stdin: 0, load: 0, probe: 0, host: 0 };
-    const legacyDiscarded = await headlessHarness(
-      ['run', '--session', fourthId, '--discard-uncertain'],
-      {
-        sessionsDir,
-        readStdin: async () => {
-          legacyCalls.stdin += 1;
-          return 'must not read';
-        },
-        loadModule: async () => {
-          legacyCalls.load += 1;
-          throw new Error('must not import');
-        },
-        getAgentRuntimeReadiness: async () => {
-          legacyCalls.probe += 1;
-          throw new Error('must not probe');
-        },
-        createHostRuntime: async () => {
-          legacyCalls.host += 1;
-          throw new Error('must not host');
-        },
-      },
-    );
-    expect(legacyDiscarded.result.code).toBe(0);
-    expect(legacyDiscarded.stdout).toBe('');
-    expect(legacyCalls).toEqual({ stdin: 0, load: 0, probe: 0, host: 0 });
-    await expect(readFile(legacyPath, 'utf8')).rejects.toMatchObject({
-      code: 'ENOENT',
     });
   });
 
@@ -5647,8 +4753,8 @@ const active = {
 };
 export default {
   id: 'fixture', command: 'fixture', intent: 'filesystem fixture',
-  artifactSchema: 3,
-  runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
+  artifactSchema: 4,
+  runtimeProfile: { kind: 'bespoke', artifactSchema: 4 },
   requiredRoleIds: [], validateOptions(value) { return value; },
   concurrentRoleSets: [],
   createRuntime() {
@@ -5993,7 +5099,7 @@ describe('portable CLI provider hints', () => {
       );
       if (mode !== 'ambiguous') expect(calls.at(-1)?.prompt).toContain('remember the original task');
       const manifest = (await readFixtureManifest(join(sessionsDir, `${id}.json`)));
-      expect(manifest.schemaVersion).toBe(7);
+      expect(manifest.schemaVersion).toBe(8);
       expect(manifest.snapshot.captain.conversation).toEqual({ kind: 'needsSeeding' });
       expect(JSON.stringify(manifest)).not.toContain(hints.captain.token);
       const resets = (await readReplayEntries(sessionsDir, id)).slice(priorRecords.length)
@@ -6003,349 +5109,144 @@ describe('portable CLI provider hints', () => {
   );
 });
 
-// DR-062: the Boss's own uncommitted work is context for the call that runs on
-// it. One real repository, the real CODE artifact, and a scripted Coder that
-// commits the Boss's modified file together with its own new one.
-class CarriedChangesAdapter implements AgentAdapter {
-  static repositoryCwd = '';
-  static calls: string[] = [];
-  static commits = 0;
-  readonly agent = 'claude-code';
-
-  async *run(
-    prompt: string,
-    options?: AgentOptions,
-  ): AsyncGenerator<AgentEvent, void, void> {
-    CarriedChangesAdapter.calls.push(prompt);
-    let result: string;
-    if (prompt.includes('This is hidden control work.')) {
-      result = JSON.stringify({ guard: 'directCommit' });
-    } else if (prompt.includes('compose closing reply')) {
-      result = 'The coding phase is committed.';
-    } else if (prompt.includes('compose conversational reply')) {
-      result = 'Captain acknowledged the message.';
-    } else {
-      const cwd = CarriedChangesAdapter.repositoryCwd;
-      await writeFile(join(cwd, 'feature.txt'), 'new work\n', 'utf8');
-      await execFileAsync('git', ['add', '--all'], { cwd });
-      await execFileAsync(
-        'git',
-        [
-          '-c',
-          'commit.gpgsign=false',
-          'commit',
-          '--quiet',
-          '-m',
-          'carry the Boss dirt with the new work',
-        ],
-        { cwd },
-      );
-      CarriedChangesAdapter.commits += 1;
-      result = 'Committed the change, including tracked.txt.';
+describe('the compiled CODE and REVIEW on a folder of Boss (playbook-75)', () => {
+  /** One turn in which Coder commits feature.txt and does `beside` with it. */
+  async function codeTurn(beside: (cwd: string) => Promise<void>) {
+    const cwd = await testFolder('playbook-run-code-');
+    initWorktree(cwd);
+    // Boss's own uncommitted edit, present before the run begins.
+    await writeFile(join(cwd, 'base.txt'), 'boss edit\n', 'utf8');
+    const prompts: string[] = [];
+    class CodingAdapter implements AgentAdapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string): AsyncGenerator<AgentEvent, void, void> {
+        prompts.push(prompt);
+        let result = 'I looked at it.';
+        if (prompt.includes('This is hidden control work.')) {
+          result = JSON.stringify({
+            guard: prompt.includes('No findings.') ? 'noFindings'
+              : prompt.includes('I looked at it.') ? 'replied' : 'directImplementation',
+          });
+        } else if (prompt.includes('compose closing reply')) {
+          result = 'The coding turn ended.';
+        } else if (prompt.includes('First determine whether')) {
+          await writeFile(join(cwd, 'feature.txt'), 'new work\n', 'utf8');
+          git(cwd, 'add', 'feature.txt');
+          git(cwd, 'commit', '--quiet', '-m', 'commit the feature', '--', 'feature.txt');
+          await beside(cwd);
+          result = 'Committed the change.';
+        } else if (prompt.startsWith('Role: reviewer')) result = 'No findings.';
+        yield createEvent('done', this.agent, {
+          status: 'success', result, resumeToken: 'fixture', usage: { toolUses: 0 }, durationMs: 1,
+        }, 'transport');
+      }
+      async isAvailable() {
+        return true;
+      }
     }
-    yield createEvent(
-      'done',
-      this.agent,
-      {
-        status: 'success',
-        result,
-        resumeToken: `token:${CarriedChangesAdapter.calls.length}`,
-        usage: { toolUses: 0 },
-        durationMs: 1,
-      },
-      `transport:${CarriedChangesAdapter.calls.length}`,
-    );
-  }
-
-  async isAvailable() {
-    return true;
-  }
-}
-
-function approvingReviewEntry(repositoryCwd: string) {
-  return {
-    id: 'review',
-    command: 'review',
-    intent: 'approve the phase without findings',
-    artifactSchema: 3 as const,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
-    requiredRoleIds: ['coder', 'reviewer'],
-    concurrentRoleSets: [] as const,
-    validateOptions: (value: unknown) => value,
-    createRuntime(): PlaybookRuntime {
-      let state = activeState();
-      let turns = 0;
-      return {
-        retainedGenerationMetadata: { unfinishedFinalStateIds: [] },
-        async init() {},
-        async restore(_session, snapshot) {
-          state = snapshot.state;
-          turns = snapshot.sequences.turn;
-        },
-        exportSnapshot() {
-          return {
-            schemaVersion: 4,
-            playbookId: 'review',
-            machine: { value: state.value, status: state.status },
-            roleResumeTokens: {},
-            sequences: {
-              trace: 0,
-              turn: turns,
-              judgeCall: 0,
-              playerCall: 0,
-              playbookCall: 0,
-              captainCall: 0,
-            },
-            state,
-            pendingBossQuestions: [],
-            effectLedger: emptyPlaybookEffectLedger(),
-          } as PlaybookRuntimeSnapshot;
-        },
-        async handleBossInput() {
-          const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repositoryCwd });
-          turns += 1;
-          state = terminalState();
-          return {
-            outcome: 'terminal' as const,
-            state,
-            output: {
-              verdict: 'clean',
-              reviewerOutput: 'All requested checks passed.',
-              evaluatedRevision: stdout.trim(),
-            },
-          };
-        },
-        async resumePlaybookCall() {
-          return { outcome: 'no-action' as const, state };
-        },
-        async dispose() {},
-      };
-    },
-  };
-}
-
-describe('pre-existing changes carried by a real commit (DR-062)', () => {
-  it('tells the Coder about the Boss dirt and reports what the commit carried', async () => {
-    const repositoryCwd = await initHeadlessTestRepository(
-      'playbook-carried-pre-existing-',
-    );
-    // The Boss's own uncommitted edit, present before the run begins.
-    await writeFile(
-      join(repositoryCwd, 'tracked.txt'),
-      'baseline\nboss edit\n',
-      'utf8',
-    );
-    CarriedChangesAdapter.repositoryCwd = repositoryCwd;
-    CarriedChangesAdapter.calls = [];
-    CarriedChangesAdapter.commits = 0;
-    const codePlaybookRegistryEntry = (
-      await import(new URL('../../code/playbooks/code/code.playbook/code.registry.js', import.meta.url).href)
-    ).default;
-    const reviewEntry = approvingReviewEntry(repositoryCwd);
-    const inputs: string[] = [];
-
-    const out = await headlessHarness(['run', '/code carry the boss dirt'], {
-      cwd: repositoryCwd,
-      loadModule: async (specifier: string) => {
-        if (specifier === 'mod://code') {
-          return { default: codePlaybookRegistryEntry };
-        }
-        if (specifier === 'mod://review') return { default: reviewEntry };
-        throw new Error(`no module ${specifier}`);
-      },
-      adapterImports: Object.fromEntries(
-        ['claude', 'codex', 'opencode'].map((adapter) => [
-          adapter,
-          async () => CarriedChangesAdapter,
-        ]),
-      ) as any,
-      createCaptainRuntime: scriptedCaptainRuntime(inputs, {
-        action: 'start',
-        playbookId: 'code',
+    const out = await headlessHarness(['run', '/code add the feature'], {
+      cwd,
+      loadModule: async (specifier: string) => ({
+        default: specifier === 'mod://code' ? codePlaybookRegistryEntry : reviewPlaybookRegistryEntry,
       }),
+      adapterImports: Object.fromEntries(
+        ['claude', 'codex', 'opencode'].map((adapter) => [adapter, async () => CodingAdapter]),
+      ) as any,
     });
-
     expect(out.result.code, out.stderr).toBe(0);
-    expect(CarriedChangesAdapter.commits).toBe(1);
-    const commitOid = (
-      await execFileAsync('git', ['rev-parse', 'HEAD'], {
-        cwd: repositoryCwd,
-        encoding: 'utf8',
-      })
-    ).stdout.trim();
+    return { ...out, cwd, prompts };
+  }
 
-    // The call ran on the Boss's tree and settled, with nothing unresolved.
-    const receipts = out.result.record.effectLedger.boundaries.map(
-      (boundary: any) => boundary.physicalReceipt,
-    );
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({
-      classification: 'one-descendant-commit',
-      commitOid,
-      preExisting: { absorbed: ['tracked.txt'], altered: [], lost: [] },
-    });
-    expect(out.result.record.unresolvedEffects).toEqual([]);
-    expect(out.result.snapshot.mode).not.toContain('parked');
-
-    // The Coder was told about the Boss's change before it decided anything.
-    const coderPrompt = CarriedChangesAdapter.calls.find(
-      (prompt) =>
-        !prompt.includes('This is hidden control work.') &&
-        !prompt.includes('compose closing reply') &&
-        !prompt.includes('compose conversational reply'),
-    );
-    expect(coderPrompt).toBeDefined();
-    expect(coderPrompt).toContain(
-      '> Uncommitted changes present before this call, belonging to the Boss:',
-    );
-    expect(coderPrompt).toContain('> - modified: tracked.txt');
-    expect(coderPrompt).not.toContain('feature.txt');
-    expect(coderPrompt!.trimEnd().endsWith(
-      "> Leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.",
-    )).toBe(true);
-
-    // The Boss reads the provenance from this turn's own reply: the
-    // boundary's commit line, then its carried-change line (CAPTAIN-97).
-    const carried = `The commit ${commitOid} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found tracked.txt.`;
-    expect(out.stdout).toMatch(new RegExp(`✓ ${commitOid}( ⎇ [^\\n]+)?\\n${carried.replace(/[.]/g, '\\.')}`));
-    expect(out.stdout.split(carried)).toHaveLength(2);
-    expect(out.stdout).not.toContain('feature.txt');
-    // CAPTAIN-97: the settled record names the boundary whose facts the
-    // reply carried (PBCLI-18).
-    expect(out.result.record.snapshot.reportedEvidence).toEqual({
-      boundaries: [out.result.record.effectLedger.boundaries[0].boundaryId],
-      operations: [],
-      named: [],
-    });
+  it('ends on the reviewed commit and leaves the edits of Boss as they were', async () => {
+    const out = await codeTurn(async () => {});
+    expect(out.result.snapshot.mode).toBe('chat');
+    expect(out.stderr).toContain('◇ /review returned to /code\n◇ /code finished');
+    // delivered-runs-9: the reply leads with what the run delivered.
+    expect(out.stdout.trim().split('\n').filter(Boolean)).toEqual([
+      `Delivered /code: Reviewed work committed · evaluatedRevision=${git(out.cwd, 'rev-parse', 'HEAD')}`,
+      'The coding turn ended.',
+    ]);
+    expect(out.prompts.at(-1)).toContain('The coding request is complete and its one review was clean.');
+    expect(git(out.cwd, 'status', '--porcelain')).toBe('M base.txt');
+    expect(git(out.cwd, 'rev-list', '--count', 'HEAD')).toBe('2');
   });
-});
 
-// DR-063: one real repository, the real CODE artifact, and a scripted Coder
-// that commits its work and leaves a stray file beside it. The receipt proves
-// the residue, so the run parks and explains itself without a model composing
-// the explanation.
-class ResidualCommitAdapter implements AgentAdapter {
-  static repositoryCwd = '';
-  static calls: string[] = [];
-  readonly agent = 'claude-code';
+  it('parks on work left uncommitted, says why and what Boss can do', async () => {
+    const out = await codeTurn((cwd) => writeFile(join(cwd, 'stray.txt'), 'left behind\n', 'utf8'));
+    // Coder was told what the check refused, once.
+    expect(out.prompts.filter((prompt) =>
+      prompt.startsWith('Role: coder') && prompt.includes('Left uncommitted: stray.txt'))).toHaveLength(1);
+    expect(out.prompts.at(-1)).toContain(
+      "The check of the committed work refused it again. Where the reason below is cut, this step's record holds more of it. Left uncommitted: stray.txt",
+    );
+    expect(out.stdout.trim().split('\n')).toEqual([
+      'The coding turn ended.',
+      '',
+      expect.stringMatching(/^✕ runtime-defect: .*Left uncommitted: stray\.txt/),
+      '▸ Retry: Checking that the work is committed.',
+      '▸ Resume from: Coder carries out the first phase of the coding request.',
+      '▸ Stop /code',
+      '▸ Investigate /code',
+    ]);
+    expect(git(out.cwd, 'status', '--porcelain')).toBe('M base.txt\n?? stray.txt');
+  });
 
-  async *run(
-    prompt: string,
-    _options?: AgentOptions,
-  ): AsyncGenerator<AgentEvent, void, void> {
-    ResidualCommitAdapter.calls.push(prompt);
-    let result: string;
-    if (prompt.includes('This is hidden control work.')) {
-      result = JSON.stringify({ guard: 'directCommit' });
-    } else if (prompt.includes('compose closing reply')) {
-      result = 'The coding phase is done.';
-    } else if (prompt.includes('compose conversational reply')) {
-      result = 'Captain acknowledged the message.';
-    } else if (prompt.includes('The repository does not bear out your reply')) {
-      // call-continuation-6: the follow-up exchange of the same call changes
-      // nothing, so its second contradiction stops the call.
-      result = 'Committed the change.';
-    } else {
-      const cwd = ResidualCommitAdapter.repositoryCwd;
-      await writeFile(join(cwd, 'feature.txt'), 'new work\n', 'utf8');
-      await execFileAsync('git', ['add', 'feature.txt'], { cwd });
-      await execFileAsync(
-        'git',
-        [
-          '-c',
-          'commit.gpgsign=false',
-          'commit',
-          '--quiet',
-          '-m',
-          'commit the feature',
-        ],
-        { cwd },
-      );
-      // The residue: written after the commit and never carried by it.
-      await writeFile(join(cwd, 'stray.txt'), 'left behind\n', 'utf8');
-      result = 'Committed the change.';
+  // A mode that hides a file from its owner is not known to Windows, nor binds root.
+  const hides = process.platform !== 'win32' && process.getuid?.() !== 0;
+  it.each(['code', 'decide'].flatMap((id) => [
+    { id, folder: 'holds files and no repository', step: 'setup of the repository',
+      reason: 'This folder holds files and is in no Git repository, and this work needs one. If this is the folder for the work, run "git init" in it and list in .gitignore what Git is to leave alone, then retry. If it is not, start in the folder of your project.' },
+    { id, folder: 'is empty where Git has no identity', step: 'setup of the repository',
+      reason: 'Git cannot make the first commit. Does it have a name and an email to commit with?' },
+    ...(hides ? [{ id, folder: 'holds a file that cannot be read', step: 'observation of the folder before the work', reason: 'error: open("secret.txt"): Permission denied' }] : []),
+  ]))('tells Boss in the reply of /$id why a folder that $folder stops the work', async ({ id, folder, step, reason }) => {
+    const cwd = await testFolder('playbook-run-refused-');
+    const secret = join(cwd, 'secret.txt');
+    if (step.startsWith('observation')) initWorktree(cwd);
+    if (!folder.startsWith('is empty')) await writeFile(secret, 'mine\n', 'utf8');
+    if (step.startsWith('observation')) await chmod(secret, 0);
+    const config = join(await testFolder('playbook-run-identity-'), 'config');
+    await writeFile(config, '[user]\n\tuseConfigOnly = true\n', 'utf8');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', config);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    const prompts: string[] = [];
+    class ClosingAdapter implements AgentAdapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string): AsyncGenerator<AgentEvent, void, void> {
+        prompts.push(prompt);
+        yield createEvent('done', this.agent, {
+          status: 'success', result: 'The turn ended.', resumeToken: 'fixture', usage: { toolUses: 0 }, durationMs: 1,
+        }, 'transport');
+      }
+      async isAvailable() {
+        return true;
+      }
     }
-    yield createEvent(
-      'done',
-      this.agent,
-      {
-        status: 'success',
-        result,
-        resumeToken: `token:${ResidualCommitAdapter.calls.length}`,
-        usage: { toolUses: 0 },
-        durationMs: 1,
-      },
-      `transport:${ResidualCommitAdapter.calls.length}`,
-    );
-  }
-
-  async isAvailable() {
-    return true;
-  }
-}
-
-describe('a parked failure explains itself (DR-063)', () => {
-  it('names the residual commit and advertises the parked call\'s continuation', async () => {
-    const repositoryCwd = await initHeadlessTestRepository(
-      'playbook-residual-commit-',
-    );
-    ResidualCommitAdapter.repositoryCwd = repositoryCwd;
-    ResidualCommitAdapter.calls = [];
-    const codePlaybookRegistryEntry = (
-      await import(new URL('../../code/playbooks/code/code.playbook/code.registry.js', import.meta.url).href)
-    ).default;
-    const reviewEntry = approvingReviewEntry(repositoryCwd);
-    const inputs: string[] = [];
-
-    const out = await headlessHarness(['run', '/code leave a stray file'], {
-      cwd: repositoryCwd,
-      loadModule: async (specifier: string) => {
-        if (specifier === 'mod://code') {
-          return { default: codePlaybookRegistryEntry };
-        }
-        if (specifier === 'mod://review') return { default: reviewEntry };
-        throw new Error(`no module ${specifier}`);
-      },
-      adapterImports: Object.fromEntries(
-        ['claude', 'codex', 'opencode'].map((adapter) => [
-          adapter,
-          async () => ResidualCommitAdapter,
-        ]),
-      ) as any,
-      createCaptainRuntime: scriptedCaptainRuntime(inputs, {
-        action: 'start',
-        playbookId: 'code',
-      }),
-    });
-
-    expect(out.result.code, out.stderr).toBe(0);
-    const receipts = out.result.record.effectLedger.boundaries.map(
-      (boundary: any) => boundary.physicalReceipt,
-    );
-    expect(receipts[0]).toMatchObject({
-      classification: 'observation-ambiguous',
-    });
-    expect(
-      ResidualCommitAdapter.calls.filter(
-        (prompt) =>
-          !prompt.includes('This is hidden control work.') &&
-          // troubleshooting-14: a preparation quotes the run's record, this
-          // exchange included; it is no exchange of the call.
-          !prompt.startsWith('You are Captain preparing an interrupted playbook') &&
-          prompt.includes('The repository does not bear out your reply'),
-      ),
-    ).toHaveLength(1);
-    // call-continuation-14: the call stopped after its check passed, so it
-    // parks open: no unresolved effect and no reconciliation.
-    expect(out.result.record.unresolvedEffects).toEqual([]);
-
-    // The cause names the path the commit left behind, and every advertised
-    // control says what running it would do.
-    // DR-090 §5: marked by the cause's code and identities.
-    expect(out.stdout).toMatch(/\n✕ commit-residual · [0-9a-f]{40} ⟶ [0-9a-f]{40} · stray\.txt\n/);
-    expect(out.stdout).toContain('▸ Retry: Coder runs the first phase');
-    expect(out.stdout).not.toContain('Retry unresolved effect reconciliation');
-    expect(out.stdout).not.toContain('Abandon unresolved workflow attempt');
-    expect(out.stdout).toContain('▸ Stop /code');
+    const roles = { code: '{ coder: dev.coder }', decide: '{ coder: dev.coder, reviewer: dev.reviewer }', review: '{ coder: dev.coder, reviewer: dev.reviewer }' };
+    const entries = { 'mod://code': codePlaybookRegistryEntry, 'mod://decide': decidePlaybookRegistryEntry, 'mod://review': reviewPlaybookRegistryEntry };
+    try {
+      const out = await headlessHarness(['run', `/${id} do the work`], {
+        cwd,
+        userConfigPath: await writeConfig([
+          'captain: { adapter: claude, model: captain-model }',
+          'players:',
+          '  dev.coder: { adapter: claude, model: coder-model }',
+          '  dev.reviewer: { adapter: codex, model: reviewer-model }',
+          'playbooks:',
+          ...Object.entries(roles).map(([name, bound]) => `  ${name}: { from: "mod://${name}", roles: ${bound} }`),
+          '',
+        ].join('\n')),
+        loadModule: async (specifier: keyof typeof entries) => ({ default: entries[specifier] }),
+        adapterImports: Object.fromEntries(
+          ['claude', 'codex', 'opencode'].map((adapter) => [adapter, async () => ClosingAdapter]),
+        ) as any,
+      });
+      expect(out.result.code, out.stderr).toBe(0);
+      expect(out.stdout).toContain(`The ${step} refused. ${reason}`);
+      expect(prompts.filter((prompt) => prompt.startsWith('Role: '))).toEqual([]);
+      expect(await stat(join(cwd, '.git')).then(() => true, () => false)).toBe(!folder.includes('no repository'));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

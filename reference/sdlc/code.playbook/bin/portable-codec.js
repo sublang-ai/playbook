@@ -12,12 +12,14 @@ import {
   SESSION_ID_PATTERN,
 } from './session-store.js';
 
-export const SESSION_MANIFEST_VERSION = 7;
+export const SESSION_MANIFEST_VERSION = 8;
+export const EARLIER_MANIFEST_VERSION = 7;
+export const EARLIER_SESSION_REASON = 'This session was saved by an earlier Playbook. Its history can be read; it cannot be continued.';
 export const EMPTY_REPLAY_SHA256 = createHash('sha256').digest('hex');
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const COMMON = ['schemaVersion', 'kind', 'sessionId', 'cwd', 'createdAt', 'updatedAt', 'state', 'replay', 'contextSeq'];
-const RECOVERY = ['structuralProjection', 'lastAppliedExecutionProjection', 'snapshot', 'effectLedger', 'unresolvedEffects'];
-const OPTIONAL = ['retainedGenerations', 'settledAbandonment', 'assets'];
+const RECOVERY = ['structuralProjection', 'lastAppliedExecutionProjection', 'snapshot'];
+const OPTIONAL = ['retainedGenerations', 'assets'];
 const HEX = /^[0-9a-f]{64}$/;
 const clone = (value) => structuredClone(value);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -40,10 +42,22 @@ export function validateReplayCheckpoint(value) {
   return clone(value);
 }
 
-// The schema-6 validator remains the legacy decoder and the shared in-memory
-// recovery validator. Portable metadata never enters the runtime's snapshots.
+// DR-128: a manifest of the earlier number is read as history alone. This view
+// lives in memory only; the stored bytes stay as they are.
+export function earlierManifestAsHistory(value) {
+  if (value?.schemaVersion !== EARLIER_MANIFEST_VERSION) return value;
+  const { kind, sessionId, cwd, createdAt, updatedAt, replay, contextSeq, assets } = value;
+  return {
+    schemaVersion: SESSION_MANIFEST_VERSION, kind, state: 'history-only', sessionId, cwd, createdAt, updatedAt, replay, contextSeq,
+    ...(assets === undefined ? {} : { assets }),
+    reason: value.state === 'history-only' ? value.reason : EARLIER_SESSION_REASON,
+  };
+}
+
+// The manifest is the recovery record with its portable metadata, which never
+// enters the runtime's snapshots.
 export function validateSessionManifest(value) {
-  if (!object(value) || value.schemaVersion !== 7) throw new Error(`unsupported session manifest schema ${value?.schemaVersion}`);
+  if (!object(value) || value.schemaVersion !== SESSION_MANIFEST_VERSION) throw new Error(`unsupported session manifest schema ${value?.schemaVersion}`);
   const history = value.state === 'history-only';
   exact(value, [...COMMON, ...(history ? ['reason'] : RECOVERY), ...(value.state === 'uncertain' ? ['uncertain'] : [])], history ? ['assets'] : OPTIONAL);
   if (value.kind !== 'captain-session' || !SESSION_ID_PATTERN.test(value.sessionId) || !isRecordedAbsolutePath(value.cwd)) throw new Error('invalid session manifest identity');
@@ -68,7 +82,7 @@ export function validateSessionManifest(value) {
 }
 function recoveryFromManifestUnchecked(value) {
   const { replay, contextSeq, assets, ...recovery } = value;
-  return { ...recovery, schemaVersion: 6 };
+  return recovery;
 }
 export function recoveryFromManifest(value) {
   const manifest = validateSessionManifest(value);
@@ -77,30 +91,16 @@ export function recoveryFromManifest(value) {
 }
 export function manifestFromRecovery(value, replay, contextSeq, assets) {
   const recovery = projectRecovery(validateCaptainSessionRecord(value));
-  return validateSessionManifest({ ...recovery, schemaVersion: 7, replay, contextSeq, ...(assets === undefined ? {} : { assets }) });
+  return validateSessionManifest({ ...recovery, replay, contextSeq, ...(assets === undefined ? {} : { assets }) });
 }
 export function projectRecovery(value) {
   const source = clone(value);
   if (source.uncertain?.progress) {
     source.uncertain.progress = clone(sanitizeReplayRecord(source.uncertain.progress));
   }
-  for (const key of ['snapshot', 'effectLedger', 'retainedGenerations']) {
+  for (const key of ['snapshot', 'retainedGenerations']) {
     if (source[key] !== undefined) source[key] = clone(sanitizeReplayRecord(source[key]));
   }
-  const catalog = source.structuralProjection.catalog;
-  const continuation = (operation, ledger) => {
-    if (!Object.hasOwn(operation, 'playerContinuation')) return;
-    const binding = operation.playerContinuation;
-    const entry = catalog[operation.playbookId];
-    const roleId = operation.pendingQuestion?.asker?.kind === 'role'
-      ? operation.pendingQuestion.asker.roleId
-      : ledger.boundaries.find((item) => operation.boundaryIds.includes(item.boundaryId))?.roleId;
-    const playerId = entry?.roles?.[roleId]?.playerId;
-    if (!nonempty(playerId)) throw new Error('pending operation has ambiguous player identity');
-    if (object(binding) && (!isDeepStrictEqual(binding, { v: 1, playerId }))) throw new Error('unsupported deferred player continuation binding');
-    if (!object(binding) && binding !== false && !nonempty(binding)) throw new Error('unsupported deferred player continuation binding');
-    operation.playerContinuation = { v: 1, playerId };
-  };
   const visit = (node) => {
     if (!object(node)) return;
     if (object(node.captain) && object(node.playerSessions) && Array.isArray(node.journal)) {
@@ -108,9 +108,6 @@ export function projectRecovery(value) {
       for (const entry of Object.values(node.playerSessions)) delete entry.resumeToken;
     }
     if (object(node.roleResumeTokens)) node.roleResumeTokens = {};
-    if (node.schemaVersion === 1 && Array.isArray(node.boundaries) && Array.isArray(node.logicalOperations)) {
-      for (const operation of node.logicalOperations) continuation(operation, node);
-    }
     for (const [key, child] of Object.entries(node)) {
       if (key === 'journal' && Array.isArray(child)) {
         node[key] = child.map((entry) => ({ ...entry, ...(object(entry.payload) ? { payload: sanitizeReplayRecord(entry.payload) } : {}) }));
@@ -173,22 +170,15 @@ export function jobIds(manifest) {
   return new Set(roots.filter((id) => typeof id === 'string' && SESSION_ID_PATTERN.test(id)));
 }
 export function validateSessionHints(value, manifestBytes, manifest) {
-  const legacy = value?.v === 1;
-  exact(value, ['v', 'sessionId', 'checkpointSha256', legacy ? 'players' : 'jobs'], ['captain']);
-  if ((!legacy && value.v !== 2) || value.sessionId !== manifest.sessionId || value.checkpointSha256 !== sha256(manifestBytes) || !object(legacy ? value.players : value.jobs)) throw new Error('provider hints do not match the checkpoint');
+  exact(value, ['v', 'sessionId', 'checkpointSha256', 'jobs'], ['captain']);
+  if (value.v !== 2 || value.sessionId !== manifest.sessionId || value.checkpointSha256 !== sha256(manifestBytes) || !object(value.jobs)) throw new Error('provider hints do not match the checkpoint');
   const players = new Set(manifest.structuralProjection?.players.map(({ id }) => id) ?? []);
   const validToken = (token) => typeof token === 'string' && token.trim().length > 0;
-  const validatePlayers = (selections) => {
+  const roots = jobIds(manifest);
+  for (const [rootId, selections] of Object.entries(value.jobs)) {
+    if (!roots.has(rootId)) throw new Error('invalid job hint identity');
     if (!object(selections)) throw new Error('invalid job hints');
     for (const [id, token] of Object.entries(selections)) if (!players.has(id) || !validToken(token)) throw new Error('invalid player hint');
-  };
-  if (legacy) validatePlayers(value.players);
-  else {
-    const roots = jobIds(manifest);
-    for (const [rootId, selections] of Object.entries(value.jobs)) {
-      if (!roots.has(rootId)) throw new Error('invalid job hint identity');
-      validatePlayers(selections);
-    }
   }
   if (value.captain !== undefined) {
     const captain = value.captain;
@@ -198,7 +188,7 @@ export function validateSessionHints(value, manifestBytes, manifest) {
     else if (captain.kind === 'needsCatchUp') { exact(captain, ['kind', 'resume', 'afterJournalSeq']); if (!(captain.resume === false || validToken(captain.resume)) || !Number.isSafeInteger(captain.afterJournalSeq) || captain.afterJournalSeq < 0 || captain.afterJournalSeq >= journal || (captain.resume === false) !== (captain.afterJournalSeq === 0)) throw new Error('invalid Captain catch-up hint'); }
     else throw new Error('invalid Captain conversation hint');
   }
-  return clone({ v: 2, sessionId: value.sessionId, checkpointSha256: value.checkpointSha256, jobs: legacy ? {} : value.jobs, ...(value.captain === undefined ? {} : { captain: value.captain }) });
+  return clone(value);
 }
 export function attachSessionHints(snapshot, hints) {
   const result = clone(snapshot);

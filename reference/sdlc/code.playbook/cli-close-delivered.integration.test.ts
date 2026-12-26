@@ -58,7 +58,7 @@ function publication(records: readonly (TmuxPlayRecord | ReplayRecord)[]) {
 
 function preselect(shell: PlaybookCaptainShell) {
   const action = shell.describeShellActions?.().find(({ id }) => id === closeId);
-  expect(action).toEqual({ id: closeId, label: closeLabel, standing: 'ready' });
+  expect(action).toEqual({ id: closeId, label: closeLabel });
   const selected = shell.submitShellAction!(closeId);
   expect(selected).toBe(closeLabel);
   return selected;
@@ -88,7 +88,7 @@ it.each([
       const parked = await (async () => {
         try {
           const record = await setup.handleBossTurn(deliveredStopInput);
-          expect(setup.listShellActions()).toContainEqual({ id: closeId, label: closeLabel, standing: 'ready' });
+          expect(setup.listShellActions()).toContainEqual({ id: closeId, label: closeLabel });
           return record;
         } finally {
           await setup.dispose();

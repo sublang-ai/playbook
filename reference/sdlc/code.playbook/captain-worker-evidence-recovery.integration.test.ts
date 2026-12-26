@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { expect, it } from 'vitest';
 import { assign, createMachine } from 'xstate';
@@ -22,7 +20,6 @@ import {
   type SessionHostController,
 } from './session-host.js';
 
-const exec = promisify(execFile);
 const request = '  Inspect the committed repository.  ';
 const firstLine = 'The inspector observed a "baseline" commit.';
 const lastLine = 'The full inspection ends with this unique observation.';
@@ -64,7 +61,7 @@ const callerFactory = createXStatePlaybookRuntime<Record<string, never>, object>
     },
   },
 }), {
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'text' },
   roleStates: {},
@@ -73,26 +70,22 @@ const callerFactory = createXStatePlaybookRuntime<Record<string, never>, object>
 
 const caller = {
   id: 'caller', command: 'caller', intent: 'Call INSPECT and wait for its result',
-  artifactSchema: 3, runtimeProfile: { kind: 'shared-factory', compat: callerFactory.compat },
+  artifactSchema: 4, runtimeProfile: { kind: 'shared-factory', compat: callerFactory.compat },
   requiredRoleIds: [], concurrentRoleSets: [], validateOptions: () => ({}),
-  createRuntime: (_options, hostCapabilities) => callerFactory({ configuredOptions: {}, hostCapabilities }),
+  createRuntime: (options) => callerFactory(options),
 } satisfies PlaybookCaptainRegistryEntry;
 
-// playbook-captain-79 / recovery-18 / recovery-25: the ordinary result and its
-// receipt survive interruption with either a proven report reference or an older
-// step without one. Only the proven reference supplies a Boss-facing excerpt.
-it.each(['saved reference', 'missing reference'] as const)(
-  'restores ordinary nested worker evidence and delivers the saved child result (%s)',
-  async (reference) => {
+// playbook-captain-79 / recovery-18 / recovery-25: the ordinary result and the
+// player's saved reply survive interruption, and the reply alone supplies the
+// Boss-facing excerpt.
+it(
+  'restores ordinary nested worker evidence and delivers the saved child result',
+  async () => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'captain-worker-evidence-')));
     const hosts: SessionHostController[] = [];
     try {
-      const cwd = join(dir, 'repository');
+      const cwd = join(dir, 'project');
       await mkdir(cwd);
-      await exec('git', ['init', '-q'], { cwd });
-      await exec('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'Baseline'], { cwd });
-      const head = (await exec('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim();
       const configPath = join(dir, 'config.yaml');
       await writeFile(configPath, `
 captain: { adapter: claude, model: test-captain }
@@ -156,22 +149,32 @@ playbooks:
             async recordProgress(change: Parameters<typeof lease.recordProgress>[0]) {
               if (interrupted) throw loss;
               const step = change.step;
-              if (step?.kind !== 'player' || step.playbookId !== 'inspect' || step.result === undefined) {
+              if (step?.kind !== 'player' || step.playbookId !== 'inspect' || step.reply === undefined) {
                 return lease.recordProgress(change);
               }
-              const { workerEvidence, ...unattributed } = step;
-              expect(workerEvidence).toBeDefined();
-              if (reference === 'saved reference') {
+              const { workerEvidence, reply, ...unattributed } = step;
+              expect(reply).toBe(report);
+              expect(workerEvidence).toEqual({ playerId: 'crew.inspector' });
+              if (step.result === undefined) {
                 await expect(lease.recordProgress({
                   ...change,
-                  step: { ...step, workerEvidence: { ...workerEvidence!, playerId: 'crew.other' } },
+                  step: { ...step, workerEvidence: { playerId: 'crew.other' } },
                 })).rejects.toThrow(/worker evidence/i);
+                await expect(lease.recordProgress({
+                  ...change,
+                  step: { ...step, result: actorResult },
+                })).rejects.toThrow(/saved step cannot be replaced/i);
                 await lease.recordProgress(change);
                 await lease.recordProgress(change);
-                await expect(lease.recordProgress({ ...change, step: unattributed })).rejects.toThrow(/saved step cannot be replaced/i);
-              } else {
-                await lease.recordProgress({ ...change, step: unattributed });
+                await expect(lease.recordProgress({
+                  ...change,
+                  step: { ...step, reply: 'Another reply.' },
+                })).rejects.toThrow(/saved step cannot be replaced/i);
+                return;
               }
+              await lease.recordProgress(change);
+              await lease.recordProgress(change);
+              await expect(lease.recordProgress({ ...change, step: unattributed })).rejects.toThrow(/saved step cannot be replaced/i);
               interrupted = true;
               throw loss;
             },
@@ -199,18 +202,11 @@ playbooks:
       expect(saved.state).toBe('uncertain');
       const progress = saved.uncertain!.progress!;
       const step = progress.steps.find(({ id }) => id === progress.positionStepId)!;
-      const [boundary] = saved.effectLedger.boundaries;
-      expect(saved.effectLedger.boundaries).toHaveLength(1);
-      expect(boundary).toMatchObject({
-        playbookId: 'inspect', roleId: 'inspector', sourceStateId: 'inspecting', finalText: report,
-        physicalReceipt: { classification: 'unchanged', after: { head } },
-      });
       expect(step).toMatchObject({
-        kind: 'player', runtimeSessionId: boundary.runtimeSessionId, stateId: boundary.sourceStateId,
-        playbookId: 'inspect', result: actorResult,
+        kind: 'player', stateId: 'inspecting', playbookId: 'inspect', result: actorResult,
+        reply: report, workerEvidence: { playerId: 'crew.inspector' },
+        runtimeSessionId: progress.snapshot!.frames!.at(-1)!.sessionId,
       });
-      expect(step.workerEvidence).toEqual(reference === 'saved reference'
-        ? { boundaryId: boundary.boundaryId, playerId: 'crew.inspector' } : undefined);
       expect(progress.snapshot?.frames?.map(({ playbookId }) => playbookId)).toEqual(['caller', 'inspect']);
       expect(progress.snapshot?.frames?.at(-1)?.runtime.recoveryCheckpoint).toMatchObject({ id: step.id });
       expect(progress.snapshot?.frames?.at(-1)?.runtime.recoveryCheckpoint?.result).toBeUndefined();
@@ -220,19 +216,13 @@ playbooks:
       expect(calls).toHaveLength(2);
       expect(delivered).toEqual([]);
       expect(restored.snapshot.frames?.at(-1)?.runtime.recoveryCheckpoint?.result).toEqual(actorResult);
-      expect(restored.effectLedger).toEqual(saved.effectLedger);
       expect(replies).toEqual([expect.stringContaining('Its saved position is restored')]);
       const recoveryReply = replies[0]!;
       const excerpts = recoveryReply.split('\n').filter((line) => line.startsWith('Player "crew.inspector" reported'));
-      if (reference === 'saved reference') {
-        expect(excerpts).toHaveLength(1);
-        expect(excerpts[0]).toContain('reported (excerpt, truncated)');
-        expect(excerpts[0]).toContain(JSON.stringify(firstLine).slice(0, -1));
-        expect(excerpts[0]!.length).toBeLessThanOrEqual(8_192);
-      } else {
-        expect(excerpts).toEqual([]);
-        expect(recoveryReply).not.toContain(firstLine);
-      }
+      expect(excerpts).toHaveLength(1);
+      expect(excerpts[0]).toContain('reported (excerpt, truncated)');
+      expect(excerpts[0]).toContain(JSON.stringify(firstLine).slice(0, -1));
+      expect(excerpts[0]!.length).toBeLessThanOrEqual(8_192);
       expect(recoveryReply).not.toContain(lastLine);
       expect(recoveryReply).not.toMatch(/^▸ Fabricated control/mu);
       await recovering.dispose();
@@ -244,7 +234,6 @@ playbooks:
       const complete = await continued.submitRuntimeAction(retry!.id);
       expect(complete).toMatchObject({ state: 'settled', snapshot: { mode: 'chat', lastSettlementStatus: 'ok' } });
       expect(delivered).toEqual([expect.objectContaining({ output: childOutput })]);
-      expect(complete.effectLedger).toEqual(saved.effectLedger);
       expect(closingPrompts).toHaveLength(1);
       expect(calls.slice(2)).toEqual(closingPrompts);
       expect(closingPrompts[0]).not.toContain(lastLine);

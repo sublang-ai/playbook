@@ -23,11 +23,10 @@ export async function openSessionHost(options) {
   try {
     let record = await lease.read();
     if (record !== undefined) await lease.assertContinuable({ cwd: options.cwd });
-    record = await lease.recoverUnresolvedEffectAbandonment();
     if (options.mode === 'recover') retryPending = record?.state === 'uncertain';
     if (options.mode === 'new' && record !== undefined) throw new Error('session already exists');
     if (options.mode !== 'new' && options.sessionId && record === undefined) throw new Error('session does not exist');
-    if (record?.state === 'uncertain' && !retryPending) throw new Error(isUncertainTurnDiscardable(record) ? 'session has an uncertain turn; select Retry or Discard' : 'session has recorded work or repository evidence; select Retry to restore and report it');
+    if (record?.state === 'uncertain' && !retryPending) throw new Error(isUncertainTurnDiscardable(record) ? 'session has an uncertain turn; select Retry or Discard' : 'session has recorded work; select Retry to restore and report it');
     if (retryPending && record?.state !== 'uncertain') throw new Error('session has no uncertain turn to retry');
     const cwd = options.cwd ?? record?.cwd ?? process.cwd();
     const selected = retryPending ? record.uncertain.attemptedExecutionProjection : options.config ?? (options.plan ? executionConfigFromPlan(options.plan) : record?.lastAppliedExecutionProjection);
@@ -47,7 +46,7 @@ export async function openSessionHost(options) {
       },
     };
     created = await createCaptainSessionHost({ ...options, config, sessionId, cwd, sessionLease: lease, loadModule, observers: [observe], restoreSnapshot: record?.snapshot, reconcileUncertainTurnReplay: retryPending });
-    await installRetainedGenerationsForLaunch({ lease, shell: created.shell, mayAdoptFrom: options.mayAdoptFrom, ...(record === undefined ? { freshBoundary: { cwd, structuralProjection: structure, executionProjection: config, snapshot: created.snapshot } } : {}), retainedGenerations: record?.retainedGenerations ?? {}, reconcileRepositoryEffects: created.reconcileRepositoryEffects });
+    await installRetainedGenerationsForLaunch({ lease, shell: created.shell, mayAdoptFrom: options.mayAdoptFrom, ...(record === undefined ? { freshBoundary: { cwd, structuralProjection: structure, executionProjection: config, snapshot: created.snapshot } } : {}), retainedGenerations: record?.retainedGenerations ?? {} });
     record = await lease.read();
     await replay.flushStoredRecords();
     const assertIdle = () => {
@@ -72,10 +71,7 @@ export async function openSessionHost(options) {
           if (!input.trim() && attachments.length === 0) throw new Error('session input must contain text or attachments');
           if (attachments.length) await lease.resolveAttachments(attachments, { signal: options.signal });
         }
-        await created.reconcileRepositoryEffects();
-        // The selection is made after reconciliation, so the advertised
-        // reading it is validated against is the one this turn settles
-        // against, and its Boss text is this turn's durable input.
+        // The Boss text of a selection is this turn's durable input.
         if (actionId !== undefined) {
           if (typeof created.shell.submitRuntimeAction !== 'function') throw new Error('this Captain shell advertises no runtime actions');
           input = created.shell.submitRuntimeAction(actionId);
@@ -157,7 +153,7 @@ export async function openSessionHost(options) {
 export async function discardSessionUncertain(store, sessionId) {
   const lease = await store.acquire(sessionId);
   try {
-    const record = await lease.recoverUnresolvedEffectAbandonment();
+    const record = await lease.read();
     if (record?.state !== 'uncertain') throw new Error('session has no uncertain turn to discard');
     return await lease.discard({ attemptId: record.uncertain.attemptId });
   } finally { await lease.release(); }

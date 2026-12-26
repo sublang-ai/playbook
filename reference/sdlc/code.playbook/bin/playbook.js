@@ -98,7 +98,7 @@ export async function runPlaybookCli(options = {}) {
       const { withPaths, rest } = extractWithFlags(argv.slice(2));
       if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
         stdout.write(usage);
-        stdout.write("  Converts sessions saved by earlier versions in place and keeps their\n  former files in .legacy-sessions/ beside each sessions directory.\n  Quit every app and host using these sessions first.\n");
+        stdout.write("  Converts sessions saved by earlier versions in place and keeps their\n  former files in .legacy-sessions/ beside each sessions directory.\n  A converted session can be read and not continued.\n  Quit every app and host using these sessions first.\n");
         return { code: 0 };
       }
       const flags = new Set(rest.filter((value) => value.startsWith("-")));
@@ -157,11 +157,6 @@ export async function runPlaybookCli(options = {}) {
         : {}),
       ...(options.createHostRuntime
         ? { createHostRuntime: options.createHostRuntime }
-        : {}),
-      ...(options.createEffectLedgerWriteAhead
-        ? {
-            createEffectLedgerWriteAhead: options.createEffectLedgerWriteAhead,
-          }
         : {}),
       ...(options.sessionStore ? { sessionStore: options.sessionStore } : {}),
       ...(options.sessionsDir ? { sessionsDir: options.sessionsDir } : {}),
@@ -325,45 +320,10 @@ export async function runPlaybookCli(options = {}) {
       selectedRecord = validateCaptainSessionRecord(
         await store.read(interactiveArgs.sessionId),
       );
-      const needsAbandonmentRecovery =
-        (selectedRecord.state === "uncertain" &&
-          Object.hasOwn(selectedRecord.uncertain, "abandonment")) ||
-        (selectedRecord.state === "settled" &&
-          Object.hasOwn(selectedRecord, "settledAbandonment"));
-      if (selectedRecord.state !== "settled" && !needsAbandonmentRecovery) {
+      if (selectedRecord.state !== "settled") {
         throw new Error(
           `Captain session ${JSON.stringify(interactiveArgs.sessionId)} has an uncertain turn; recover it with playbook run before reopening interactively`,
         );
-      }
-      if (needsAbandonmentRecovery) {
-        const recoveryLease = await store.acquire(interactiveArgs.sessionId);
-        let recoveryFailure;
-        try {
-          await recoveryLease.assertContinuable();
-          selectedRecord = validateCaptainSessionRecord(
-            await recoveryLease.recoverUnresolvedEffectAbandonment(),
-          );
-        } catch (error) {
-          recoveryFailure = { error };
-        }
-        try {
-          await recoveryLease.release();
-        } catch (error) {
-          if (recoveryFailure !== undefined) {
-            throw aggregateOperationalFailures(
-              recoveryFailure.error,
-              error,
-              "Captain session abandonment recovery failed and its lease could not be released",
-            );
-          }
-          throw error;
-        }
-        if (recoveryFailure !== undefined) throw recoveryFailure.error;
-        if (selectedRecord.state !== "settled") {
-          throw new Error(
-            `Captain session ${JSON.stringify(interactiveArgs.sessionId)} abandonment recovery did not settle its turn`,
-          );
-        }
       }
     } catch (error) {
       stderr.write(`playbook: ${errorMessage(error)}\n`);
