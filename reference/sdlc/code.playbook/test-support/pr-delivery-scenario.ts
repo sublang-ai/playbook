@@ -93,7 +93,7 @@ export async function preparePrDeliveryScenario<Step extends string>(
           git('add', '--', 'check-repair.txt');
           git('commit', '-qm', 'Refresh the check configuration', '-m', passing, '--only', '--', 'check-repair.txt');
           repairedHead = head();
-          return { text: `Repaired the check configuration at ${repairedHead}. ${passing}`, outcome: { guard: 'directCommit' } };
+          return { text: `Repaired the check configuration at ${repairedHead}. ${passing}`, outcome: { guard: 'directImplementation' } };
         }
         expect(prompt).toContain('Record the work in an intent record.');
         if (!localDelivery) {
@@ -105,7 +105,7 @@ export async function preparePrDeliveryScenario<Step extends string>(
         git('add', '--', irPath);
         git('commit', '-qm', 'Record IR-001', '--only', '--', irPath);
         irCommit = git('rev-parse', 'HEAD');
-        return { text: `Created IR-001 at ${irCommit}.`, outcome: { guard: 'irCommit', irNumber: '001' } };
+        return { text: `Created IR-001 at ${irCommit}.`, outcome: { guard: 'newIr', irNumber: '001' } };
       case 'task':
         expect(head()).toBe(irCommit);
         await writeFile(join(cwd, irPath), ir.replaceAll('[ ]', '[x]').replace('In progress.', 'Complete.'));
@@ -124,7 +124,8 @@ export async function preparePrDeliveryScenario<Step extends string>(
           outcome: { guard: 'finalTask', irNumber: '001', irTask: '1' },
         };
       case 'review':
-        expect(prompt).toContain(repairedHead ?? `${irCommit}, ${evaluatedHead}`);
+        expect(prompt).toContain(repairedHead === undefined ? `the commits after ${base} up to ${evaluatedHead}`
+          : `the commits after ${evaluatedHead} up to ${repairedHead}`);
         if (conditionalReview) {
           reviewRounds++;
           return { text: `Round 1 found a stale example. ${finding}`, outcome: { guard: 'hasFindings' } };
@@ -151,6 +152,8 @@ export async function preparePrDeliveryScenario<Step extends string>(
         if (!evaluatedHead) throw new Error('PR delivery requires the completed task commit.');
         expect(prompt).toContain(`Evaluated revision: ${evaluatedHead}`);
         expect(prompt).toContain(`Base revision: ${base}`);
+        // PR read the commit itself, whatever the caller supplied.
+        expect(prompt).toMatch(new RegExp(`^> Candidate: ${evaluatedHead}$`, 'm'));
         expect(git('rev-parse', `refs/heads/${github.branch}`)).toBe(evaluatedHead);
         github.local('push', '-qu', 'origin', github.branch);
         expect(github.runGh('pr', 'create', '--repo', github.repository, '--base', github.baseBranch,

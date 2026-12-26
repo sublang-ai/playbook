@@ -60,15 +60,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-function effectLedger() {
-  return {
-    schemaVersion: 1,
-    revision: 0,
-    boundaries: [],
-    logicalOperations: [],
-  };
-}
-
 function executionProjection() {
   return {
     schemaVersion: 2,
@@ -94,7 +85,7 @@ function executionProjection() {
         manifestCommand: 'code',
         command: 'code',
         intent: 'Implement a requested change.',
-        artifactSchema: 3,
+        artifactSchema: 4,
         requiredRoleIds: ['coder'],
         concurrentRoleSets: [],
         roles: {
@@ -120,7 +111,7 @@ function runtimeSnapshot(turn = 1) {
     stateId: 'routing',
   };
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId: 'captain',
     machine: { value: state.value, status: state.status },
     roleResumeTokens: {},
@@ -134,14 +125,13 @@ function runtimeSnapshot(turn = 1) {
     },
     state,
     pendingBossQuestions: [],
-    effectLedger: effectLedger(),
   };
 }
 
 function credentialSnapshot(execution: ReturnType<typeof executionProjection>) {
   const structural = projectCaptainSessionStructure(execution);
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     captain: {
       sessionId: captainRuntimeId,
       runtime: runtimeSnapshot(),
@@ -162,7 +152,6 @@ function credentialSnapshot(execution: ReturnType<typeof executionProjection>) {
     }],
     sequences: { turn: 1, journal: 1 },
     journal: [{ seq: 1, turnId: 1, kind: 'boss', payload: 'hello' }],
-    effectLedger: effectLedger(),
     lastAction: 'start',
     lastSettlementStatus: 'ok',
     mode: 'engaged.parked',
@@ -172,7 +161,7 @@ function credentialSnapshot(execution: ReturnType<typeof executionProjection>) {
 function freshSnapshot(execution: ReturnType<typeof executionProjection>) {
   const structural = projectCaptainSessionStructure(execution);
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     captain: {
       sessionId: captainRuntimeId,
       runtime: runtimeSnapshot(0),
@@ -185,7 +174,6 @@ function freshSnapshot(execution: ReturnType<typeof executionProjection>) {
     issuedSessionIds: [captainRuntimeId],
     sequences: { turn: 0, journal: 0 },
     journal: [],
-    effectLedger: effectLedger(),
     mode: 'chat',
   };
 }
@@ -204,7 +192,7 @@ async function publishCredentialManifest(sessionsDir: string) {
   await privateLease.beginTurn({input:'hello',attemptId,attemptedExecutionProjection:execution});
   privateLease.acknowledgeHint('captain','captain-resume-secret');
   privateLease.acknowledgeHint('dev.coder', 'player-resume-secret', rootRuntimeId);
-  await privateLease.settle({attemptId,snapshot:credentialSnapshot(execution),unresolvedEffects:[]});
+  await privateLease.settle({attemptId,snapshot:credentialSnapshot(execution)});
   expect(await privateLease.readHints()).toEqual({
     captain: { kind: 'pinned', token: 'captain-resume-secret' },
     jobs: { [rootRuntimeId]: { 'dev.coder': 'player-resume-secret' } },
@@ -395,7 +383,6 @@ describe('published session-store facade (PBCLI-73, PBCLI-79, PBCLI-80)', () => 
       'settle',
       'discard',
       'abandon',
-      'writeEffectLedger',
       'assertOwner',
     ]) {
       expect(store).not.toHaveProperty(privateMember);
@@ -409,15 +396,14 @@ describe('published session-store facade (PBCLI-73, PBCLI-79, PBCLI-80)', () => 
     const manifest = await publishCredentialManifest(sessionsDir);
     const invalidPath = join(sessionsDir, `${skippedSessionId}.json`);
     const {
-      unresolvedEffects: _unresolvedEffects,
       replay: _replay,
       contextSeq: _contextSeq,
-      ...preUnresolvedEffectsRecord
+      ...earlierRecord
     } = manifest;
     await writePrivateFile(
       invalidPath,
       `${JSON.stringify({
-        ...preUnresolvedEffectsRecord,
+        ...earlierRecord,
         schemaVersion: 5,
         sessionId: skippedSessionId,
       })}\n`,
@@ -451,7 +437,7 @@ describe('published session-store facade (PBCLI-73, PBCLI-79, PBCLI-80)', () => 
       'updatedAt',
     ]);
     expect(summary).toEqual({
-      schemaVersion: 7,
+      schemaVersion: 8,
       sessionId,
       state: 'settled',
       cwd: manifest.cwd,

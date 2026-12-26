@@ -43,17 +43,17 @@ const factory = createXStatePlaybookRuntime(createMachine({
     done: { meta: meta('done'), type: 'final' },
   },
 }), {
-  label: 'flow', compat: { artifactSchema: 3, runtimeAbi: 1 }, snapshotOptions: () => ({}),
+  label: 'flow', compat: { artifactSchema: 4, runtimeAbi: 1 }, snapshotOptions: () => ({}),
   unfinishedFinalStateIds: [], entryEvent: { type: 'START', textField: 'text' },
   composePlayerPrompt: code.composePlayerPrompt,
   roleStates: { work: { role: 'coder', label: 'Check the task' } },
-  outcomeAuthority: { governedPlayerStates: { work: { done: { fields: {}, repositoryDisposition: 'unchanged' } } } },
+  outcomeAuthority: { governedPlayerStates: { work: { done: { fields: {} } } } },
 });
 const loadModule = async () => ({ default: {
-  id: 'flow', command: 'flow', intent: 'Check a task', artifactSchema: 3,
+  id: 'flow', command: 'flow', intent: 'Check a task', artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
   requiredRoleIds: ['coder'], concurrentRoleSets: [], validateOptions: () => ({}),
-  createRuntime: (configuredOptions: unknown, hostCapabilities: any) => factory({ configuredOptions, hostCapabilities }),
+  createRuntime: (options: unknown) => factory(options),
 } });
 
 const alias = { id: 'default', name: 'Default', resolvedModel: 'claude-opus-5-5' };

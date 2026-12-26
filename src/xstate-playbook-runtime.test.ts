@@ -9,7 +9,7 @@
 // adjudication, statuses).
 
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,14 +20,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { assign, createActor, createMachine } from 'xstate';
 
 import type {
-  PlaybookEffectBoundary,
-  PlaybookEffectLedger,
-  PlaybookEffectLedgerCommandBatch,
   PlaybookAdoptionContext,
   PlaybookDeliveryView,
   PlaybookPorts,
-  PlaybookRepositoryObservation,
-  PlaybookRepositoryReceipt,
   PlaybookRunResult,
   PlaybookRuntime,
   PlaybookRuntimeSnapshot,
@@ -38,56 +33,31 @@ import type {
   PlayerResult,
 } from './runtime.js';
 import {
-  assertPlaybookEffectLedger,
   createXStatePlaybookRuntime,
   createPlayerBridge,
   normalizeError,
   defaultComposeCaptainPrompt,
   defaultComposePlayerPrompt,
   defaultExtractRequiredFields,
-  emptyPlaybookEffectLedger,
-  normalizePlaybookSnapshot,
   CAPTAIN_FOLLOW_UP_MARK,
   PLAYER_FINISH_INSTRUCTION,
-  PLAYER_FOLLOW_UP_INSTRUCTION,
   PLAYER_GO_ON_REQUEST,
-  playerReceiptAccount,
-  reconcilePlaybookSemanticEvidence,
   resumableStateIdsFromMachine,
   stateDescriptionsFromMachine,
   RUNTIME_ABI,
   SUPPORTED_ARTIFACT_SCHEMAS,
-  type XStatePlaybookRuntimeConstruction,
   type XStatePlaybookRuntimeSpec,
 } from './xstate-runtime.js';
 import { SCRIPT_OUTPUT_CODE_PAGES } from './script-output.js';
 import { windowsSystemCodePage } from './test-support/code-pages.ts';
-import { branchMachine } from '../reference/branch/playbooks/branch/branch.playbook/branch.fsm.js';
-import { _internal as branchArtifact } from '../reference/branch/playbooks/branch/branch.playbook/branch.playbook.js';
-import { captainMachine as maintainedCaptainMachine } from '../reference/sdlc/captain.playbook/captain.fsm.js';
-import createCaptainPlaybookRuntime, {
-  _internal as captainArtifact,
-} from '../reference/sdlc/captain.playbook/captain.playbook.js';
-import { codeMachine } from '../reference/code/playbooks/code/code.playbook/code.fsm.js';
-import createCodePlaybookRuntime, {
-  _internal as codeArtifact,
-} from '../reference/code/playbooks/code/code.playbook/code.playbook.js';
-import { devMachine } from '../reference/dev/playbooks/dev/dev.playbook/dev.fsm.js';
-import { _internal as devArtifact } from '../reference/dev/playbooks/dev/dev.playbook/dev.playbook.js';
-import { decideMachine } from '../reference/decide/playbooks/decide/decide.playbook/decide.fsm.js';
-import createDecidePlaybookRuntime, {
-  _internal as decideArtifact,
-  type PlaybookHostCapabilities as DecidePlaybookHostCapabilities,
-} from '../reference/decide/playbooks/decide/decide.playbook/decide.playbook.js';
-import { inspectMachine } from '../reference/inspect/playbooks/inspect/inspect.playbook/inspect.fsm.js';
-import { _internal as inspectArtifact } from '../reference/inspect/playbooks/inspect/inspect.playbook/inspect.playbook.js';
-import { prMachine } from '../reference/pr/playbooks/pr/pr.playbook/pr.fsm.js';
-import { _internal as prArtifact } from '../reference/pr/playbooks/pr/pr.playbook/pr.playbook.js';
-import { reviewMachine } from '../reference/review/playbooks/review/review.playbook/review.fsm.js';
-import reviewRuntime, { _internal as reviewArtifact } from '../reference/review/playbooks/review/review.playbook/review.playbook.js';
 import { referencePlaybookModules } from './test-support/reference-modules.ts';
+import { captainMachine as compiledCaptainMachine } from '../reference/sdlc/captain.playbook/captain.fsm.js';
+import createCompiledCaptainRuntime, {
+  _internal as compiledCaptainInternal,
+} from '../reference/sdlc/captain.playbook/captain.playbook.js';
+import { decideMachine } from '../reference/decide/playbooks/decide/decide.playbook/decide.fsm.js';
 
-/** The player output a governed judge prompt reads, without its further evidence. */
+/** The player output a judge prompt reads. */
 const judgedOutput = (prompt: string): string =>
   /just produced this output:\n\n```\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? prompt;
 
@@ -101,84 +71,6 @@ const meta = (stateId: string) => ({
 const roleMeta = (stateId: string, role: string) => ({
   playbook: { ...meta(stateId).playbook, role },
 });
-
-function declaredRootFinalStateIds(machine: unknown): ReadonlySet<string> {
-  const states = (
-    machine as {
-      config?: {
-        states?: Readonly<
-          Record<
-            string,
-            {
-              type?: unknown;
-              meta?: { playbook?: { stateId?: unknown } };
-            }
-          >
-        >;
-      };
-    }
-  ).config?.states;
-  const ids = new Set<string>();
-  for (const state of Object.values(states ?? {})) {
-    if (state.type !== 'final') continue;
-    const stateId = state.meta?.playbook?.stateId;
-    if (typeof stateId === 'string') ids.add(stateId);
-  }
-  return ids;
-}
-
-// FSM export names are not path-derived, so this registry is explicit; the
-// discovery assertion below proves that it remains exhaustive.
-const maintainedArtifactFinalMetadata = [
-  {
-    label: 'BRANCH',
-    artifactPath: 'reference/branch/playbooks/branch/branch.playbook/branch.playbook.ts',
-    machine: branchMachine,
-    unfinishedFinalStateIds: branchArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-  {
-    label: 'CAPTAIN',
-    artifactPath: 'reference/sdlc/captain.playbook/captain.playbook.ts',
-    machine: maintainedCaptainMachine,
-    unfinishedFinalStateIds: captainArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-  {
-    label: 'CODE',
-    artifactPath: 'reference/code/playbooks/code/code.playbook/code.playbook.ts',
-    machine: codeMachine,
-    unfinishedFinalStateIds: codeArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-  {
-    label: 'DECIDE',
-    artifactPath: 'reference/decide/playbooks/decide/decide.playbook/decide.playbook.ts',
-    machine: decideMachine,
-    unfinishedFinalStateIds: decideArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-  {
-    label: 'DEV',
-    artifactPath: 'reference/dev/playbooks/dev/dev.playbook/dev.playbook.ts',
-    machine: devMachine,
-    unfinishedFinalStateIds: devArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-  {
-    label: 'INSPECT',
-    artifactPath: 'reference/inspect/playbooks/inspect/inspect.playbook/inspect.playbook.ts',
-    machine: inspectMachine,
-    unfinishedFinalStateIds: inspectArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-  {
-    label: 'PR',
-    artifactPath: 'reference/pr/playbooks/pr/pr.playbook/pr.playbook.ts',
-    machine: prMachine,
-    unfinishedFinalStateIds: prArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-  {
-    label: 'REVIEW',
-    artifactPath: 'reference/review/playbooks/review/review.playbook/review.playbook.ts',
-    machine: reviewMachine,
-    unfinishedFinalStateIds: reviewArtifact.UNFINISHED_FINAL_STATE_IDS,
-  },
-] as const;
 
 interface RecordedStatus {
   message: string;
@@ -232,336 +124,10 @@ function makeSession(
     playbookId: 'factory-test',
     rootSessionId: sessionId,
     depth: 0,
+    cwd: process.cwd(),
     ...(playerSessions === undefined ? {} : { playerSessions }),
     ports,
   };
-}
-
-function makeCodeSession(
-  ports: PlaybookPorts,
-  depth: 0 | 1 = 0,
-): PlaybookSession {
-  const suffix = String(++sessionSequence).padStart(12, '0');
-  const sessionId = `20000000-0000-4000-8000-${suffix}`;
-  const rootSessionId =
-    depth === 0 ? sessionId : `30000000-0000-4000-8000-${suffix}`;
-  return {
-    sessionId,
-    playbookId: 'code',
-    rootSessionId,
-    ...(depth === 0
-      ? {}
-      : {
-          parentSessionId: `40000000-0000-4000-8000-${suffix}`,
-          parentCallId: `parent-call-${suffix}`,
-        }),
-    depth,
-    ports,
-  };
-}
-
-const CODE_EFFECT_OBSERVATION: PlaybookRepositoryObservation = Object.freeze({
-  worktree: '/repo',
-  gitDir: '/repo/.git',
-  head: '1'.repeat(40),
-  projection: Object.freeze({}),
-  projectionDigest:
-    'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-});
-
-type CodeEffectClassification = Extract<
-  PlaybookRepositoryReceipt['classification'],
-  'unchanged' | 'one-descendant-commit'
->;
-
-/**
- * A deliberately small host double for shared-runtime tests that exercise the
- * real schema-3 CODE artifact. CODE's own integration suite covers Git and
- * write-ahead mechanics; this double preserves their authoritative protocol
- * while keeping these factory/control tests focused on the runtime surface.
- */
-function governedRuntimeConstruction<TOptions>(
-  configuredOptions: TOptions,
-  playbookId: string,
-  classifications: readonly CodeEffectClassification[] = [],
-  initialLedger: PlaybookEffectLedger = emptyPlaybookEffectLedger(),
-  baselineObservation: PlaybookRepositoryObservation = CODE_EFFECT_OBSERVATION,
-  writeAheadBoundary = false,
-): XStatePlaybookRuntimeConstruction<TOptions, object> {
-  let ledger = assertPlaybookEffectLedger(initialLedger);
-  let observation = ledger.boundaries.at(-1)?.after ?? baselineObservation;
-  let callIndex = 0;
-  const attemptIdsByTurn = new Map<number, string>();
-
-  const effectLedger = {
-    snapshot: () => ledger,
-    writeAhead: async (
-      commands: PlaybookEffectLedgerCommandBatch,
-    ): Promise<PlaybookEffectLedger> => {
-      const boundaries = [...ledger.boundaries];
-      const logicalOperations = [...ledger.logicalOperations];
-      for (const command of commands) {
-        if (command.kind === 'replace-boundaries') {
-          for (const { expected, next } of command.replacements) {
-            const index = boundaries.findIndex(
-              ({ boundaryId }) => boundaryId === expected.boundaryId,
-            );
-            if (
-              index < 0 ||
-              JSON.stringify(boundaries[index]) !== JSON.stringify(expected)
-            ) {
-              throw new Error('test effect-ledger boundary replacement is stale');
-            }
-            boundaries[index] = next;
-          }
-          continue;
-        }
-        if (command.kind === 'replace-logical-operations') {
-          for (const { expected, next } of command.replacements) {
-            const index = logicalOperations.findIndex(
-              ({ operationId }) => operationId === expected.operationId,
-            );
-            if (
-              index < 0 ||
-              JSON.stringify(logicalOperations[index]) !==
-                JSON.stringify(expected)
-            ) {
-              throw new Error(
-                'test effect-ledger logical-operation replacement is stale',
-              );
-            }
-            logicalOperations[index] = next;
-          }
-          continue;
-        }
-        throw new Error(
-          `test effect ledger does not support ${command.kind}`,
-        );
-      }
-      ledger = assertPlaybookEffectLedger({
-        ...ledger,
-        revision: ledger.revision + 1,
-        boundaries,
-        logicalOperations,
-      });
-      return ledger;
-    },
-  };
-
-  const runExclusive = async (options: {
-    readonly effectBoundary: Record<string, unknown>;
-    readonly operation: (context: {
-      readonly baseline: PlaybookRepositoryObservation;
-      readonly identity: unknown;
-    }) => Promise<unknown>;
-    readonly completeEffectBoundary: (completion: {
-      readonly boundary: PlaybookEffectBoundary;
-      readonly operation:
-        | { readonly status: 'fulfilled'; readonly value: unknown }
-        | { readonly status: 'rejected'; readonly reason: unknown };
-      readonly receipt: PlaybookRepositoryReceipt;
-      readonly outcomeReceipt: PlaybookRepositoryReceipt;
-    }) => Promise<{
-      readonly finalText?: string;
-      readonly semanticCandidate?: unknown;
-      readonly deferred?: {
-        readonly operationId: string;
-        readonly pendingQuestion: unknown;
-        readonly playerContinuation: unknown;
-      };
-    }>;
-  }) => {
-    const currentCall = callIndex++;
-    const baseline = observation;
-    const boundarySequence = ledger.boundaries.length + 1;
-    const rawTurnId = options.effectBoundary.turnId;
-    if (!Number.isSafeInteger(rawTurnId) || (rawTurnId as number) <= 0) {
-      throw new TypeError('test governed boundary requires a positive turn id');
-    }
-    const turnId = rawTurnId as number;
-    let attemptId = attemptIdsByTurn.get(turnId);
-    if (attemptId === undefined) {
-      attemptId = `60000000-0000-4000-8000-${String(boundarySequence).padStart(12, '0')}`;
-      attemptIdsByTurn.set(turnId, attemptId);
-    }
-    const started = {
-      sequence: boundarySequence,
-      ...options.effectBoundary,
-      attemptId,
-      attemptNumber: 1,
-      playbookId,
-      canonicalWorktree: { worktree: '/repo', gitDir: '/repo/.git' },
-      baseline,
-    } as unknown as PlaybookEffectBoundary;
-    if (writeAheadBoundary) {
-      ledger = assertPlaybookEffectLedger({
-        ...ledger,
-        revision: ledger.revision + 1,
-        boundaries: [...ledger.boundaries, started],
-      });
-    }
-    let operation:
-      | { readonly status: 'fulfilled'; readonly value: unknown }
-      | { readonly status: 'rejected'; readonly reason: unknown };
-    try {
-      operation = {
-        status: 'fulfilled',
-        value: await options.operation({
-          baseline,
-          identity: {
-            worktree: baseline.worktree,
-            gitDir: baseline.gitDir,
-          },
-        }),
-      };
-    } catch (reason) {
-      operation = { status: 'rejected', reason };
-    }
-    const classification = classifications[currentCall] ?? 'unchanged';
-    const after =
-      classification === 'unchanged'
-        ? baseline
-        : {
-            ...baseline,
-            head: (currentCall + 2).toString(16).padStart(40, '0'),
-          };
-    const receipt: PlaybookRepositoryReceipt = {
-      classification,
-      baseline,
-      after,
-      ...(classification === 'one-descendant-commit'
-        ? { commitOid: after.head }
-        : {}),
-    };
-    observation = after;
-    const completion = await options.completeEffectBoundary({
-      boundary: started,
-      operation,
-      receipt,
-      outcomeReceipt: receipt,
-    });
-    const operationId = completion.deferred?.operationId;
-    const acknowledgedStart = writeAheadBoundary
-      ? ledger.boundaries.find(({ boundaryId }) => boundaryId === started.boundaryId)!
-      : started;
-    const candidateChanged = acknowledgedStart.semanticCandidate !== undefined &&
-      completion.semanticCandidate !== undefined &&
-      JSON.stringify(acknowledgedStart.semanticCandidate) !== JSON.stringify(completion.semanticCandidate);
-    const completed: PlaybookEffectBoundary = {
-      ...acknowledgedStart,
-      after,
-      physicalReceipt: receipt,
-      ...(completion.finalText === undefined
-        ? {}
-        : { finalText: completion.finalText }),
-      ...(completion.semanticCandidate === undefined
-        ? {}
-        : {
-            semanticCandidate:
-              completion.semanticCandidate as PlaybookEffectBoundary['semanticCandidate'],
-          }),
-      ...(candidateChanged
-        ? { initialSemanticCandidate: acknowledgedStart.semanticCandidate }
-        : {}),
-      ...(operationId === undefined ? {} : { logicalOperationId: operationId }),
-    };
-    const logicalOperations =
-      completion.deferred === undefined
-        ? ledger.logicalOperations
-        : [
-            ...ledger.logicalOperations,
-            {
-              sequence: ledger.logicalOperations.length + 1,
-              operationId: completion.deferred.operationId,
-              playbookId,
-              runtimeSessionId: completed.runtimeSessionId,
-              boundaryIds: [completed.boundaryId],
-              originalBaseline: baseline,
-              checkpoint: after,
-              pendingQuestion: completion.deferred.pendingQuestion,
-              playerContinuation: completion.deferred.playerContinuation,
-              checkpointRestorationEligible: false,
-            },
-          ];
-    ledger = assertPlaybookEffectLedger({
-      ...ledger,
-      revision: ledger.revision + 1,
-      boundaries: writeAheadBoundary
-        ? ledger.boundaries.map((boundary) => boundary.boundaryId === completed.boundaryId ? completed : boundary)
-        : [...ledger.boundaries, completed],
-      logicalOperations,
-    });
-    return {
-      operation,
-      receipt,
-      effectLedger: ledger,
-      ...(completion.deferred === undefined ? {} : { deferredStatus: 'bound' }),
-    };
-  };
-
-  return {
-    configuredOptions,
-    hostCapabilities: {
-      effectLedger,
-      repository: {
-        runExclusive,
-        runDeferred: async () => {
-          throw new Error('deferred continuation is outside this test');
-        },
-      },
-    },
-  } as unknown as XStatePlaybookRuntimeConstruction<TOptions, object>;
-}
-
-function codeRuntimeConstruction(
-  classifications: readonly CodeEffectClassification[] = [],
-  baselineObservation: PlaybookRepositoryObservation = CODE_EFFECT_OBSERVATION,
-): Parameters<typeof createCodePlaybookRuntime>[0] {
-  return governedRuntimeConstruction(
-    {},
-    'code',
-    classifications,
-    emptyPlaybookEffectLedger(),
-    baselineObservation,
-  ) as unknown as Parameters<typeof createCodePlaybookRuntime>[0];
-}
-
-function decideRuntimeConstruction(): Parameters<
-  typeof createDecidePlaybookRuntime
->[0] {
-  const identity = Object.freeze({
-    worktree: '/repo',
-    gitDir: '/repo/.git',
-  });
-  const ledger = emptyPlaybookEffectLedger();
-  const unavailable = async (): Promise<never> => {
-    throw new Error('DECIDE repository work is outside this test');
-  };
-  const hostCapabilities: DecidePlaybookHostCapabilities = {
-    authority: {
-      playbookId: 'decide',
-      artifactSchema: 3,
-      cwd: identity.worktree,
-      sessionId: '70000000-0000-4000-8000-000000000001',
-      leaseOwnerToken: '70000000-0000-4000-8000-000000000002',
-      canonicalWorktree: identity,
-      requiredRoleIds: ['coder', 'reviewer'],
-      concurrentRoleSets: [['coder', 'reviewer']],
-    },
-    repository: {
-      identity,
-      observe: async () => CODE_EFFECT_OBSERVATION,
-      acquire: unavailable,
-      runExclusive: unavailable,
-      runCohort: unavailable,
-      runDeferred: unavailable,
-    },
-    effectLedger: {
-      snapshot: () => ledger,
-      writeAhead: async () => ledger,
-    },
-  };
-  return { configuredOptions: {}, hostCapabilities };
 }
 
 function adoptionFrom(
@@ -585,7 +151,6 @@ const ROLELESS_OUTCOME_AUTHORITY = Object.freeze({
 
 interface WorkflowOptions {
   command?: string;
-  cwd?: string;
 }
 
 // Synthetic player+script workflow: ready → implement (player) → verify
@@ -749,6 +314,7 @@ const workflowMachine = createMachine({
           stateId: 'verify',
           sourceItem: 'WF-2',
           command: context.command,
+          values: {},
           result: {
             verified: 'The command exited zero.',
             verificationFailed: 'The command exited nonzero.',
@@ -800,7 +366,7 @@ const workflowMachine = createMachine({
 
 const workflowSpec: XStatePlaybookRuntimeSpec<WorkflowOptions> = {
   label: 'workflow',
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: (value) => {
     const options = (value ?? {}) as WorkflowOptions;
     return options;
@@ -817,11 +383,9 @@ const workflowSpec: XStatePlaybookRuntimeSpec<WorkflowOptions> = {
       implement: {
         implemented: {
           fields: { summary: 'semantic' },
-          repositoryDisposition: 'unchanged',
         },
         needsBossReply: {
           fields: { question: 'presentation' },
-          repositoryDisposition: 'unchanged',
         },
       },
     },
@@ -834,17 +398,9 @@ const createWorkflowRuntimeFactory = createXStatePlaybookRuntime(
 );
 const createWorkflowRuntime = (
   options: WorkflowOptions,
-  initialLedger: PlaybookEffectLedger = emptyPlaybookEffectLedger(),
-  baselineObservation: PlaybookRepositoryObservation = CODE_EFFECT_OBSERVATION,
 ) =>
   createWorkflowRuntimeFactory(
-    governedRuntimeConstruction(
-      options,
-      'factory-test',
-      [],
-      initialLedger,
-      baselineObservation,
-    ),
+    options,
   );
 
 function classifiedEntryFixture(
@@ -928,11 +484,11 @@ function classifiedEntryFixture(
       },
     }],
   });
-  const runtime = factory(governedRuntimeConstruction({}, 'factory-test'));
+  const runtime = factory({});
   return { runtime, ports, readyEntries: () => readyEntries };
 }
 
-const createLedgerAdoptionWorkflowRuntimeFactory = createXStatePlaybookRuntime(
+const createAdoptionWorkflowRuntime = createXStatePlaybookRuntime(
   workflowMachine,
   {
     ...workflowSpec,
@@ -940,18 +496,6 @@ const createLedgerAdoptionWorkflowRuntimeFactory = createXStatePlaybookRuntime(
       `[${promptIdentity(input.role)}]\n${defaultComposePlayerPrompt(input)}`,
   },
 );
-const createLedgerAdoptionWorkflowRuntime = (
-  options: WorkflowOptions,
-  initialLedger: PlaybookEffectLedger = emptyPlaybookEffectLedger(),
-) =>
-  createLedgerAdoptionWorkflowRuntimeFactory(
-    governedRuntimeConstruction(
-      options,
-      'factory-test',
-      [],
-      initialLedger,
-    ),
-  );
 
 const createWorkflowRuntimeWithBossEventsFactory = createXStatePlaybookRuntime(
   workflowMachine,
@@ -975,177 +519,8 @@ const createWorkflowRuntimeWithBossEventsFactory = createXStatePlaybookRuntime(
 );
 const createWorkflowRuntimeWithBossEvents = (options: WorkflowOptions) =>
   createWorkflowRuntimeWithBossEventsFactory(
-    governedRuntimeConstruction(options, 'factory-test'),
+    options,
   );
-
-const retainedFenceMachine = createMachine({
-  id: 'retained-fence',
-  initial: 'ready',
-  states: {
-    ready: {
-      meta: meta('ready'),
-      tags: ['playbook.parked'],
-      on: {
-        START: [
-          {
-            guard: ({ event }) =>
-              (event as { task?: string }).task ===
-              'exercise retained lineage',
-            target: 'governed',
-          },
-          { target: 'done' },
-        ],
-      },
-    },
-    governed: {
-      meta: roleMeta('governed', 'coder'),
-      tags: ['playbook.busy'],
-      invoke: {
-        src: 'player',
-        input: () => ({
-          stateId: 'governed',
-          role: 'coder',
-          sourceItem: 'TEST-1',
-          prompt: 'Exercise governed repository reconciliation.',
-          result: { complete: 'The task is complete.' },
-        }),
-        onDone: 'done',
-        onError: 'done',
-      },
-    },
-    done: { meta: meta('done'), type: 'final' },
-  },
-});
-
-const createRetainedFenceRuntime = createXStatePlaybookRuntime(
-  retainedFenceMachine,
-  {
-    label: 'retained-fence',
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
-    snapshotOptions: () => ({}),
-    entryEvent: { type: 'START', textField: 'task' },
-    roleStates: {
-      governed: { role: 'coder', label: 'governed state' },
-    },
-    outcomeAuthority: {
-      governedPlayerStates: {
-        governed: {
-          complete: {
-            fields: {},
-            repositoryDisposition: 'unchanged',
-          },
-        },
-      },
-    },
-  },
-);
-
-const RETAINED_OBSERVATION = {
-  worktree: '/repo',
-  gitDir: '/repo/.git',
-  head: '1'.repeat(40),
-  projection: {},
-  projectionDigest:
-    'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-};
-
-function retainedBoundary(
-  classification?: 'unchanged' | 'observation-ambiguous',
-): PlaybookEffectBoundary {
-  const receipt =
-    classification === undefined
-      ? {}
-      : classification === 'unchanged'
-        ? {
-          after: RETAINED_OBSERVATION,
-          physicalReceipt: {
-            classification,
-            baseline: RETAINED_OBSERVATION,
-            after: RETAINED_OBSERVATION,
-          },
-        }
-        : {
-            physicalReceipt: {
-              classification,
-              baseline: RETAINED_OBSERVATION,
-            },
-          };
-  return {
-    sequence: 1,
-    boundaryId: '10000000-0000-4000-8000-000000000001',
-    attemptId: '10000000-0000-4000-8000-000000000002',
-    attemptNumber: 1,
-    playbookId: 'factory-test',
-    runtimeSessionId: '20000000-0000-4000-8000-000000000003',
-    turnId: 1,
-    callId: 'player-1',
-    roleId: 'coder',
-    sourceStateId: 'governed',
-    sourceOutcomeSchema: { complete: 'The task is complete.' },
-    dispositions: ['unchanged'],
-    canonicalWorktree: { worktree: '/repo', gitDir: '/repo/.git' },
-    baseline: RETAINED_OBSERVATION,
-    correctionBudget: { limit: 1, spent: false },
-    ...receipt,
-  };
-}
-
-function retainedLedger(
-  boundary?: PlaybookEffectBoundary,
-): PlaybookEffectLedger {
-  return boundary === undefined
-    ? {
-        schemaVersion: 1,
-        revision: 0,
-        boundaries: [],
-        logicalOperations: [],
-      }
-    : {
-        schemaVersion: 1,
-        revision: 1,
-        boundaries: [boundary],
-        logicalOperations: [],
-      };
-}
-
-function retainedRuntime(
-  readLedger: () => PlaybookEffectLedger,
-  repository?: object,
-) {
-  return createRetainedFenceRuntime({
-    configuredOptions: {},
-    hostCapabilities: {
-      effectLedger: {
-        snapshot: readLedger,
-        writeAhead: async () => readLedger(),
-      },
-      repository:
-        repository ??
-        {
-          runExclusive: async () => {
-            throw new Error('repository work is fenced in this test');
-          },
-          runDeferred: async () => {
-            throw new Error('repository work is fenced in this test');
-          },
-        },
-    },
-  } as unknown as Parameters<typeof createRetainedFenceRuntime>[0]);
-}
-
-function retainedSession(
-  suffix: string,
-  ports: PlaybookPorts,
-): PlaybookSession {
-  const sessionId = `20000000-0000-4000-8000-${suffix.padStart(12, '0')}`;
-  return {
-    sessionId,
-    playbookId: 'factory-test',
-    rootSessionId: sessionId,
-    depth: 0,
-    ports,
-  };
-}
 
 describe('generic strategy defaults', () => {
   it('defaultComposePlayerPrompt substitutes <field> placeholders and keeps unmatched ones', () => {
@@ -1259,7 +634,7 @@ describe('generic strategy defaults', () => {
       unfinishedFinalStateIds: new Set(['done']),
     });
     const runtime = createRuntime(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     expect(typeof runtime.adopt).toBe('function');
     expect(runtime.retainedGenerationMetadata).toEqual({
@@ -1274,7 +649,7 @@ describe('generic strategy defaults', () => {
     const emptyRuntime = createXStatePlaybookRuntime(workflowMachine, {
       ...workflowSpec,
       unfinishedFinalStateIds: new Set(),
-    })(governedRuntimeConstruction({}, 'factory-test'));
+    })({});
     expect(typeof emptyRuntime.adopt).toBe('function');
     expect(emptyRuntime.retainedGenerationMetadata).toEqual({
       unfinishedFinalStateIds: [],
@@ -1290,9 +665,6 @@ describe('generic strategy defaults', () => {
     const unclassifiedRuntime = createWorkflowRuntime({});
     expect(unclassifiedRuntime.retainedGenerationMetadata).toBeUndefined();
     expect(typeof unclassifiedRuntime.adopt).toBe('function');
-    expect(
-      createDecidePlaybookRuntime(decideRuntimeConstruction()).adopt,
-    ).toBeUndefined();
   });
 
   it.each(['implement', 'missing'])(
@@ -1397,6 +769,7 @@ describe('generic strategy defaults', () => {
 // DR-123: exercise admission at the real invoked actor's current position.
 // The entry-filled context deliberately prevents construction-time shape
 // probing from establishing the semantic field's type.
+const LIVE_REVISION = '1'.repeat(40);
 function liveAdmissionFixture(
   selection: 'none' | 'unmarked' | 'different' | 'throwing' | 'unavailable' = 'unmarked',
 ) {
@@ -1413,11 +786,11 @@ function liveAdmissionFixture(
     event: { type: string; actorId?: string; output: Record<string, unknown> };
   }) => {
     if (context.task === undefined) return false;
-    if (selection === 'throwing') throw new Error('live admission guard failed');
+    if (selection === 'throwing') throw new Error('live admission guard read aborted');
     return event.type === 'xstate.done.actor.live-player' &&
       event.actorId === 'live-player' &&
       event.output.guard === 'complete' &&
-      event.output.revision === CODE_EFFECT_OBSERVATION.head &&
+      event.output.revision === LIVE_REVISION &&
       event.output.report === 'Opaque player evidence: keep [138] exactly.' &&
       Array.isArray(event.output.value) &&
       event.output.value.length === 1 && event.output.value[0] === 138;
@@ -1479,72 +852,34 @@ function liveAdmissionFixture(
     },
   }, { actions: { 'playbook.acceptedOutcome': () => undefined } });
   const outcome = {
-    fields: { value: 'semantic', revision: 'effect', report: 'presentation' },
-    repositoryDisposition: 'unchanged',
+    fields: { value: 'semantic', revision: 'semantic', report: 'presentation' },
   } as const;
   const factory = createXStatePlaybookRuntime(machine, {
-    label: 'live admission', compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    label: 'live admission', compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}), entryEvent: { type: 'START', textField: 'task' },
     roleStates: { liveWork: { role: 'coder', label: 'liveWork state' } },
     outcomeAuthority: { governedPlayerStates: { liveWork: {
       complete: outcome, other: outcome, ordinary: outcome,
     } } },
   });
-  const construction = governedRuntimeConstruction(
-    {}, 'factory-test', [], emptyPlaybookEffectLedger(), CODE_EFFECT_OBSERVATION, true,
-  );
-  const ledger = (construction.hostCapabilities as {
-    effectLedger: {
-      snapshot: () => PlaybookEffectLedger;
-      writeAhead: (batch: PlaybookEffectLedgerCommandBatch) => Promise<PlaybookEffectLedger>;
-    };
-  }).effectLedger;
-  return { runtime: factory(construction), delivered, ledger };
+  return { runtime: factory({}), delivered };
 }
 
 describe('live marked-outcome admission (DR-123)', () => {
   const opaqueText = '  Opaque player evidence: keep [138] exactly.  ';
-  const refused = { guard: 'complete', value: '138' };
-  const corrected = { guard: 'complete', value: [138] };
+  const refused = { guard: 'complete', value: '138', revision: LIVE_REVISION };
+  const corrected = { guard: 'complete', value: [138], revision: LIVE_REVISION };
   const accepted = (telemetry: RecordedTelemetry[]) =>
     playbookTraces(telemetry).filter(({ type }) => type === 'outcome.accepted');
 
-  it('awaits the durable spend before correcting against the same evidence, then executes only the admitted transition', async () => {
+  it('corrects against the same evidence, then executes only the admitted transition', async () => {
     const fixture = liveAdmissionFixture();
-    const spendStarted = deferredValue<void>();
-    const acknowledgeSpend = deferredValue<void>();
-    const originalWrite = fixture.ledger.writeAhead;
-    fixture.ledger.writeAhead = async (batch) => {
-      const spending = batch.flatMap((command) => command.kind === 'replace-boundaries'
-        ? command.replacements.filter(({ expected, next }) =>
-          !expected.correctionBudget.spent && next.correctionBudget.spent)
-        : []);
-      if (spending.length > 0) {
-        expect(spending.map(({ next }) => ({
-          candidate: next.semanticCandidate, finalText: next.finalText,
-          spent: next.correctionBudget.spent, receipt: next.physicalReceipt,
-        }))).toEqual([{
-          candidate: refused, finalText: opaqueText, spent: true,
-          receipt: {
-            classification: 'unchanged', baseline: CODE_EFFECT_OBSERVATION,
-            after: CODE_EFFECT_OBSERVATION,
-          },
-        }]);
-        spendStarted.resolve();
-        await acknowledgeSpend.promise;
-      }
-      return originalWrite(batch);
-    };
     const prompts: string[] = [];
     const { ports, telemetry, statuses } = makeRecordingPorts({
       callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
       callJudge: async (prompt) => {
         prompts.push(prompt);
         if (prompt.includes('Your first reply was structurally invalid')) {
-          expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
-            correctionBudget: { spent: true }, finalText: opaqueText,
-            semanticCandidate: refused,
-          });
           expect(fixture.delivered).toEqual([]);
           expect(accepted(telemetry)).toEqual([]);
           expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
@@ -1554,15 +889,7 @@ describe('live marked-outcome admission (DR-123)', () => {
       },
     });
     await fixture.runtime.init(makeSession(ports));
-    const pending = fixture.runtime.handleBossInput(turn('primary'));
-    await spendStarted.promise;
-    expect(prompts.map(judgedOutput)).toEqual([opaqueText]);
-    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
-      correctionBudget: { spent: false },
-    });
-    expect(fixture.delivered).toEqual([]);
-    acknowledgeSpend.resolve();
-    const result = await pending;
+    const result = await fixture.runtime.handleBossInput(turn('primary'));
     expect(result).toMatchObject({ outcome: 'terminal', state: { stateId: 'primary' } });
     expect(prompts.map(judgedOutput)).toEqual([opaqueText, opaqueText]);
     expect(prompts[1]).toContain(JSON.stringify(refused));
@@ -1571,13 +898,8 @@ describe('live marked-outcome admission (DR-123)', () => {
     expect(prompts[1]).toContain(prompts[0]!);
     expect(fixture.delivered).toEqual([{
       target: 'primary', eventType: 'xstate.done.actor.live-player',
-      output: { ...corrected, revision: CODE_EFFECT_OBSERVATION.head, report: opaqueText.trim() },
+      output: { ...corrected, report: opaqueText.trim() },
     }]);
-    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
-      finalText: opaqueText, initialSemanticCandidate: refused,
-      semanticCandidate: corrected, correctionBudget: { spent: true },
-      physicalReceipt: { classification: 'unchanged' },
-    });
     expect(accepted(telemetry).map(({ payload }) => payload)).toEqual([{
       source: 'liveWork', target: 'primary', acceptedOutcome: 'complete',
     }]);
@@ -1612,9 +934,9 @@ describe('live marked-outcome admission (DR-123)', () => {
     },
   );
 
-  it('parks two guard refusals with both candidates and no transition or claimed outcome', async () => {
+  it('parks two guard refusals with no candidate, transition or claimed outcome', async () => {
     const fixture = liveAdmissionFixture();
-    const secondRefusal = { guard: 'complete', value: [999] };
+    const secondRefusal = { guard: 'complete', value: [999], revision: LIVE_REVISION };
     const judged: string[] = [];
     const { ports, telemetry, statuses } = makeRecordingPorts({
       callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
@@ -1630,10 +952,6 @@ describe('live marked-outcome admission (DR-123)', () => {
       error: { cause: { code: 'judge-failed', evidence: { reason: 'corrective semantic candidate is invalid' } } },
     });
     expect(judged).toEqual(['initial at liveWork', 'correction at liveWork']);
-    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
-      initialSemanticCandidate: refused, semanticCandidate: secondRefusal,
-      finalText: opaqueText, correctionBudget: { spent: true },
-    });
     expect(fixture.delivered).toEqual([]);
     expect(accepted(telemetry)).toEqual([]);
     expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
@@ -1656,14 +974,13 @@ describe('live marked-outcome admission (DR-123)', () => {
       expect(accepted(telemetry).map(({ payload }) => payload)).toEqual([{
         source: 'liveWork', target, acceptedOutcome: 'complete',
       }]);
-      expect(fixture.ledger.snapshot().boundaries[0]?.correctionBudget.spent).toBe(false);
       await fixture.runtime.dispose();
     },
   );
 
   it('preserves an outcome with no matching marked arm and emits no accepted evidence', async () => {
     const fixture = liveAdmissionFixture();
-    const candidate = { guard: 'ordinary', value: { retains: ['its', 'JSON', 'type'] } };
+    const candidate = { guard: 'ordinary', value: { retains: ['its', 'JSON', 'type'] }, revision: LIVE_REVISION };
     const { ports, telemetry, statuses } = makeRecordingPorts({
       callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
       callJudge: async () => JSON.stringify(candidate),
@@ -1673,16 +990,15 @@ describe('live marked-outcome admission (DR-123)', () => {
       .toMatchObject({ outcome: 'terminal', state: { stateId: 'fallback' } });
     expect(fixture.delivered).toEqual([{
       target: 'fallback', eventType: 'xstate.done.actor.live-player',
-      output: { ...candidate, revision: CODE_EFFECT_OBSERVATION.head, report: opaqueText.trim() },
+      output: { ...candidate, report: opaqueText.trim() },
     }]);
-    expect(fixture.ledger.snapshot().boundaries[0]?.correctionBudget.spent).toBe(false);
     expect(accepted(telemetry)).toEqual([]);
     expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
     await fixture.runtime.dispose();
   });
 
   it.each([
-    ['throwing', 'live admission guard failed'],
+    ['throwing', 'live admission guard read aborted'],
     ['unavailable', 'missingAdmissionGuard'],
   ] as const)('treats a %s live guard as a runtime fault without spending correction', async (selection, reason) => {
     const fixture = liveAdmissionFixture(selection);
@@ -1697,9 +1013,6 @@ describe('live marked-outcome admission (DR-123)', () => {
       error: { cause: { code: 'runtime-defect', evidence: { reason: expect.stringContaining(reason) } } },
     });
     expect(prompts.map((prompt) => prompt.includes('Your first reply was structurally invalid'))).toEqual([false]);
-    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
-      semanticCandidate: corrected, correctionBudget: { spent: false },
-    });
     expect(fixture.delivered).toEqual([]);
     expect(accepted(telemetry)).toEqual([]);
     expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
@@ -1719,12 +1032,14 @@ describe('player + script workflow over the shared factory', () => {
     });
     let judgeSignal: AbortSignal | undefined;
     const controlFailures: unknown[] = [];
-    const { ports } = makeRecordingPorts({
+    const boundary = {
+      openCall: () => ({ call: { allowance: 0 } }),
       callPlayer: async () => ({ status: 'ok', finalText: 'done' }),
-      callJudge: async (_prompt, signal) => {
+      settleExchange: async () => {},
+      judgeReply: async (_input: unknown, _call: unknown, _result: unknown, signal: AbortSignal) => {
         judgeSignal = signal;
         judgeStarted();
-        return await new Promise<string>((_resolve, reject) => {
+        return await new Promise<never>((_resolve, reject) => {
           signal.addEventListener(
             'abort',
             () => reject(signal.reason),
@@ -1732,16 +1047,13 @@ describe('player + script workflow over the shared factory', () => {
           );
         });
       },
-    });
+    } as unknown as Parameters<typeof createPlayerBridge>[1];
     const bridge = createPlayerBridge(
       {
         resolveRoleId: (input) => input.role,
         composePlayerPrompt: (input) => input.prompt,
-        adjudication: {},
-        resumableStateIds: new Set(),
       },
-      ports,
-      undefined,
+      boundary,
       undefined,
       (error) => controlFailures.push(error),
     );
@@ -1785,7 +1097,7 @@ describe('player + script workflow over the shared factory', () => {
         ...workflowSpec,
         label: 'script-abort-workflow',
         machineInput: () => ({ command }),
-      })(governedRuntimeConstruction({}, 'factory-test'));
+      })({});
       await runtime.init(makeSession(ports));
       const turn = runtime.handleBossInput({
         text: 'run the trap script',
@@ -1845,7 +1157,7 @@ describe('player + script workflow over the shared factory', () => {
         ...workflowSpec,
         label: 'script-coop-workflow',
         machineInput: () => ({ command }),
-      })(governedRuntimeConstruction({}, 'factory-test'));
+      })({});
       await runtime.init(makeSession(ports));
       const turnPromise = runtime.handleBossInput({
         text: 'run the cooperative script',
@@ -1941,7 +1253,7 @@ describe('player + script workflow over the shared factory', () => {
         ...workflowSpec,
         label: 'script-postexit-workflow',
         machineInput: () => ({ command }),
-      })(governedRuntimeConstruction({}, 'factory-test'));
+      })({});
       await runtime.init(makeSession(ports));
       const settled = await runtime.handleBossInput({
         text: 'run the daemonish script',
@@ -2015,7 +1327,7 @@ describe('player + script workflow over the shared factory', () => {
           ...workflowSpec,
           label: `script-${channel}-${failureKind}-workflow`,
           machineInput: () => ({ command }),
-        })(governedRuntimeConstruction({}, 'factory-test'));
+        })({});
         await runtime.init(makeSession(ports));
         const turnPromise = runtime.handleBossInput({
           text: 'run the daemonish script',
@@ -2199,7 +1511,6 @@ describe('player + script workflow over the shared factory', () => {
     expect(judgePrompts[0]).toContain('All done, boss.');
     expect(judgePrompts[0]).toContain("Classify the invoked role's current call");
     expect(judgePrompts[0]).toContain('genuinely unanswered question');
-    expect(judgePrompts[0]).toContain('A commit statement alone does not establish semantic completion');
     // Default composer substituted the machine-carried field.
     expect(playerPrompts).toEqual(['Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget']);
 
@@ -2261,12 +1572,12 @@ describe('player + script workflow over the shared factory', () => {
     });
     const runtime = createXStatePlaybookRuntime(machine, {
       label: 'undescribed-terminal',
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
       snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
       entryEvent: { type: 'COMPLETE', textField: 'task' },
       roleStates: {},
       outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-    })(governedRuntimeConstruction({}, 'factory-test'));
+    })({});
     const { ports } = makeRecordingPorts();
     await runtime.init(makeSession(ports));
 
@@ -2281,7 +1592,7 @@ describe('player + script workflow over the shared factory', () => {
     await runtime.dispose();
   });
 
-  it('runs the script in the cwd option and resolves the failure guard on nonzero exit', async () => {
+  it('runs the script in the working directory of the session and resolves the failure guard on nonzero exit', async () => {
     const workDir = await mkdtemp(join(tmpdir(), 'playbook-script-'));
     try {
       const { ports, statuses } = makeRecordingPorts({
@@ -2291,9 +1602,8 @@ describe('player + script workflow over the shared factory', () => {
       });
       const runtime = createWorkflowRuntime({
         command: 'pwd > marker.txt && false',
-        cwd: workDir,
       });
-      await runtime.init(makeSession(ports));
+      await runtime.init({ ...makeSession(ports), cwd: workDir });
       const result = await runtime.handleBossInput(turn('write a marker'));
 
       const marker = await readFile(join(workDir, 'marker.txt'), 'utf8');
@@ -3019,7 +2329,7 @@ describe('player + script workflow over the shared factory', () => {
       checkpointMachine,
       {
         label: 'checkpointed',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
         machineInput: () => ({}),
         entryEvent: { type: 'START', textField: 'task' },
@@ -3030,11 +2340,9 @@ describe('player + script workflow over the shared factory', () => {
             work: {
               drafted: {
                 fields: {},
-                repositoryDisposition: 'unchanged',
               },
               needsBossReply: {
                 fields: { question: 'presentation' },
-                repositoryDisposition: 'unchanged',
               },
             },
           },
@@ -3069,7 +2377,7 @@ describe('player + script workflow over the shared factory', () => {
     });
     const session = makeSession(ports);
     const runtime = createCheckpointRuntime(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     await runtime.init(session);
     const asked = await runtime.handleBossInput(turn('begin the draft'));
@@ -3134,12 +2442,7 @@ describe('player + script workflow over the shared factory', () => {
     // only the pendingness gate can exclude.
     for (const text of ['/publish the draft', 'refine the intro']) {
       const restored = createCheckpointRuntime(
-        governedRuntimeConstruction(
-          {},
-          'factory-test',
-          [],
-          snapshot.effectLedger,
-        ),
+        {},
       );
       await restored.restore!(session, snapshot);
       const resumed = await restored.handleBossInput(turn(text));
@@ -3191,7 +2494,7 @@ describe('player + script workflow over the shared factory', () => {
 
     // PBRT-2: the stopped call is parked open, so the failure state takes no
     // deterministic entry: the judge selects the fresh directive past it
-    // (call-continuation-14), which the replay fence admits here.
+    // (call-continuation-14).
     const restarted = await runtime.handleBossInput(turn('try again'));
     expect(classifierCalls).toBe(1);
     expect(restarted.state.stateId).toBe('awaitBossReply');
@@ -3366,12 +2669,12 @@ describe('player + script workflow over the shared factory', () => {
         });
         const runtime = createXStatePlaybookRuntime(machine, {
           label: 'action-throw',
-          compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+          compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
           snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
           entryEvent: { type: 'START', textField: 'task' },
           roleStates: {},
           outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-        })(governedRuntimeConstruction({}, 'factory-test'));
+        })({});
         await runtime.init(makeSession(makeRecordingPorts().ports));
         await expect(
           runtime.handleBossInput({ text: 'go', signal: controller.signal }),
@@ -3741,7 +3044,7 @@ const captainMachine = createMachine({
 });
 
 const createCaptainRuntimeFactory = createXStatePlaybookRuntime(captainMachine, {
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: (value) => (value ?? {}) as CaptainOptions,
   roleStates: {},
   machineInput: (options) => options,
@@ -3750,7 +3053,7 @@ const createCaptainRuntimeFactory = createXStatePlaybookRuntime(captainMachine, 
 });
 const createCaptainRuntime = (options: CaptainOptions) =>
   createCaptainRuntimeFactory(
-    governedRuntimeConstruction(options, 'factory-test'),
+    options,
   );
 
 describe('direct-Captain actor over the shared factory', () => {
@@ -4230,88 +3533,18 @@ describe('direct-Captain actor over the shared factory', () => {
 });
 
 // DR-028 / PBRT-51: an `ok` result whose finalText is missing, empty, or
-// whitespace-only earns exactly one corrective re-ask of the same composed
-// call through the same boundary — its own traced started/finished pair —
-// before a second such result follows the existing failure path. The three
-// variants are one empty predicate at both boundaries.
+// whitespace-only is asked once to go on at the player boundary, in the
+// conversation it names, and never at the direct-Captain boundary, whose step
+// has tools. The three variants are one empty predicate at both.
 const EMPTY_FINAL_TEXT_VARIANTS: ReadonlyArray<[string, string | undefined]> = [
   ['missing', undefined],
   ['empty-string', ''],
   ['whitespace-only', ' \n\t '],
 ];
 
-describe('empty ok Captain result corrective re-ask (DR-028 / PBRT-51)', () => {
+describe('empty ok Captain result (DR-028 / PBRT-51)', () => {
   it.each(EMPTY_FINAL_TEXT_VARIANTS)(
-    'recovers a %s finalText through exactly one re-ask of the same call',
-    async (_label, emptyText) => {
-      let captainCalls = 0;
-      const prompts: string[] = [];
-      const { ports, telemetry } = makeRecordingPorts({
-        callCaptain: async (prompt) => {
-          captainCalls += 1;
-          prompts.push(prompt);
-          if (captainCalls === 1) {
-            return emptyText === undefined
-              ? { status: 'ok' }
-              : { status: 'ok', finalText: emptyText };
-          }
-          return { status: 'ok', finalText: 'Ship it on Tuesday.' };
-        },
-        callJudge: async () => '{"guard":"final"}',
-      });
-      const runtime = createCaptainRuntime({});
-      await runtime.init(makeSession(ports));
-      const result = await runtime.handleBossInput(turn('release timing'));
-
-      expect(captainCalls).toBe(2);
-      expect(prompts[1]).toBe(prompts[0]);
-      expect(result.outcome).toBe('terminal');
-      expect('output' in result ? result.output : undefined).toEqual({
-        response: 'Ship it on Tuesday.',
-      });
-      const captainTraces = telemetry
-        .map(
-          ({ payload }) =>
-            payload as {
-              type?: string;
-              callId?: string;
-              payload?: Record<string, unknown>;
-            },
-        )
-        .filter(
-          (event) =>
-            event.type === 'captain.call.started' ||
-            event.type === 'captain.call.finished',
-        );
-      // Each call traces as its own started/finished pair.
-      expect(
-        captainTraces.map(({ type, callId }) => ({ type, callId })),
-      ).toEqual([
-        { type: 'captain.call.started', callId: 'captain-1' },
-        { type: 'captain.call.finished', callId: 'captain-1' },
-        { type: 'captain.call.started', callId: 'captain-2' },
-        { type: 'captain.call.finished', callId: 'captain-2' },
-      ]);
-      // The first call's single finish records the empty-result failure;
-      // the second is the ordinary success finish.
-      expect(captainTraces[1]?.payload).toMatchObject({
-        status: 'ok',
-        error: {
-          name: 'Error',
-          message: expect.stringMatching(/no finalText/) as unknown as string,
-        },
-      });
-      expect(captainTraces[3]?.payload).toMatchObject({
-        status: 'ok',
-        finalText: 'Ship it on Tuesday.',
-      });
-      expect(captainTraces[3]?.payload).not.toHaveProperty('error');
-      await runtime.dispose();
-    },
-  );
-
-  it.each(EMPTY_FINAL_TEXT_VARIANTS)(
-    'routes a second %s finalText to the failure state after exactly two calls',
+    'routes a %s finalText to the failure state after exactly one call',
     async (_label, emptyText) => {
       let captainCalls = 0;
       const { ports, telemetry } = makeRecordingPorts({
@@ -4326,7 +3559,7 @@ describe('empty ok Captain result corrective re-ask (DR-028 / PBRT-51)', () => {
       await runtime.init(makeSession(ports));
       const result = await runtime.handleBossInput(turn('release timing'));
 
-      expect(captainCalls).toBe(2);
+      expect(captainCalls).toBe(1);
       expect(result.outcome).toBe('failed');
       expect(result.state.stateId).toBe('failed');
       expect('error' in result ? result.error : undefined).toMatchObject({
@@ -4336,13 +3569,11 @@ describe('empty ok Captain result corrective re-ask (DR-028 / PBRT-51)', () => {
       const finishes = telemetry
         .map(({ payload }) => payload as { type?: string; payload?: unknown })
         .filter((event) => event.type === 'captain.call.finished');
-      expect(finishes).toHaveLength(2);
-      for (const finish of finishes) {
-        expect(finish.payload).toMatchObject({
-          status: 'ok',
-          error: { name: 'Error' },
-        });
-      }
+      expect(finishes).toHaveLength(1);
+      expect(finishes[0]!.payload).toMatchObject({
+        status: 'ok',
+        error: { name: 'Error' },
+      });
       await runtime.dispose();
     },
   );
@@ -4384,11 +3615,11 @@ describe('empty ok Captain result corrective re-ask (DR-028 / PBRT-51)', () => {
     await runtime.dispose();
   });
 
-  it('makes no second host call when abort lands during the corrective started emission', async () => {
+  it('makes no host call when abort lands during the started emission', async () => {
     // The queue-start signal check cannot see an abort that fires while the
-    // corrective call's own `captain.call.started` emission drains. The
-    // boundary must settle that window as an ordinary abort — the pair
-    // finished `aborted` after exactly one host call.
+    // call's own `captain.call.started` emission drains. The boundary must
+    // settle that window as an ordinary abort: the pair finished `aborted`
+    // with no host call.
     const controller = new AbortController();
     let captainCalls = 0;
     const traces: PlaybookTraceEvent[] = [];
@@ -4403,7 +3634,7 @@ describe('empty ok Captain result corrective re-ask (DR-028 / PBRT-51)', () => {
         traces.push(trace);
         if (
           trace.type === 'captain.call.started' &&
-          trace.callId === 'captain-2'
+          trace.callId === 'captain-1'
         ) {
           controller.abort(new Error('stop inside the started emission'));
         }
@@ -4416,14 +3647,14 @@ describe('empty ok Captain result corrective re-ask (DR-028 / PBRT-51)', () => {
       signal: controller.signal,
     });
 
-    expect(captainCalls).toBe(1);
+    expect(captainCalls).toBe(0);
     expect(result.outcome).toBe('aborted');
-    const corrective = traces.filter(({ callId }) => callId === 'captain-2');
-    expect(corrective.map(({ type }) => type)).toEqual([
+    const pair = traces.filter(({ callId }) => callId === 'captain-1');
+    expect(pair.map(({ type }) => type)).toEqual([
       'captain.call.started',
       'captain.call.finished',
     ]);
-    expect(corrective[1].payload).toMatchObject({ status: 'aborted' });
+    expect(pair[1].payload).toMatchObject({ status: 'aborted' });
     await runtime.dispose();
   });
 });
@@ -4486,31 +3717,24 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
     },
   );
 
-  it('starts the corrective call fresh when the first result cleared the token', async () => {
-    const resumes: Array<string | false> = [];
-    const prompts: string[] = [];
+  it('stops without a second call when the empty result cleared the token', async () => {
+    // DR-128: only Boss may begin a new conversation.
+    let playerCalls = 0;
     const { ports } = makeRecordingPorts({
-      callPlayer: async (_playerId, prompt, _signal, options) => {
-        resumes.push(options.resume);
-        prompts.push(prompt);
-        return resumes.length === 1
-          ? { status: 'ok', finalText: '' }
-          : { status: 'ok', finalText: 'All done, boss.' };
+      callPlayer: async () => {
+        playerCalls += 1;
+        return { status: 'ok', finalText: '' };
       },
-      callJudge: async () => '{"guard":"implemented","summary":"shipped"}',
     });
     const runtime = createWorkflowRuntime({});
     await runtime.init(makeSession(ports));
     const result = await runtime.handleBossInput(turn('build the widget'));
 
-    expect(result.outcome).toBe('terminal');
-    expect(resumes).toEqual([false, false]);
-    // call-continuation-10: on a new session the step's prompt comes again,
-    // then what the call already did — an exchange that changed nothing —
-    // then the request under the Captain's mark.
-    expect(prompts[1]).toBe(
-      `${prompts[0]}\n\n${playerReceiptAccount(1, [], false)}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
-    );
+    expect(playerCalls).toBe(1);
+    expect(result).toMatchObject({
+      outcome: 'failed',
+      error: { cause: { code: 'no-outcome', evidence: { reply: 'empty' } } },
+    });
     await runtime.dispose();
   });
 
@@ -4522,8 +3746,8 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
         callPlayer: async () => {
           playerCalls += 1;
           return emptyText === undefined
-            ? { status: 'ok' }
-            : { status: 'ok', finalText: emptyText };
+            ? { status: 'ok', resumeToken: 'tok-1' }
+            : { status: 'ok', finalText: emptyText, resumeToken: 'tok-1' };
         },
       });
       const runtime = createWorkflowRuntime({});
@@ -4573,7 +3797,7 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
     const { ports } = makeRecordingPorts({
       callPlayer: async () => {
         playerCalls += 1;
-        return { status: 'ok', finalText: '' };
+        return { status: 'ok', finalText: '', resumeToken: 'tok-1' };
       },
       emitTelemetry: async (event) => {
         const trace = event.payload as { type?: string };
@@ -4608,7 +3832,7 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
     const { ports } = makeRecordingPorts({
       callPlayer: async () => {
         playerCalls += 1;
-        return { status: 'ok', finalText: '' };
+        return { status: 'ok', finalText: '', resumeToken: 'tok-1' };
       },
       emitTelemetry: async (event) => {
         if (event.topic !== 'playbook.trace') return;
@@ -4820,7 +4044,7 @@ describe('host-owned player continuation (DR-032)', () => {
         }
       },
     };
-    const second = createWorkflowRuntime({}, snapshot.effectLedger);
+    const second = createWorkflowRuntime({});
     await second.restore!(makeSession(ports, restoredStore), snapshot!);
 
     expect(restoreCalls).toEqual([{ coder: 'parked-token' }]);
@@ -4828,7 +4052,7 @@ describe('host-owned player continuation (DR-032)', () => {
     await second.dispose();
   });
 
-  it('rejects a store selection failure before tracing a call, its reserved call id never issued again', async () => {
+  it('rejects a store selection failure before the call has an id, a start or a trace', async () => {
     const storeError = new Error('continuation selection unavailable');
     const tokens = new Map<string, string>([['coder', 'prior-token']]);
     let selections = 0;
@@ -4886,10 +4110,9 @@ describe('host-owned player continuation (DR-032)', () => {
     const recovered = await runtime.handleBossInput(turn('try again'));
     expect(recovered.outcome).toBe('terminal');
     expect(resumes).toEqual(['prior-token']);
-    // call-continuation-16: the refused exchange's id stays reserved.
     expect(
       traces.find(({ type }) => type === 'player.call.started')?.callId,
-    ).toBe('player-2');
+    ).toBe('player-1');
     await runtime.dispose();
   });
 
@@ -4945,7 +4168,7 @@ describe('host-owned player continuation (DR-032)', () => {
       ...snapshot,
       machine: { ...snapshot.machine, status: 'done' },
     };
-    const restored = createWorkflowRuntime({}, snapshot.effectLedger);
+    const restored = createWorkflowRuntime({});
 
     await expect(
       restored.restore!(makeSession(ports, restoreStore), brokenSnapshot),
@@ -5059,7 +4282,7 @@ const nestedMachine = createMachine({
 });
 
 const createNestedRuntimeFactory = createXStatePlaybookRuntime(nestedMachine, {
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}),
   roleStates: {},
   machineInput: () => ({}),
@@ -5068,7 +4291,7 @@ const createNestedRuntimeFactory = createXStatePlaybookRuntime(nestedMachine, {
 });
 const createNestedRuntime = (options: Record<string, never>) =>
   createNestedRuntimeFactory(
-    governedRuntimeConstruction(options, 'factory-test'),
+    options,
   );
 
 describe('nested playbook actor over the shared factory', () => {
@@ -5520,10 +4743,10 @@ describe('nested playbook actor over the shared factory', () => {
 
     const snapshot = first.exportSnapshot?.();
     if (
-      snapshot?.schemaVersion !== 4 ||
+      snapshot?.schemaVersion !== 5 ||
       snapshot.suspendedCall === undefined
     ) {
-      throw new Error('expected a schema-4 suspended-call snapshot');
+      throw new Error('expected a schema-5 suspended-call snapshot');
     }
     expect(snapshot.suspendedCall).toEqual({
       callId: 'playbook-1',
@@ -5630,10 +4853,10 @@ describe('nested playbook actor over the shared factory', () => {
 
     const sourceSnapshot = source.exportSnapshot?.();
     if (
-      sourceSnapshot?.schemaVersion !== 4 ||
+      sourceSnapshot?.schemaVersion !== 5 ||
       sourceSnapshot.suspendedCall === undefined
     ) {
-      throw new Error('expected a schema-4 suspended-call snapshot');
+      throw new Error('expected a schema-5 suspended-call snapshot');
     }
     expect(sourceSnapshot.suspendedCall).toMatchObject({
       callId: 'playbook-4',
@@ -5800,10 +5023,10 @@ describe('nested playbook actor over the shared factory', () => {
       await first.handleBossInput(turn('do it'));
       const snapshot = first.exportSnapshot?.();
       if (
-        snapshot?.schemaVersion !== 4 ||
+        snapshot?.schemaVersion !== 5 ||
         snapshot.suspendedCall === undefined
       ) {
-        throw new Error('expected a schema-4 suspended-call snapshot');
+        throw new Error('expected a schema-5 suspended-call snapshot');
       }
       const mismatched = structuredClone(snapshot);
       if (mismatch === 'state') {
@@ -5931,10 +5154,10 @@ describe('nested playbook actor over the shared factory', () => {
     await first.handleBossInput(turn('do it'));
     const snapshot = first.exportSnapshot?.();
     if (
-      snapshot?.schemaVersion !== 4 ||
+      snapshot?.schemaVersion !== 5 ||
       snapshot.suspendedCall === undefined
     ) {
-      throw new Error('expected a schema-4 suspended-call snapshot');
+      throw new Error('expected a schema-5 suspended-call snapshot');
     }
     const { suspendedCall: _suspendedCall, ...withoutCall } = snapshot;
     const forgedLegacy = {
@@ -5960,105 +5183,6 @@ describe('nested playbook actor over the shared factory', () => {
         .map(({ payload }) => payload as PlaybookTraceEvent)
         .filter(({ type }) => type === 'playbook.call.finished'),
     ).toEqual([]);
-
-    await restored.dispose();
-    await first.dispose();
-  });
-
-  it('round-trips the real CODE runtime while it is suspended behind REVIEW', async () => {
-    let playerCalls = 0;
-    let childStarts = 0;
-    const { ports, telemetry } = makeRecordingPorts({
-      callPlayer: async () => {
-        playerCalls += 1;
-        return {
-          status: 'ok',
-          finalText: 'Implemented and verified.',
-        };
-      },
-      callJudge: async () => '{"guard":"directCommit"}',
-      callPlaybook: async () => {
-        childStarts += 1;
-        return {
-          state: 'suspended',
-          childSessionId: 'review-suspended',
-        };
-      },
-    });
-    const session = makeCodeSession(ports);
-    const construction = codeRuntimeConstruction([
-      'one-descendant-commit',
-    ]);
-    const first = createCodePlaybookRuntime(construction);
-    await first.init(session);
-    const suspended = await first.handleBossInput(turn('Fix it.'));
-    expect(suspended.outcome).toBe('suspended');
-    const snapshot = first.exportSnapshot?.();
-    if (
-      snapshot?.schemaVersion !== 4 ||
-      snapshot.suspendedCall === undefined
-    ) {
-      throw new Error('expected CODE to export its suspended REVIEW call');
-    }
-
-    const restored = createCodePlaybookRuntime(construction);
-    await restored.restore?.(session, snapshot);
-    const immediate = restored.exportSnapshot?.();
-    expect(immediate).toMatchObject({
-      schemaVersion: 4,
-      state: snapshot.state,
-      sequences: snapshot.sequences,
-      suspendedCall: snapshot.suspendedCall,
-    });
-    expect(playerCalls).toBe(1);
-    expect(childStarts).toBe(1);
-    expect(
-      telemetry
-        .map(({ payload }) => payload as PlaybookTraceEvent)
-        .filter(({ type }) => type === 'session.started'),
-    ).toHaveLength(1);
-    expect(
-      telemetry
-        .map(({ payload }) => payload as PlaybookTraceEvent)
-        .filter(({ type }) => type === 'playbook.call.started'),
-    ).toHaveLength(1);
-
-    const resumed = await restored.resumePlaybookCall({
-      callId: snapshot.suspendedCall.callId,
-      result: {
-        status: 'ok',
-        playbookId: 'review',
-        childSessionId: snapshot.suspendedCall.childSessionId,
-        output: {
-          verdict: 'clean',
-          reviewerOutput: 'All requested checks passed.',
-          evaluatedRevision: '5'.repeat(40),
-        },
-      },
-      signal: new AbortController().signal,
-    });
-    expect(resumed).toMatchObject({
-      outcome: 'terminal', terminal: { kind: 'success', stateId: 'done' },
-      output: { status: 'complete', finalEvaluatedRevision: '5'.repeat(40), allReviewsPassed: true },
-    });
-    const traces = telemetry.map(
-      ({ payload }) => payload as PlaybookTraceEvent,
-    );
-    const finishIndex = traces.findIndex(
-      ({ type }) => type === 'playbook.call.finished',
-    );
-    const parentTransitionIndex = traces.findIndex(
-      ({ type }, index) => index > finishIndex && type === 'fsm.transition',
-    );
-    expect(finishIndex).toBeGreaterThanOrEqual(0);
-    expect(parentTransitionIndex).toBeGreaterThan(finishIndex);
-    expect(traces[finishIndex]).toMatchObject({
-      callId: snapshot.suspendedCall.callId,
-      turnId: snapshot.suspendedCall.turnId,
-      sequence: snapshot.sequences.trace + 1,
-    });
-    expect(playerCalls).toBe(1);
-    expect(childStarts).toBe(1);
 
     await restored.dispose();
     await first.dispose();
@@ -6174,7 +5298,7 @@ const terminalKindMachine = createMachine({
 const createTerminalKindRuntimeFactory = createXStatePlaybookRuntime(
   terminalKindMachine,
   {
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
     roleStates: {},
     machineInput: () => ({}),
@@ -6184,7 +5308,7 @@ const createTerminalKindRuntimeFactory = createXStatePlaybookRuntime(
 );
 const createTerminalKindRuntime = () =>
   createTerminalKindRuntimeFactory(
-    governedRuntimeConstruction({}, 'factory-test'),
+    {},
   );
 
 describe('typed terminal outcomes over the shared factory (DR-048)', () => {
@@ -6354,13 +5478,13 @@ describe('typed terminal outcomes over the shared factory (DR-048)', () => {
     });
     expect(() =>
       createXStatePlaybookRuntime(malformed, {
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: () => ({}),
         roleStates: {},
         machineInput: () => ({}),
         entryEvent: { type: 'GO', textField: 'request' },
         outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-      })(governedRuntimeConstruction({}, 'factory-test')),
+      })({}),
     ).toThrow(/meta\.playbook\.terminal/);
   });
 
@@ -6385,436 +5509,18 @@ describe('typed terminal outcomes over the shared factory (DR-048)', () => {
     });
     expect(() =>
       createXStatePlaybookRuntime(malformed, {
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: () => ({}),
         roleStates: {},
         machineInput: () => ({}),
         entryEvent: { type: 'GO', textField: 'request' },
         outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-      })(governedRuntimeConstruction({}, 'factory-test')),
+      })({}),
     ).toThrow(/is not a final state/);
   });
 });
 
 describe('parked-session snapshot over the shared factory', () => {
-  it('fences an unsafe retained ledger across export, restore, and readoption until reconstruction proves unchanged', async () => {
-    const callJudge = vi.fn(async () => '{}');
-    const callPlaybook = vi.fn<PlaybookPorts['callPlaybook']>(async () => ({
-      state: 'suspended',
-      childSessionId: 'unexpected-child',
-    }));
-    const recording = makeRecordingPorts({ callJudge, callPlaybook });
-    const sourceSession = retainedSession('3', recording.ports);
-    let currentLedger = retainedLedger();
-    const source = retainedRuntime(() => currentLedger);
-    await source.init(sourceSession);
-    const retained = source.exportSnapshot?.();
-    if (retained === undefined) throw new Error('expected retained snapshot');
-    await source.dispose();
-
-    currentLedger = retainedLedger(retainedBoundary());
-    const targetSession = retainedSession('4', recording.ports);
-    const target = retainedRuntime(() => currentLedger);
-    await target.adopt?.(
-      targetSession,
-      retained,
-      adoptionFrom(sourceSession),
-    );
-
-    const fenced = target.exportSnapshot?.();
-    expect(fenced).toMatchObject({
-      effectLedger: currentLedger,
-      retainedEffectSourceSessionId: sourceSession.sessionId,
-      retainedEffectReconciliation: {
-        sourceSessionId: sourceSession.sessionId,
-        checkpoint: retained.effectLedger,
-      },
-    });
-    expect(target.describe?.()).toMatchObject({
-      pendingQuestions: [],
-      actions: [
-        { id: 'reconcile:unresolved-effect' },
-        { id: 'abandon:unresolved-effect' },
-      ],
-    });
-    expect(target.describe?.()).not.toHaveProperty('stateDescription');
-    expect(target.unresolvedEffectEnvelopes?.()).toEqual([
-      {
-        kind: 'boundary',
-        boundaryId: currentLedger.boundaries[0]!.boundaryId,
-      },
-    ]);
-    await expect(target.handleBossInput(turn('must stay parked'))).resolves
-      .toMatchObject({ outcome: 'no-action', state: { stateId: 'ready' } });
-    await expect(
-      target.apply?.({
-        actionId: 'jump:done',
-        key: 'fenced-action',
-        signal: sigOf(),
-      }),
-    ).resolves.toMatchObject({ disposition: 'rejected' });
-    await expect(
-      target.resumePlaybookCall({
-        callId: 'foreign-call',
-        result: {
-          status: 'ok',
-          playbookId: 'child',
-          childSessionId: 'child-session',
-        },
-        signal: sigOf(),
-      }),
-    ).resolves.toMatchObject({ outcome: 'no-action' });
-    expect(callJudge).not.toHaveBeenCalled();
-    expect(callPlaybook).not.toHaveBeenCalled();
-
-    const fencedAgain = target.exportSnapshot?.();
-    if (fencedAgain === undefined) throw new Error('expected fenced snapshot');
-    await target.dispose();
-    const restored = retainedRuntime(() => currentLedger);
-    await restored.restore?.(targetSession, fencedAgain);
-    expect(restored.describe?.()).not.toHaveProperty('stateDescription');
-    const restoredSnapshot = restored.exportSnapshot?.();
-    if (restoredSnapshot === undefined) {
-      throw new Error('expected restored fenced snapshot');
-    }
-    await restored.dispose();
-
-    const readopted = retainedRuntime(() => currentLedger);
-    const readoptedSession = retainedSession('5', recording.ports);
-    await readopted.adopt?.(
-      readoptedSession,
-      restoredSnapshot,
-      adoptionFrom(targetSession),
-    );
-    expect(readopted.exportSnapshot?.()).toMatchObject({
-      retainedEffectSourceSessionId: sourceSession.sessionId,
-      retainedEffectReconciliation: {
-        sourceSessionId: sourceSession.sessionId,
-        checkpoint: retained.effectLedger,
-      },
-    });
-
-    const earlierBoundary = retainedBoundary();
-    const laterBoundary = {
-      ...retainedBoundary('unchanged'),
-      sequence: 2,
-      boundaryId: '10000000-0000-4000-8000-000000000006',
-      callId: 'player-2',
-    };
-    currentLedger = {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [earlierBoundary, laterBoundary],
-      logicalOperations: [],
-    };
-    expect(readopted.describe?.()).not.toHaveProperty('stateDescription');
-    expect(readopted.exportSnapshot?.()).toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-
-    currentLedger = {
-      ...currentLedger,
-      revision: 3,
-      boundaries: [
-        {
-          ...earlierBoundary,
-          after: RETAINED_OBSERVATION,
-          physicalReceipt: {
-            classification: 'unchanged',
-            baseline: RETAINED_OBSERVATION,
-            after: RETAINED_OBSERVATION,
-          },
-        },
-        laterBoundary,
-      ],
-    };
-    expect(readopted.describe?.()).toMatchObject({
-      stateDescription: 'ready state',
-      pendingQuestions: [],
-    });
-    expect(readopted.unresolvedEffectEnvelopes?.()).toEqual([]);
-    const reconciled = readopted.exportSnapshot?.();
-    expect(reconciled).toMatchObject({
-      effectLedger: currentLedger,
-      retainedEffectSourceSessionId: sourceSession.sessionId,
-    });
-    expect(reconciled).not.toHaveProperty('retainedEffectReconciliation');
-    await expect(readopted.handleBossInput(turn('continue'))).resolves
-      .toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
-    await readopted.dispose();
-  });
-
-  it('keeps a completed non-unchanged retained suffix fenced', async () => {
-    const recording = makeRecordingPorts();
-    const sourceSession = retainedSession('30', recording.ports);
-    let currentLedger = retainedLedger();
-    const source = retainedRuntime(() => currentLedger);
-    await source.init(sourceSession);
-    const snapshot = source.exportSnapshot?.();
-    if (snapshot === undefined) throw new Error('expected retained snapshot');
-    await source.dispose();
-
-    currentLedger = retainedLedger(
-      retainedBoundary('observation-ambiguous'),
-    );
-    const adopted = retainedRuntime(() => currentLedger);
-    await adopted.adopt?.(
-      retainedSession('31', recording.ports),
-      snapshot,
-      adoptionFrom(sourceSession),
-    );
-
-    expect(adopted.describe?.()).not.toHaveProperty('stateDescription');
-    expect(adopted.unresolvedEffectEnvelopes?.()).toEqual([
-      {
-        kind: 'boundary',
-        boundaryId: currentLedger.boundaries[0]!.boundaryId,
-      },
-    ]);
-    expect(adopted.exportSnapshot?.()).toMatchObject({
-      effectLedger: currentLedger,
-      retainedEffectReconciliation: {
-        sourceSessionId: sourceSession.sessionId,
-        checkpoint: snapshot.effectLedger,
-      },
-    });
-    await adopted.dispose();
-  });
-
-  it('rejects an incomplete retained checkpoint before runtime work', async () => {
-    const callJudge = vi.fn(async () => '{}');
-    const recording = makeRecordingPorts({ callJudge });
-    const sourceSession = retainedSession('32', recording.ports);
-    let currentLedger = retainedLedger();
-    const source = retainedRuntime(() => currentLedger);
-    await source.init(sourceSession);
-    const snapshot = source.exportSnapshot?.();
-    if (snapshot === undefined) throw new Error('expected retained snapshot');
-    await source.dispose();
-
-    currentLedger = retainedLedger(retainedBoundary());
-    const incompleteSnapshot = {
-      ...snapshot,
-      effectLedger: currentLedger,
-    };
-    const adopted = retainedRuntime(() => currentLedger);
-    await expect(
-      adopted.adopt?.(
-        retainedSession('33', recording.ports),
-        incompleteSnapshot,
-        adoptionFrom(sourceSession),
-      ),
-    ).rejects.toThrow('checkpoint contains an incomplete physical boundary');
-    expect(callJudge).not.toHaveBeenCalled();
-    expect(adopted.exportSnapshot?.()).toBeUndefined();
-    await adopted.dispose();
-  });
-
-  it('admits an all-unchanged suffix and preserves source-owned deferred reconciliation', async () => {
-    const recording = makeRecordingPorts();
-    const sourceSession = retainedSession('3', recording.ports);
-    let currentLedger = retainedLedger();
-    const source = retainedRuntime(() => currentLedger);
-    await source.init(sourceSession);
-    const emptySnapshot = source.exportSnapshot?.();
-    if (emptySnapshot === undefined) throw new Error('expected source snapshot');
-    const emptySnapshotBytes = JSON.stringify(emptySnapshot);
-    await source.dispose();
-
-    currentLedger = retainedLedger(retainedBoundary('unchanged'));
-    const postAdoptionBoundaryOwners: string[] = [];
-    const safe = retainedRuntime(() => currentLedger, {
-      runExclusive: async (options: {
-        readonly effectBoundary: { readonly runtimeSessionId: string };
-      }) => {
-        postAdoptionBoundaryOwners.push(
-          options.effectBoundary.runtimeSessionId,
-        );
-        throw new Error('captured post-adoption boundary lineage');
-      },
-      runDeferred: async () => {
-        throw new Error('runDeferred is not used while capturing lineage');
-      },
-    });
-    await safe.adopt?.(
-      retainedSession('6', recording.ports),
-      emptySnapshot,
-      adoptionFrom(sourceSession),
-    );
-    expect(JSON.stringify(emptySnapshot)).toBe(emptySnapshotBytes);
-    expect(safe.describe?.()).toMatchObject({
-      stateDescription: 'ready state',
-    });
-    expect(safe.exportSnapshot?.()).toMatchObject({
-      effectLedger: currentLedger,
-      retainedEffectSourceSessionId: sourceSession.sessionId,
-    });
-    expect(safe.exportSnapshot?.()).not.toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-    await expect(
-      safe.handleBossInput(turn('exercise retained lineage')),
-    ).rejects.toThrow('captured post-adoption boundary lineage');
-    expect(postAdoptionBoundaryOwners).toEqual([sourceSession.sessionId]);
-    const postAdoptionBoundaryOwner = postAdoptionBoundaryOwners[0]!;
-    await safe.dispose();
-
-    const operationId = '10000000-0000-4000-8000-000000000004';
-    const operationBoundary = {
-      ...retainedBoundary('unchanged'),
-      runtimeSessionId: postAdoptionBoundaryOwner,
-      logicalOperationId: operationId,
-    };
-    const operation = {
-      sequence: 1,
-      operationId,
-      playbookId: 'factory-test',
-      runtimeSessionId: postAdoptionBoundaryOwner,
-      boundaryIds: [operationBoundary.boundaryId],
-      originalBaseline: RETAINED_OBSERVATION,
-      checkpoint: RETAINED_OBSERVATION,
-      pendingQuestion: {
-        questionId: 'question-1',
-        asker: { kind: 'role' as const, roleId: 'coder' },
-        question: 'Which path?',
-        sourceItem: 'TEST-1',
-      },
-      playerContinuation: { v: 1, playerId: 'coder' },
-      checkpointRestorationEligible: true,
-    };
-    const operationCheckpoint: PlaybookEffectLedger = {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [operationBoundary],
-      logicalOperations: [operation],
-    };
-    const incompleteSuffix = {
-      ...retainedBoundary(),
-      sequence: 2,
-      boundaryId: '10000000-0000-4000-8000-000000000005',
-      callId: 'player-2',
-    };
-    currentLedger = {
-      schemaVersion: 1,
-      revision: 3,
-      boundaries: [operationBoundary, incompleteSuffix],
-      logicalOperations: [operation],
-    };
-    const boundSnapshot = {
-      ...emptySnapshot,
-      effectLedger: operationCheckpoint,
-    };
-    const boundTargetSession = retainedSession('7', recording.ports);
-    const runDeferred = vi.fn(async () => ({
-      status: 'checkpoint-mismatch' as const,
-      effectLedger: currentLedger,
-    }));
-    const bound = retainedRuntime(() => currentLedger, {
-      runExclusive: async () => {
-        throw new Error('runExclusive must remain fenced');
-      },
-      runDeferred,
-    });
-    await bound.adopt?.(
-      boundTargetSession,
-      boundSnapshot,
-      adoptionFrom(sourceSession),
-    );
-    expect(bound.describe?.().actions).toEqual([
-      {
-        id: 'reconcile:unresolved-effect',
-        label: 'Retry unresolved effect reconciliation',
-        // DR-063 §3: an eligible checkpoint restoration is work reconciliation
-        // can still do, so the control stands `ready` rather than no-op.
-        standing: 'ready',
-      },
-      {
-        id: 'abandon:unresolved-effect',
-        label: 'Abandon unresolved workflow attempt',
-        standing: 'ready',
-      },
-    ]);
-    expect(bound.exportSnapshot?.()).toMatchObject({
-      retainedEffectSourceSessionId: sourceSession.sessionId,
-      retainedEffectReconciliation: {
-        sourceSessionId: sourceSession.sessionId,
-        checkpoint: operationCheckpoint,
-      },
-    });
-    const reconciliationReceipt = await bound.apply?.({
-      actionId: 'reconcile:unresolved-effect',
-      key: 'retained-reconciliation',
-      signal: sigOf(),
-    });
-    expect(reconciliationReceipt).toMatchObject({
-      disposition: 'executed',
-      run: { outcome: 'no-action' },
-    });
-    expect(runDeferred).toHaveBeenCalledOnce();
-    expect(bound.exportSnapshot?.()).toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-
-    const completedSuffix = {
-      ...incompleteSuffix,
-      after: RETAINED_OBSERVATION,
-      physicalReceipt: {
-        classification: 'unchanged' as const,
-        baseline: RETAINED_OBSERVATION,
-        after: RETAINED_OBSERVATION,
-      },
-    };
-    currentLedger = {
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [operationBoundary, completedSuffix],
-      logicalOperations: [operation],
-    };
-    expect(bound.describe?.().actions.map(({ id }) => id)).toEqual([
-      'reconcile:unresolved-effect',
-      'abandon:unresolved-effect',
-    ]);
-    const boundExport = bound.exportSnapshot?.();
-    expect(boundExport).toMatchObject({
-      retainedEffectSourceSessionId: sourceSession.sessionId,
-      effectLedger: currentLedger,
-    });
-    expect(boundExport).not.toHaveProperty('retainedEffectReconciliation');
-    if (boundExport === undefined) throw new Error('expected bound snapshot');
-    await bound.dispose();
-
-    const boundRestore = retainedRuntime(() => currentLedger);
-    await boundRestore.restore?.(boundTargetSession, boundExport);
-    expect(boundRestore.describe?.().actions.map(({ id }) => id)).toEqual([
-      'reconcile:unresolved-effect',
-      'abandon:unresolved-effect',
-    ]);
-    const restoredBoundExport = boundRestore.exportSnapshot?.();
-    if (restoredBoundExport === undefined) {
-      throw new Error('expected restored source-bound snapshot');
-    }
-    await boundRestore.dispose();
-
-    const rebound = retainedRuntime(() => currentLedger, {
-      runExclusive: async () => {
-        throw new Error('runExclusive must remain unavailable');
-      },
-      runDeferred,
-    });
-    await rebound.adopt?.(
-      retainedSession('8', recording.ports),
-      restoredBoundExport,
-      adoptionFrom(boundTargetSession),
-    );
-    expect(rebound.describe?.().actions.map(({ id }) => id)).toEqual([
-      'reconcile:unresolved-effect',
-      'abandon:unresolved-effect',
-    ]);
-    expect(rebound.exportSnapshot?.()).toMatchObject({
-      retainedEffectSourceSessionId: sourceSession.sessionId,
-    });
-    await rebound.dispose();
-  });
 
   it('exports a parked snapshot and restores it in a fresh runtime', async () => {
     let playerCalls = 0;
@@ -6853,7 +5559,7 @@ describe('parked-session snapshot over the shared factory', () => {
     ]);
     await first.dispose();
 
-    const second = createWorkflowRuntime({}, snapshot!.effectLedger);
+    const second = createWorkflowRuntime({});
     await second.restore!(
       { ...session, ports },
       snapshot!,
@@ -6905,13 +5611,13 @@ describe('parked-session snapshot over the shared factory', () => {
         snapshot: vi.fn(() => ({})),
         restore: vi.fn(),
       };
-      const target = createWorkflowRuntime({}, snapshot.effectLedger);
+      const target = createWorkflowRuntime({});
       let targetSession = makeSession(targetRecording.ports, playerSessions);
       let candidate = snapshot;
       if (mismatch === 'schema') {
         candidate = {
           ...snapshot,
-          schemaVersion: 2,
+          schemaVersion: 4,
         } as unknown as PlaybookRuntimeSnapshot;
       } else if (mismatch === 'playbook') {
         candidate = { ...snapshot, playbookId: 'other' };
@@ -6927,7 +5633,7 @@ describe('parked-session snapshot over the shared factory', () => {
         ),
       ).rejects.toThrow(
         mismatch === 'schema'
-          ? /expected 4/
+          ? /expected 5/
           : mismatch === 'playbook'
             ? /does not match runtime playbook/
             : /roleBindings must cover exactly/,
@@ -7028,7 +5734,7 @@ describe('parked-session snapshot over the shared factory', () => {
         };
       }
 
-      const target = createWorkflowRuntime({}, snapshot.effectLedger);
+      const target = createWorkflowRuntime({});
       await expect(
         target.adopt?.(
           targetSession,
@@ -7066,13 +5772,13 @@ describe('parked-session snapshot over the shared factory', () => {
   );
 
   it('records the declared state descriptions and the capture point at session start (playbook-runtime-37, playbook-runtime-65)', async () => {
-    const declared = Object.fromEntries(stateDescriptionsFromMachine(codeMachine));
+    const declared = Object.fromEntries(stateDescriptionsFromMachine(workflowMachine));
     expect(Object.keys(declared).length).toBeGreaterThan(0);
     const { ports, telemetry } = makeRecordingPorts();
     const traces = () =>
       telemetry.map(({ payload }) => payload as PlaybookTraceEvent);
-    const sourceSession = makeCodeSession(ports);
-    const source = createCodePlaybookRuntime(codeRuntimeConstruction());
+    const sourceSession = makeSession(ports);
+    const source = createWorkflowRuntime({});
     await source.init(sourceSession);
     expect(
       traces().find(
@@ -7084,8 +5790,8 @@ describe('parked-session snapshot over the shared factory', () => {
     if (snapshot === undefined) throw new Error('expected idle snapshot');
     await source.dispose();
 
-    const targetSession = makeCodeSession(ports);
-    const target = createCodePlaybookRuntime(codeRuntimeConstruction());
+    const targetSession = makeSession(ports);
+    const target = createWorkflowRuntime({});
     await target.adopt?.(targetSession, snapshot, {
       ...adoptionFrom(sourceSession),
       sourceSequence: snapshot.sequences.trace,
@@ -7123,7 +5829,7 @@ describe('parked-session snapshot over the shared factory', () => {
     });
     expect(stateDescriptionsFromMachine(bareMachine).size).toBe(0);
     const createBare = createXStatePlaybookRuntime(bareMachine, {
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
       snapshotOptions: () => ({}),
       roleStates: {},
       machineInput: () => ({}),
@@ -7132,13 +5838,13 @@ describe('parked-session snapshot over the shared factory', () => {
     });
     const workflowRecording = makeRecordingPorts();
     const workflowSource = makeSession(workflowRecording.ports);
-    const plain = createBare(governedRuntimeConstruction({}, 'factory-test'));
+    const plain = createBare({});
     await plain.init(workflowSource);
     const plainSnapshot = plain.exportSnapshot?.();
     if (plainSnapshot === undefined) throw new Error('expected idle snapshot');
     await plain.dispose();
     const adoptedPlain = createBare(
-      governedRuntimeConstruction({}, 'factory-test', [], plainSnapshot.effectLedger),
+      {},
     );
     await adoptedPlain.adopt?.(
       makeSession(workflowRecording.ports),
@@ -7158,182 +5864,6 @@ describe('parked-session snapshot over the shared factory', () => {
     await adoptedPlain.dispose();
   });
 
-  // playbook-runtime-39 (listed under playbook-runtime-36 by the audit): each
-  // `session.started` carries exactly the descriptions its machine's states
-  // declare by state id, for CODE, REVIEW, DECIDE and a direct-Captain run.
-  it.each([
-    ['CODE', codeMachine, () => createCodePlaybookRuntime(codeRuntimeConstruction()), () => makeCodeSession],
-    [
-      'REVIEW',
-      reviewMachine,
-      () => reviewRuntime(governedRuntimeConstruction({}, 'review') as never),
-      () => makeSession,
-    ],
-    ['DECIDE', decideMachine, () => createDecidePlaybookRuntime(decideRuntimeConstruction()), () => makeSession],
-    ['direct-Captain', captainMachine, () => createCaptainRuntime({}), () => makeSession],
-  ] as const)('starts a %s session with exactly the descriptions its states declare (playbook-runtime-39)', async (_label, machine, create, session) => {
-    // The oracle reads the machine's own configuration, not the runtime.
-    const declared: Record<string, string> = {};
-    const walk = (states: Record<string, unknown> | undefined) => {
-      for (const node of Object.values(states ?? {})) {
-        const config = node as {
-          meta?: { playbook?: { stateId?: unknown; description?: unknown } };
-          states?: Record<string, unknown>;
-        };
-        const playbook = config.meta?.playbook;
-        if (typeof playbook?.stateId === 'string' && typeof playbook.description === 'string') {
-          declared[playbook.stateId] = playbook.description;
-        }
-        walk(config.states);
-      }
-    };
-    walk((machine.config as { states?: Record<string, unknown> }).states);
-    expect(Object.keys(declared).length).toBeGreaterThan(1);
-    const { ports, telemetry } = makeRecordingPorts();
-    const runtime = create() as PlaybookRuntime;
-    const playbookSession = (session() as (ports: PlaybookPorts) => PlaybookSession)(ports);
-    await runtime.init(playbookSession);
-    const started = telemetry
-      .map(({ payload }) => payload as PlaybookTraceEvent)
-      .filter(({ type }) => type === 'session.started');
-    expect(started).toHaveLength(1);
-    expect((started[0]!.payload as { stateDescriptions?: unknown }).stateDescriptions).toEqual(declared);
-    await runtime.dispose();
-  });
-
-  it('adopts a parked snapshot under a fresh engagement identity', async () => {
-    let playerCalls = 0;
-    let judgeCalls = 0;
-    const resumes: Array<string | false> = [];
-    const { ports, statuses, telemetry } = makeRecordingPorts({
-      callPlayer: async (_roleId, _prompt, _signal, options) => {
-        playerCalls += 1;
-        resumes.push(options.resume);
-        return playerCalls === 1
-          ? {
-              status: 'ok',
-              finalText: 'Which database should I use?',
-              resumeToken: 'retained-token',
-            }
-          : { status: 'ok', finalText: 'Done with sqlite.' };
-      },
-      callJudge: async (prompt) => {
-        judgeCalls += 1;
-        if (prompt.includes('Classify the following Boss message')) {
-          return '{"type":"BOSS_REPLY","questionId":"q-1"}';
-        }
-        return playerCalls === 1
-          ? '{"guard":"needsBossReply"}'
-          : '{"guard":"implemented","summary":"used sqlite"}';
-      },
-    });
-    const source = createWorkflowRuntime({});
-    const sourceSession = makeSession(ports);
-    await source.init(sourceSession);
-    const parked = await source.handleBossInput(turn('build storage'));
-    expect(parked.state.stateId).toBe('awaitBossReply');
-    const snapshot = source.exportSnapshot?.();
-    if (snapshot === undefined) throw new Error('expected parked snapshot');
-    expect(snapshot.roleResumeTokens).toEqual({ coder: 'retained-token' });
-    expect(snapshot.sequences).toMatchObject({
-      turn: 1,
-      judgeCall: 1,
-      playerCall: 1,
-    });
-    expect(snapshot.sequences.trace).toBeGreaterThan(1);
-    await source.dispose();
-    const effectsBeforeAdoption = {
-      judgeCalls,
-      playerCalls,
-      statuses: statuses.length,
-      telemetry: telemetry.length,
-    };
-
-    const target = createWorkflowRuntime({}, snapshot.effectLedger);
-    const targetSession = makeSession(ports);
-    expect(targetSession.sessionId).not.toBe(sourceSession.sessionId);
-    await target.adopt?.(
-      targetSession,
-      snapshot,
-      adoptionFrom(sourceSession),
-    );
-    expect(target.exportSnapshot?.()).toMatchObject({
-      schemaVersion: 4,
-      playbookId: sourceSession.playbookId,
-      state: snapshot.state,
-      sequences: {
-        trace: 1,
-        turn: 0,
-        judgeCall: 0,
-        playerCall: 0,
-        playbookCall: 0,
-      },
-    });
-    expect({ judgeCalls, playerCalls, statuses: statuses.length }).toEqual({
-      judgeCalls: effectsBeforeAdoption.judgeCalls,
-      playerCalls: effectsBeforeAdoption.playerCalls,
-      statuses: effectsBeforeAdoption.statuses,
-    });
-    expect(telemetry).toHaveLength(effectsBeforeAdoption.telemetry + 1);
-    expect(telemetry.at(-1)).toMatchObject({
-      topic: 'playbook.trace',
-      payload: {
-        sessionId: targetSession.sessionId,
-        rootSessionId: targetSession.rootSessionId,
-        sequence: 1,
-        type: 'session.started',
-        payload: {
-          state: snapshot.state,
-          stateId: snapshot.state.stateId,
-          adoption: {
-            sourceSessionId: sourceSession.sessionId,
-            sourceGenerationId: sourceSession.rootSessionId,
-          },
-        },
-      },
-    });
-    for (const method of ['init', 'restore', 'adopt'] as const) {
-      const anotherSession = makeSession(ports);
-      const attempt =
-        method === 'init'
-          ? target.init(anotherSession)
-          : method === 'restore'
-            ? target.restore?.(anotherSession, snapshot)
-            : target.adopt?.(
-                anotherSession,
-                snapshot,
-                adoptionFrom(sourceSession),
-              );
-      await expect(attempt).rejects.toThrow(
-        `createPlaybookRuntime.${method}: already initialized`,
-      );
-    }
-
-    const resumed = await target.handleBossInput(turn('use sqlite'));
-    expect(resumed.outcome).toBe('terminal');
-    expect(playerCalls).toBe(2);
-    expect(resumes).toEqual([false, false]);
-    const targetTraces = telemetry
-      .slice(effectsBeforeAdoption.telemetry)
-      .filter(({ topic }) => topic === 'playbook.trace')
-      .map(({ payload }) => payload as PlaybookTraceEvent);
-    expect(targetTraces.map(({ sequence }) => sequence)).toEqual(
-      targetTraces.map((_event, index) => index + 1),
-    );
-    expect(
-      targetTraces.find(({ type }) => type === 'boss.input.received'),
-    ).toMatchObject({ turnId: 1 });
-    expect(
-      targetTraces
-        .filter(({ type }) => type === 'judge.call.started')
-        .map(({ callId }) => callId),
-    ).toEqual(['judge-1', 'judge-2']);
-    expect(
-      targetTraces.find(({ type }) => type === 'player.call.started'),
-    ).toMatchObject({ callId: 'player-1', turnId: 1 });
-    await target.dispose();
-  });
-
   it('starts a nested frame adoption with a fresh apply counter', async () => {
     const playerScript: PlayerResult[] = [
       { status: 'error', error: 'source failed' },
@@ -7347,16 +5877,25 @@ describe('parked-session snapshot over the shared factory', () => {
         return next;
       },
     });
-    const sourceSession = makeCodeSession(ports, 1);
-    const construction = codeRuntimeConstruction();
-    const source = createCodePlaybookRuntime(construction);
+    const nestedSession = (): PlaybookSession => {
+      const session = makeSession(ports);
+      return {
+        ...session,
+        rootSessionId: randomUUID(),
+        parentSessionId: randomUUID(),
+        parentCallId: `parent-${session.sessionId}`,
+        depth: 1,
+      };
+    };
+    const sourceSession = nestedSession();
+    const source = createWorkflowRuntime({});
     await source.init(sourceSession);
     expect(
       (await source.handleBossInput(turn('fail inside the child'))).outcome,
     ).toBe('failed');
     expect(
       await source.apply?.({
-        actionId: 'retry:START_CODE',
+        actionId: 'retry:START',
         key: 'source-retry',
         signal: new AbortController().signal,
       }),
@@ -7376,8 +5915,8 @@ describe('parked-session snapshot over the shared factory', () => {
     if (snapshot === undefined) throw new Error('expected failed snapshot');
     await source.dispose();
 
-    const targetSession = makeCodeSession(ports, 1);
-    const target = createCodePlaybookRuntime(construction);
+    const targetSession = nestedSession();
+    const target = createWorkflowRuntime({});
     await target.adopt?.(
       targetSession,
       snapshot,
@@ -7403,7 +5942,7 @@ describe('parked-session snapshot over the shared factory', () => {
 
     expect(
       await target.apply?.({
-        actionId: 'retry:START_CODE',
+        actionId: 'retry:START',
         key: 'target-retry',
         signal: new AbortController().signal,
       }),
@@ -7456,7 +5995,7 @@ describe('parked-session snapshot over the shared factory', () => {
         throw new Error('restore is unavailable outside shell restoration');
       }),
     };
-    const target = createWorkflowRuntime({}, snapshot.effectLedger);
+    const target = createWorkflowRuntime({});
 
     await target.adopt?.(
       makeSession(ports, playerSessions),
@@ -7524,7 +6063,7 @@ describe('parked-session snapshot over the shared factory', () => {
         callJudge: async () =>
           '{"guard":"needsBossReply"}',
       });
-      const source = createLedgerAdoptionWorkflowRuntime({});
+      const source = createAdoptionWorkflowRuntime({});
       const sourceSession: PlaybookSession = {
         ...makeSession(sourceRecording.ports),
         roleBindings: {
@@ -7599,10 +6138,7 @@ describe('parked-session snapshot over the shared factory', () => {
           }
         },
       });
-      const target = createLedgerAdoptionWorkflowRuntime(
-        {},
-        snapshot.effectLedger,
-      );
+      const target = createAdoptionWorkflowRuntime({});
       const targetSession: PlaybookSession = {
         ...makeSession(targetRecording.ports, playerSessions),
         roleBindings: {
@@ -7808,28 +6344,6 @@ describe('boundary hygiene', () => {
 });
 
 describe('runtime compatibility declaration (DR-022)', () => {
-  it.each(['preparePlayerEntry', 'prepareEntry'] as const)(
-    'requires %s to be an own callable data property when supplied',
-    (key) => {
-      const construction = governedRuntimeConstruction({}, 'factory-test');
-      const host = construction.hostCapabilities;
-      const original = key === 'prepareEntry' ? host.repository : host;
-      const invoke = vi.fn();
-      const construct = (member: object) => createWorkflowRuntimeFactory({
-        ...construction,
-        hostCapabilities: key === 'prepareEntry' ? { ...host, repository: member } : member,
-      } as typeof construction);
-
-      expect(construct(original)).toBeDefined();
-      expect(construct({ ...original, [key]: invoke })).toBeDefined();
-      const inherited = Object.assign(Object.create({ [key]: invoke }), original);
-      const accessor = Object.defineProperty({ ...original }, key, { get: invoke });
-      for (const invalid of [inherited, accessor, { ...original, [key]: undefined }]) {
-        expect(() => construct(invalid)).toThrow(`${key} must be an own callable data property`);
-      }
-      expect(invoke).not.toHaveBeenCalled();
-    },
-  );
 
   it('reports an integer ABI and a supported-schema set that admits it', () => {
     expect(Number.isSafeInteger(RUNTIME_ABI)).toBe(true);
@@ -7840,7 +6354,7 @@ describe('runtime compatibility declaration (DR-022)', () => {
       ),
     ).toBe(true);
     expect(Object.isFrozen(SUPPORTED_ARTIFACT_SCHEMAS)).toBe(true);
-    expect(SUPPORTED_ARTIFACT_SCHEMAS).toEqual([3]);
+    expect(SUPPORTED_ARTIFACT_SCHEMAS).toEqual([4]);
   });
 
   it('constructs and runs under a matching link-time declaration', async () => {
@@ -7850,7 +6364,7 @@ describe('runtime compatibility declaration (DR-022)', () => {
         artifactSchema: SUPPORTED_ARTIFACT_SCHEMAS[0],
         runtimeAbi: RUNTIME_ABI,
       },
-    })(governedRuntimeConstruction({}, 'factory-test'));
+    })({});
     const { ports } = makeRecordingPorts();
     await runtime.init(makeSession(ports));
     const result = await runtime.handleBossInput(turn('   '));
@@ -7876,21 +6390,21 @@ describe('runtime compatibility declaration (DR-022)', () => {
     ).toThrow(
       new TypeError(
         'workflow artifact declares schema 99, but this ' +
-          '@sublang/playbook/xstate-runtime engine supports [3]',
+          '@sublang/playbook/xstate-runtime engine supports [4]',
       ),
     );
   });
 
-  it('rejects retired schema-2 artifacts naming schema 3 as the sole support', () => {
+  it('rejects a schema 3 artifact, naming schema 4 as the sole support', () => {
     expect(() =>
       createXStatePlaybookRuntime(workflowMachine, {
         ...workflowSpec,
-        compat: { artifactSchema: 2, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
       }),
     ).toThrow(
       new TypeError(
-        'workflow artifact declares schema 2, but this ' +
-          '@sublang/playbook/xstate-runtime engine supports [3]',
+        'workflow artifact declares schema 3, but this ' +
+          '@sublang/playbook/xstate-runtime engine supports [4]',
       ),
     );
   });
@@ -7899,7 +6413,7 @@ describe('runtime compatibility declaration (DR-022)', () => {
     expect(() =>
       createXStatePlaybookRuntime(workflowMachine, {
         ...workflowSpec,
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI + 1 },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI + 1 },
       }),
     ).toThrow(
       new TypeError(
@@ -7915,7 +6429,7 @@ describe('runtime compatibility declaration (DR-022)', () => {
         ...workflowSpec,
         compat: { artifactSchema: 99, runtimeAbi: RUNTIME_ABI + 1 },
       }),
-    ).toThrow(/declares schema 99.*supports \[3\]/);
+    ).toThrow(/declares schema 99.*supports \[4\]/);
   });
 
   it('rejects a malformed declaration naming the offending member', () => {
@@ -7929,7 +6443,7 @@ describe('runtime compatibility declaration (DR-022)', () => {
       createXStatePlaybookRuntime(workflowMachine, {
         ...workflowSpec,
         compat: {
-          artifactSchema: 3,
+          artifactSchema: 4,
           runtimeAbi: 'latest',
         } as unknown as { artifactSchema: number; runtimeAbi: number },
       }),
@@ -7947,7 +6461,7 @@ describe('runtime compatibility declaration (DR-022)', () => {
     ).toThrow(
       new TypeError(
         'decide-control artifact declares schema 99, but this ' +
-          '@sublang/playbook/xstate-runtime engine supports [3]',
+          '@sublang/playbook/xstate-runtime engine supports [4]',
       ),
     );
   });
@@ -8082,7 +6596,7 @@ const createConditionalRuntimeFactory = createXStatePlaybookRuntime(
   conditionalMachine,
   {
     label: 'conditional',
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
     roleStates: {
       implement: { role: 'coder', label: 'implement state' },
@@ -8097,7 +6611,6 @@ const createConditionalRuntimeFactory = createXStatePlaybookRuntime(
         implement: {
           done: {
             fields: {},
-            repositoryDisposition: 'unchanged',
           },
         },
       },
@@ -8106,7 +6619,7 @@ const createConditionalRuntimeFactory = createXStatePlaybookRuntime(
 );
 const createConditionalRuntime = (options: Record<string, never>) =>
   createConditionalRuntimeFactory(
-    governedRuntimeConstruction(options, 'factory-test'),
+    options,
   );
 
 // DR-034: the same workflow machine, whose entry action copies the entry
@@ -8123,15 +6636,18 @@ const createRecoverableWorkflowRuntimeFactory = createXStatePlaybookRuntime(
 );
 const createRecoverableWorkflowRuntime = (
   options: WorkflowOptions,
-  initialLedger: PlaybookEffectLedger = emptyPlaybookEffectLedger(),
 ) =>
   createRecoverableWorkflowRuntimeFactory(
-    governedRuntimeConstruction(options, 'factory-test', [], initialLedger),
+    options,
   );
+
+/** A retry's label where the player holds no conversation (recovery-3). */
+const NEW_CONVERSATION_RETRY =
+  "Retry in a new conversation with the step's whole instruction";
 
 /** A stopped call's retry on a new session (call-continuation-10, -15). */
 const CONTINUED_ON_NEW_SESSION =
-  "\n\nThis step's call already ran 1 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it." +
+  "\n\nThis step's call already ran 1 exchange(s) with you in an earlier session. What the step does may already have been done; look before you repeat any of it." +
   '\n\nCaptain ⟶\nGo on with the step and reply with its result.';
 
 describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)', () => {
@@ -8139,7 +6655,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     const factoryRuntimes: PlaybookRuntime[] = [
       createWorkflowRuntime({}),
       createConditionalRuntime({}),
-      createCodePlaybookRuntime(codeRuntimeConstruction()),
+      createWorkflowRuntime({}),
     ];
     for (const runtime of factoryRuntimes) {
       expect(typeof runtime.describe).toBe('function');
@@ -8188,195 +6704,39 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     await runtime.dispose();
   });
 
-  // Source-first standing guard. The privacy contract lives in `slc/link.md`
-  // and reaches a shipped runtime only through the projection its artifact
-  // declares, so an artifact that ships without one — a re-link that dropped
-  // it, or a new artifact whose author never read the clause — silently
-  // exposes nothing, or, if the engine default ever regressed, everything.
-  // Artifacts are discovered rather than listed, so the next one is covered
-  // without anyone remembering this file.
-  describe('unchanged-receipt revision authority (DR-045)', () => {
-    const revisionOutcomes = {
-      complete: {
-        fields: { evaluatedRevision: 'effect' },
-        repositoryDisposition: 'unchanged',
-      },
-    } as const;
-
-    it('injects the matching unchanged receipt observed HEAD into effect fields', () => {
-      expect(
-        reconcilePlaybookSemanticEvidence({
-          outcomes: revisionOutcomes,
-          semanticCandidate: { guard: 'complete' },
-          finalText: 'Review complete with no unsettled findings.',
-          receipt: {
-            classification: 'unchanged',
-            baseline: CODE_EFFECT_OBSERVATION,
-            after: CODE_EFFECT_OBSERVATION,
-          },
-        }),
-      ).toMatchObject({
-        status: 'resolved',
-        output: {
-          guard: 'complete',
-          evaluatedRevision: CODE_EFFECT_OBSERVATION.head,
-        },
-      });
-    });
-
-    it('keeps one-descendant effect fields on the new commit OID by authority, not name', () => {
-      const after = { ...CODE_EFFECT_OBSERVATION, head: '2'.repeat(40) };
-      expect(
-        reconcilePlaybookSemanticEvidence({
-          outcomes: {
-            committed: {
-              fields: { evaluatedRevision: 'effect', latestCommit: 'effect' },
-              repositoryDisposition: 'one-descendant-commit',
-            },
-          },
-          semanticCandidate: { guard: 'committed' },
-          finalText: 'Committed the accepted fixes.',
-          receipt: {
-            classification: 'one-descendant-commit',
-            baseline: CODE_EFFECT_OBSERVATION,
-            after,
-            commitOid: after.head,
-          },
-        }),
-      ).toMatchObject({
-        status: 'resolved',
-        output: {
-          guard: 'committed',
-          evaluatedRevision: after.head,
-          latestCommit: after.head,
-        },
-      });
-    });
-
-    it('fails closed when the unchanged receipt cannot prove an observed HEAD', () => {
-      // An unborn or unreadable HEAD never validates as an observation, so
-      // the envelope stays unresolved instead of receiving a fabricated OID.
-      expect(
-        reconcilePlaybookSemanticEvidence({
-          outcomes: revisionOutcomes,
-          semanticCandidate: { guard: 'complete' },
-          finalText: 'Review complete.',
-          receipt: {
-            classification: 'unchanged',
-            baseline: CODE_EFFECT_OBSERVATION,
-            after: { ...CODE_EFFECT_OBSERVATION, head: 'null' },
-          },
-        }),
-      ).toMatchObject({
-        status: 'unresolved',
-        reason: 'invalid-repository-receipt',
-      });
-      expect(
-        reconcilePlaybookSemanticEvidence({
-          outcomes: revisionOutcomes,
-          semanticCandidate: { guard: 'complete' },
-          finalText: 'Review complete.',
-          receipt: {
-            classification: 'unchanged',
-            baseline: CODE_EFFECT_OBSERVATION,
-          },
-        }),
-      ).toMatchObject({
-        status: 'unresolved',
-        reason: 'invalid-repository-receipt',
-      });
-    });
-
-    it('accepts an unchanged-arm effect declaration and still rejects a deferred one', () => {
-      expect(() =>
-        createXStatePlaybookRuntime(workflowMachine, {
-          ...workflowSpec,
-          outcomeAuthority: {
-            governedPlayerStates: {
-              implement: {
-                implemented: {
-                  fields: { evaluatedRevision: 'effect' },
-                  repositoryDisposition: 'unchanged',
-                },
-                needsBossReply: {
-                  fields: { question: 'presentation' },
-                  repositoryDisposition: 'unchanged',
-                },
-              },
-            },
-          },
-        }),
-      ).not.toThrow();
-      expect(() =>
-        createXStatePlaybookRuntime(workflowMachine, {
-          ...workflowSpec,
-          outcomeAuthority: {
-            governedPlayerStates: {
-              implement: {
-                implemented: {
-                  fields: { latestCommit: 'effect' },
-                  repositoryDisposition: 'one-descendant-commit',
-                },
-                needsBossReply: {
-                  fields: {
-                    question: 'presentation',
-                    evaluatedRevision: 'effect',
-                  },
-                  repositoryDisposition: 'deferred',
-                },
-              },
-            },
-          },
-        }),
-      ).toThrow(/may not declare effect-owned fields for deferred/);
-    });
-  });
-
   describe('linked artifacts declare their control-context projection', () => {
     const root = new URL('../', import.meta.url);
     const artifacts = referencePlaybookModules().map(
       (path) => [path, readFileSync(new URL(path, root), 'utf8')] as [string, string],
     );
 
-    it('binds every discovered artifact to machine-backed final metadata', () => {
-      const artifactPaths = artifacts.map(([path]) => path).sort();
-      expect(
-        maintainedArtifactFinalMetadata
-          .map(({ artifactPath }) => artifactPath)
-          .sort(),
-      ).toEqual(artifactPaths);
-    });
-
-    it.each(artifacts)('%s declares what its control view exposes', (
-      _path,
-      source,
-    ) => {
-      // Only a shared-factory artifact carries a spec; a fat artifact owns its
-      // own `describe` — or, like DECIDE, ships without the pair at all.
-      if (!source.includes('createXStatePlaybookRuntime(')) return;
-      expect(source).toContain('controlContextFields:');
+    // The session Captain is itself the controller, so no controller reads its
+    // view; it may name no member, and the default then exposes nothing.
+    it.each(
+      artifacts.filter(([path]) => !path.startsWith('reference/sdlc/captain.')),
+    )('%s declares what its control view exposes', (_path, source) => {
+      expect(source).toMatch(/\bcontrolContextFields"?:/);
     });
 
     it.each(artifacts)('%s declares its unfinished final states', (
       _path,
       source,
     ) => {
-      expect(source).toContain('UNFINISHED_FINAL_STATE_IDS');
-      if (!source.includes('createXStatePlaybookRuntime(')) return;
       expect(source).toContain(
         'unfinishedFinalStateIds: UNFINISHED_FINAL_STATE_IDS',
       );
     });
 
-    it.each(maintainedArtifactFinalMetadata)(
-      '$label unfinished final ids name root final states',
-      ({ machine, unfinishedFinalStateIds }) => {
-        const rootFinalStateIds = declaredRootFinalStateIds(machine);
-        for (const stateId of unfinishedFinalStateIds) {
-          expect(rootFinalStateIds.has(stateId), stateId).toBe(true);
-        }
-      },
-    );
+    it('names only root final states of the compiled Captain as unfinished', () => {
+      const states = compiledCaptainMachine.root.states as Record<
+        string,
+        { type: string }
+      >;
+      expect(states.shutdown?.type).toBe('final');
+      for (const id of compiledCaptainInternal.UNFINISHED_FINAL_STATE_IDS) {
+        expect(states[id]?.type, id).toBe('final');
+      }
+    });
 
     // The `_internal` clause of link.md §Output, matched to what each machine
     // actually does: a playbook that calls players exposes the player
@@ -8394,9 +6754,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
         'utf8',
       );
       const callsPlayers = /src:\s*['"]player['"]/.test(fsmSource);
-      if (source.includes('createXStatePlaybookRuntime(') && callsPlayers) {
-        expect(source).toContain('roleStates:');
-      }
+      if (callsPlayers) expect(source).toMatch(/\broleStates"?:/);
       expect(/compose\w*Prompt/.test(internal!)).toBe(true);
       expect(internal!.includes('composePlayerPrompt')).toBe(callsPlayers);
     });
@@ -8484,7 +6842,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     // Boss-appropriate text.
     expect(atReady.stateDescription).toBe('ready state');
     expect(atReady.actions).toEqual([
-      { id: 'jump:implement', label: 'Resume from: implement state', standing: 'ready' },
+      { id: 'jump:implement', label: 'Resume from: implement state' },
     ]);
     expect(atReady.pendingQuestions).toEqual([]);
     expect(atReady.lastError).toBeUndefined();
@@ -8550,8 +6908,8 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       message: 'agent crashed',
     });
     expect(view.actions).toEqual([
-      { id: 'retry:START', label: 'Retry: implement state', standing: 'ready' },
-      { id: 'jump:implement', label: 'Resume from: implement state', standing: 'ready' },
+      { id: 'retry:START', label: `${NEW_CONVERSATION_RETRY}: implement state` },
+      { id: 'jump:implement', label: 'Resume from: implement state' },
     ]);
 
     const judgeCallsBefore = judgePrompts.length;
@@ -8608,31 +6966,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     }),
   } as any, source.implementations);
   const eventOnlyFactory = createXStatePlaybookRuntime(eventOnlyMachine(workflowMachine), workflowSpec);
-  const eventOnlyRuntime = (options: WorkflowOptions) => eventOnlyFactory(governedRuntimeConstruction(options, 'factory-test', []));
-
-  it('keeps foreign completed work out of a pending question recovery offer', async () => {
-    const construction = governedRuntimeConstruction({}, 'factory-test');
-    const capabilities = construction.hostCapabilities!;
-    let ledgerOverride: PlaybookEffectLedger | undefined;
-    const runtime = createWorkflowRuntimeFactory({ ...construction, hostCapabilities: {
-      ...capabilities,
-      effectLedger: { ...capabilities.effectLedger, snapshot: () => ledgerOverride ?? capabilities.effectLedger.snapshot() },
-    } });
-    const { ports } = makeRecordingPorts({
-      callPlayer: async () => ({ status: 'ok', finalText: 'Which database should I use?' }),
-      callJudge: async () => '{"guard":"needsBossReply"}',
-    });
-    await runtime.init(makeSession(ports));
-    await runtime.handleBossInput(turn('build storage'));
-    const ledger = capabilities.effectLedger.snapshot();
-    const { logicalOperationId, ...own } = ledger.boundaries.at(-1)!;
-    ledgerOverride = assertPlaybookEffectLedger({ ...ledger, revision: ledger.revision + 1, boundaries: [...ledger.boundaries, {
-      ...own, sequence: own.sequence + 1, boundaryId: randomUUID(), runtimeSessionId: randomUUID(), playbookId: 'foreign', sourceStateId: 'foreign-step', callId: 'foreign-call', finalText: 'Foreign private result',
-    }] });
-    expect(runtime.describe!().recovery?.evidence).toMatchObject({ savedPlayerText: 'Which database should I use?' });
-    expect(JSON.stringify(runtime.describe!().recovery)).not.toContain('Foreign private result');
-    await runtime.dispose();
-  });
+  const eventOnlyRuntime = (options: WorkflowOptions) => eventOnlyFactory(options);
 
   it.each([true, false])('offers a retry for a refused event only with a captured step (checkpoint=%s)', async (checkpoint) => {
     let playerCalls = 0;
@@ -8686,16 +7020,13 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
 
     const live = source.describe!().actions;
     expect(live).toEqual([
-      { id: 'retry:START', label: 'Retry: implement state', standing: 'ready' },
-      { id: 'jump:implement', label: 'Resume from: implement state', standing: 'ready' },
+      { id: 'retry:START', label: `${NEW_CONVERSATION_RETRY}: implement state` },
+      { id: 'jump:implement', label: 'Resume from: implement state' },
     ]);
 
     // DR-069 adds the interrupted invocation beside the parked machine.
     const snapshot = source.exportSnapshot!()!;
     expect(Object.keys(snapshot).sort()).toEqual([
-      'delivery',
-      'effectLedger',
-      'failedEffectAttempt',
       'machine',
       'pendingBossQuestions',
       'playbookId',
@@ -8705,23 +7036,13 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       'sequences',
       'state',
     ]);
-    expect(snapshot.effectLedger.boundaries).toHaveLength(1);
-    expect(snapshot.delivery).toEqual({
-      scopeId: expect.any(String),
-      milestones: [],
-      boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
-    });
     await source.dispose();
 
     // A fresh process holds no recorded event, and the same action derives
     // anyway — same id, same label — and replays the same player prompt.
-    const restored = createRecoverableWorkflowRuntime(
-      {},
-      snapshot.effectLedger,
-    );
+    const restored = createRecoverableWorkflowRuntime({});
     await restored.restore!(session, snapshot);
     expect(restored.describe!().actions).toEqual(live);
-    expect(restored.describeDelivery!()).toEqual({ record: snapshot.delivery });
 
     const receipt = await restored.apply!({
       actionId: 'retry:START',
@@ -8791,18 +7112,15 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       'failed',
     );
     expect(declared.describe!().actions).toEqual([
-      { id: 'retry:START', label: 'Retry: implement state', standing: 'ready' },
-      { id: 'jump:implement', label: 'Resume from: implement state', standing: 'ready' },
+      { id: 'retry:START', label: `${NEW_CONVERSATION_RETRY}: implement state` },
+      { id: 'jump:implement', label: 'Resume from: implement state' },
     ]);
     const snapshot = declared.exportSnapshot!()!;
     if (!checkpoint) delete snapshot.recoveryCheckpoint;
     expect(snapshot.pendingBossQuestions).toEqual([]);
     await declared.dispose();
 
-    const restored = createRecoverableWorkflowRuntime(
-      {},
-      snapshot.effectLedger,
-    );
+    const restored = createRecoverableWorkflowRuntime({});
     await restored.restore!(session, snapshot);
     const receipt = await restored.apply!({
       actionId: 'retry:START',
@@ -8869,7 +7187,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(atFailure).not.toContain('BOSS_REPLY');
     expect(atFailure).not.toContain('Which database should I use?');
 
-    // A fresh directive past the call, which the fence admits here.
+    // A fresh directive past the call.
     const restarted = await runtime.handleBossInput(turn('start over on pg'));
     expect(classifierPrompts).toHaveLength(3);
     expect(restarted.outcome).toBe('terminal');
@@ -8880,7 +7198,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
 
   it('reserves the continuation of a call parked open: no artifact may declare it (call-continuation-11)', () => {
     const construct = (machine: typeof workflowMachine, spec: typeof workflowSpec) => () =>
-      createXStatePlaybookRuntime(machine, spec)(governedRuntimeConstruction({}, 'factory-test'));
+      createXStatePlaybookRuntime(machine, spec)({});
     expect(construct(workflowMachine, {
       ...workflowSpec,
       bossEvents: [{ type: 'CONTINUE_CALL', fields: {} }],
@@ -8940,7 +7258,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       callPlayer: async () => ({ status: 'error', error: 'agent crashed' }),
     });
     const runtime = createUnsourcedRuntime(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     await runtime.init(makeSession(ports));
     expect((await runtime.handleBossInput(turn('build it'))).outcome).toBe(
@@ -8974,7 +7292,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     delete snapshot.recoveryCheckpoint;
     await source.dispose();
 
-    const restored = createWorkflowRuntime({}, snapshot.effectLedger);
+    const restored = createWorkflowRuntime({});
     await restored.restore!(session, snapshot);
     expect(restored.describe!().actions.map(({ id }) => id)).toEqual([
       'jump:implement',
@@ -9000,7 +7318,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     // included; the non-JSON context cannot provide an invocation checkpoint.
     const view = runtime.describe!();
     expect(view.actions).toEqual([
-      { id: 'jump:implement', label: 'Resume from: implement state', standing: 'ready' },
+      { id: 'jump:implement', label: 'Resume from: implement state' },
     ]);
     // Sanitized JSON-safe context: the raw Error entry is normalized, the
     // non-JSON-safe function entry is dropped, and the first-class-surfaced
@@ -9018,174 +7336,6 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       message: 'cond agent failed',
     });
     await runtime.dispose();
-  });
-
-  // A jump can repeat earlier work, while checkpoint retry resumes only the
-  // stopped invocation. The whole-attempt fence therefore gates only the jump.
-  it('fences failure-state jumps while allowing retry of a later unchanged step', async () => {
-    // Commit-authorized implement state, so a resolved commit can precede the
-    // failure inside the same host attempt.
-    const createCommitWorkflowRuntime = createXStatePlaybookRuntime(
-      workflowMachine,
-      {
-        ...workflowSpec,
-        outcomeAuthority: {
-          governedPlayerStates: {
-            implement: {
-              implemented: {
-                fields: { summary: 'semantic' },
-                repositoryDisposition: 'one-descendant-commit',
-              },
-              needsBossReply: {
-                fields: { question: 'presentation' },
-                repositoryDisposition: 'unchanged',
-              },
-            },
-          },
-        },
-      },
-    );
-    const launch = (
-      options: WorkflowOptions,
-      classifications: readonly CodeEffectClassification[],
-      initialLedger?: PlaybookEffectLedger,
-    ) => {
-      const construction = governedRuntimeConstruction(
-        options,
-        'factory-test',
-        classifications,
-        initialLedger,
-      );
-      const hostLedger = (
-        construction.hostCapabilities as unknown as {
-          effectLedger: { snapshot(): PlaybookEffectLedger };
-        }
-      ).effectLedger;
-      return {
-        runtime: createCommitWorkflowRuntime(construction),
-        receipts: () =>
-          hostLedger
-            .snapshot()
-            .boundaries.map(
-              ({ physicalReceipt }) => physicalReceipt?.classification,
-            ),
-      };
-    };
-
-    // Fenced: implement commits and resolves, then verification fails, so the
-    // failed attempt holds a boundary whose receipt is not `unchanged`.
-    let fencedPlayerCalls = 0;
-    const fencedJudge = vi.fn<PlaybookPorts['callJudge']>(
-      async () => '{"guard":"implemented","summary":"shipped"}',
-    );
-    const { ports: fencedPorts } = makeRecordingPorts({
-      callPlayer: async () => {
-        fencedPlayerCalls += 1;
-        return { status: 'ok', finalText: 'Committed the widget.' };
-      },
-      callJudge: fencedJudge,
-    });
-    const fencedSession = makeSession(fencedPorts);
-    const fenced = launch({ command: 'false' }, ['one-descendant-commit']);
-    await fenced.runtime.init(fencedSession);
-    const failedRun = await fenced.runtime.handleBossInput(
-      turn('build the widget'),
-    );
-    expect(failedRun).toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
-    expect(fenced.receipts()).toEqual(['one-descendant-commit']);
-    const fencedView = fenced.runtime.describe!();
-    expect(fencedView.state.stateId).toBe('failed');
-    // Earlier committed work blocks jumping back, not retrying verification.
-    const verificationRetry = {
-      id: 'retry:step', label: 'Retry: verify state', standing: 'ready',
-    };
-    expect(fencedView.actions).toEqual([verificationRetry]);
-    // playbook-runtime-72: a follow-up accompanies only the retry that
-    // continues a player step's call, never a script step's retry.
-    await expect(
-      fenced.runtime.apply!({
-        actionId: 'retry:step',
-        key: 'retry-with-follow-up',
-        signal: sigOf(),
-        followUp: 'Run it again.',
-      }),
-    ).resolves.toEqual({
-      disposition: 'rejected',
-      reason: "followUp accompanies only the retry that continues a player step's call",
-    });
-    await expect(
-      fenced.runtime.apply!({
-        actionId: 'jump:implement',
-        key: 'jump-fenced',
-        signal: sigOf(),
-      }),
-    ).resolves.toMatchObject({ disposition: 'rejected' });
-    expect(fencedPlayerCalls).toBe(1);
-    expect(fencedJudge).toHaveBeenCalledOnce();
-    expect(fenced.runtime.describe!().state.stateId).toBe('failed');
-
-    // The persisted failed attempt keeps the jump fenced across restore.
-    const snapshot = fenced.runtime.exportSnapshot!()!;
-    await fenced.runtime.dispose();
-    const restored = launch({ command: 'false' }, [], snapshot.effectLedger);
-    await restored.runtime.restore!(fencedSession, snapshot);
-    expect(restored.runtime.describe!().actions).toEqual([verificationRetry]);
-    await expect(
-      restored.runtime.apply!({
-        actionId: 'jump:implement',
-        key: 'jump-restored',
-        signal: sigOf(),
-      }),
-    ).resolves.toMatchObject({ disposition: 'rejected' });
-    await expect(restored.runtime.apply!({
-      actionId: 'retry:step', key: 'retry-verification', signal: sigOf(),
-    })).resolves.toMatchObject({ disposition: 'failed', run: { outcome: 'failed' } });
-    expect(fencedPlayerCalls).toBe(1);
-    expect(fencedJudge).toHaveBeenCalledOnce();
-    await restored.runtime.dispose();
-
-    // Open: the player errors over an `unchanged` receipt, so the whole
-    // failed attempt is proven effect-free and the jump runs its target.
-    let openPlayerCalls = 0;
-    const { ports: openPorts } = makeRecordingPorts({
-      callPlayer: async () => {
-        openPlayerCalls += 1;
-        return openPlayerCalls === 1
-          ? { status: 'error', error: 'agent crashed' }
-          : { status: 'ok', finalText: 'Committed the widget.' };
-      },
-      callJudge: async () => '{"guard":"implemented","summary":"shipped"}',
-    });
-    const open = launch({}, ['unchanged', 'one-descendant-commit']);
-    await open.runtime.init(makeSession(openPorts));
-    expect(
-      (await open.runtime.handleBossInput(turn('build the widget'))).state
-        .stateId,
-    ).toBe('failed');
-    expect(open.receipts()).toEqual(['unchanged']);
-    expect(open.runtime.describe!().actions).toEqual([
-      { id: 'retry:START', label: 'Retry: implement state', standing: 'ready' },
-      {
-        id: 'jump:implement',
-        label: 'Resume from: implement state',
-        standing: 'ready',
-      },
-    ]);
-    const jumped = await open.runtime.apply!({
-      actionId: 'jump:implement',
-      key: 'jump-open',
-      signal: sigOf(),
-    });
-    expect(jumped).toMatchObject({
-      disposition: 'executed',
-      run: { outcome: 'terminal', state: { stateId: 'done' } },
-    });
-    expect(openPlayerCalls).toBe(2);
-    expect(open.receipts()).toEqual(['unchanged', 'one-descendant-commit']);
-    await open.runtime.dispose();
   });
 
   it('finishes the apply pair aborted when the start sink cancels with the exact reason', async () => {
@@ -9870,189 +8020,6 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     await runtime.dispose();
   });
 
-  it('drives the real CODE runtime: ControlView at failed, receipt discrimination, and idempotent replay', async () => {
-    const playerScript: PlayerResult[] = [
-      { status: 'error', error: 'coder is down' },
-      { status: 'error', error: 'coder is down again' },
-      { status: 'ok', finalText: 'Which repo should I touch?' },
-    ];
-    const playerCalls: { playerId: string; prompt: string }[] = [];
-    const { ports, telemetry } = makeRecordingPorts({
-      callPlayer: async (playerId, prompt) => {
-        const next = playerScript.shift();
-        if (!next) throw new Error('unexpected player call');
-        playerCalls.push({ playerId, prompt });
-        return next;
-      },
-      callJudge: async () => '{"guard":"needsBossReply"}',
-    });
-    const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-    await runtime.init(makeCodeSession(ports));
-
-    const failedRun = await runtime.handleBossInput(turn('add a button'));
-    expect(failedRun.outcome).toBe('failed');
-    expect(playerCalls).toHaveLength(1);
-
-    // ControlView on the real machine: failed leaf, normalized lastError,
-    // the recorded-event retry labeled from the source state description,
-    // and exactly the registered resumable targets the live guards accept.
-    const view = runtime.describe!();
-    expect(view.state.stateId).toBe('failed');
-    // The real artifact publishes the meaning of the state it is in, from the
-    // same source description its action labels are written from. This is the
-    // grounding a controller host speaks a status answer from, in place of the
-    // state id it used to be handed.
-    expect(view.stateDescription).toBe(
-      'CODE parked after a control-plane failure and waits for Boss to restart or resume it.',
-    );
-    expect(view.lastError).toMatchObject({
-      name: 'Error',
-      message: 'coder is down',
-    });
-    expect(view.actions[0]).toEqual({
-      id: 'retry:START_CODE',
-      label:
-        'Retry: Coder runs the first phase: a direct change, a new IR, ' +
-        'or an existing IR\'s next unfinished task.',
-      standing: 'ready',
-    });
-    // The root Boss interrupt into the first phase is live (the request is
-    // in context); the IR-task target is not, since no IR was identified.
-    expect(view.actions.map(({ id }) => id)).toEqual([
-      'retry:START_CODE',
-      'jump:firstPhase',
-    ]);
-    // PBRT-52: CODE exposes only its declared phase outcome, IR, commit, and
-    // evaluated revision. The initial player failed before accepting any, so
-    // the projection is empty rather than leaking caller or player-authored
-    // context.
-    expect(view.context).toBeUndefined();
-
-    // A29-17 leg (c): a scripted player error mid-action settles `failed`
-    // with the normalized error while its effects stay visible in traces.
-    const failedReceipt = await runtime.apply!({
-      actionId: 'retry:START_CODE',
-      key: 'code-k1',
-      signal: sigOf(),
-    });
-    expect(failedReceipt.disposition).toBe('failed');
-    expect(
-      failedReceipt.disposition === 'failed'
-        ? failedReceipt.error.message
-        : undefined,
-    ).toBe('coder is down again');
-    expect(playerCalls).toHaveLength(2);
-
-    // A29-17 leg (a): the advertised retry from failed settles `executed`
-    // with the run result.
-    const executedReceipt = await runtime.apply!({
-      actionId: 'retry:START_CODE',
-      key: 'code-k2',
-      signal: sigOf(),
-    });
-    expect(executedReceipt.disposition).toBe('executed');
-    expect(
-      executedReceipt.disposition === 'executed'
-        ? executedReceipt.run
-        : undefined,
-    ).toMatchObject({
-      outcome: 'quiescent',
-      state: { stateId: 'awaitBossReply' },
-    });
-    expect(playerCalls).toHaveLength(3);
-
-    // The executed action parked the real machine on its pending Boss
-    // question, surfaced with its stable id; no retry outside failed.
-    const parkedView = runtime.describe!();
-    expect(parkedView.pendingQuestions).toEqual([
-      {
-        questionId: 'firstPhase',
-        asker: { kind: 'role', roleId: 'coder' },
-        question: 'Which repo should I touch?',
-        sourceItem: 'CODE-1',
-      },
-    ]);
-    expect(
-      parkedView.actions.some(({ id }) => id.startsWith('retry:')),
-    ).toBe(false);
-
-    // A29-17 leg (b): the same actionId re-applied after the state moved on
-    // settles `rejected` before any effect — snapshot unchanged, zero
-    // player calls.
-    const machineBefore = runtime.exportSnapshot!()!.machine;
-    const rejectedReceipt = await runtime.apply!({
-      actionId: 'retry:START_CODE',
-      key: 'code-k3',
-      signal: sigOf(),
-    });
-    expect(rejectedReceipt).toEqual({
-      disposition: 'rejected',
-      reason: 'action "retry:START_CODE" is not currently advertised',
-    });
-    expect(runtime.exportSnapshot!()!.machine).toEqual(machineBefore);
-    expect(playerCalls).toHaveLength(3);
-
-    // A29-17 leg (d): the repeated idempotency key returns the recorded
-    // receipt with exactly one execution in total and no new trace pair.
-    const pairsBeforeReplay = applyTraces(telemetry);
-    const replayed = await runtime.apply!({
-      actionId: 'retry:START_CODE',
-      key: 'code-k2',
-      signal: sigOf(),
-    });
-    expect(replayed).toEqual(executedReceipt);
-    expect(playerCalls).toHaveLength(3);
-
-    const pairs = applyTraces(telemetry);
-    expect(pairs).toHaveLength(pairsBeforeReplay.length);
-    expect(pairs.map(({ type }) => type)).toEqual([
-      'apply.started',
-      'apply.finished',
-      'apply.started',
-      'apply.finished',
-      'apply.started',
-      'apply.finished',
-    ]);
-    expect(pairs.map(({ callId }) => callId)).toEqual([
-      'apply-1',
-      'apply-1',
-      'apply-2',
-      'apply-2',
-      'apply-3',
-      'apply-3',
-    ]);
-    expect(pairs[0].payload).toMatchObject({
-      actionId: 'retry:START_CODE',
-      key: 'code-k1',
-      stateId: 'failed',
-    });
-    expect(pairs[1].payload).toMatchObject({
-      disposition: 'failed',
-      error: { message: 'coder is down again' },
-    });
-    expect(pairs[3].payload).toMatchObject({ disposition: 'executed' });
-    expect(pairs[4].payload).toMatchObject({ stateId: 'awaitBossReply' });
-    expect(pairs[5].payload).toMatchObject({
-      disposition: 'rejected',
-      reason: 'action "retry:START_CODE" is not currently advertised',
-    });
-    // The player call executed by apply-1 traces inside that boundary.
-    const applyTurnIds = new Set(
-      pairs
-        .map(({ turnId }) => turnId)
-        .filter((turnId): turnId is number => turnId !== undefined),
-    );
-    const playerStarts = playbookTraces(telemetry).filter(
-      (event) => event.type === 'player.call.started',
-    );
-    expect(
-      playerStarts.filter(
-        ({ turnId }) => turnId !== undefined && applyTurnIds.has(turnId),
-      ),
-    ).toHaveLength(2);
-    await runtime.dispose();
-  });
-
   it.each([true, false])('labels a guarded BOSS_INTERRUPT retry from its recorded targetId (checkpoint=%s)', async (checkpoint) => {
     const interruptMachine = createMachine({
       id: 'interrupt-retry',
@@ -10131,7 +8098,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       checkpoint ? interruptMachine : eventOnlyMachine(interruptMachine as any),
       {
         label: 'interrupt-retry',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: () => ({}),
         roleStates: {
           secondRoute: { role: 'coder', label: 'secondRoute state' },
@@ -10141,7 +8108,6 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
             secondRoute: {
               done: {
                 fields: {},
-                repositoryDisposition: 'unchanged',
               },
             },
           },
@@ -10157,14 +8123,14 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
         '{"type":"BOSS_INTERRUPT","targetId":"secondRoute"}',
     });
     const runtime = createInterruptRuntime(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     await runtime.init(makeSession(ports));
 
     const failed = await runtime.handleBossInput(turn('take the second route'));
     expect(failed.outcome).toBe('failed');
     expect(runtime.describe!().actions).toEqual(checkpoint ? [{
-      id: 'retry:step', label: 'Retry: secondRoute state', standing: 'ready',
+      id: 'retry:step', label: `${NEW_CONVERSATION_RETRY}: secondRoute state`,
     }] : []);
     await runtime.dispose();
   });
@@ -10179,15 +8145,11 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(() =>
       createXStatePlaybookRuntime(decideMachine, {
         label: 'decide-control',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
         outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
       }),
-    ).toThrow('decide-control roleStates must be supplied for schema 3');
-    expect(createDecidePlaybookRuntime.compat).toEqual({
-      artifactSchema: 3,
-      runtimeAbi: RUNTIME_ABI,
-    });
+    ).toThrow('decide-control roleStates must be supplied');
     const malformedMachine = createMachine({
       id: 'malformed',
       initial: 'pair',
@@ -10230,7 +8192,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(() =>
       createXStatePlaybookRuntime(malformedMachine, {
         label: 'malformed-control',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
         roleStates: {},
         outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
@@ -10258,7 +8220,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(() =>
       createXStatePlaybookRuntime(compoundMachine, {
         label: 'compound-control',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
         entryEvent: { type: 'START', textField: 'task' },
         roleStates: {},
@@ -10283,7 +8245,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(() =>
       createXStatePlaybookRuntime(splitIdentityMachine, {
         label: 'split-control',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
         entryEvent: { type: 'START', textField: 'task' },
         roleStates: {},
@@ -10309,7 +8271,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(() =>
       createXStatePlaybookRuntime(missingIdentityMachine, {
         label: 'missing-control',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
         entryEvent: { type: 'START', textField: 'task' },
         roleStates: {},
@@ -10330,7 +8292,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(() =>
       createXStatePlaybookRuntime(machine, {
         label: 'zero-control',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
         roleStates: {},
         outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
@@ -10363,12 +8325,12 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     });
     const runtime = createXStatePlaybookRuntime(machine, {
       label: 'bare-control',
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
       snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
       entryEvent: { type: 'START', textField: 'task' },
       roleStates: {},
       outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-    })(governedRuntimeConstruction({}, 'factory-test'));
+    })({});
     const { ports } = makeRecordingPorts();
     await runtime.init(makeSession(ports));
     const idle = await runtime.handleBossInput(turn(''));
@@ -10414,11 +8376,11 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     });
     const runtime = createXStatePlaybookRuntime(machine, {
       label: 'boom-init',
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
       snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
       roleStates: {},
       outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-    })(governedRuntimeConstruction({}, 'factory-test'));
+    })({});
     await expect(runtime.init(makeSession(ports))).rejects.toBe(boom);
     expect(traces.map(({ type }) => type)).toContain('session.disposed');
     // The failed binding is cleared; a fresh init succeeds.
@@ -10476,14 +8438,14 @@ describe('action labels never fall back to an identifier (PBRT-52)', () => {
     });
     const createJump = createXStatePlaybookRuntime(jumpMachine, {
       label: 'jump',
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
       snapshotOptions: () => ({}),
       roleStates: {},
       outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
     });
     const { ports } = makeRecordingPorts();
     const runtime = createJump(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     await runtime.init(makeSession(ports));
 
@@ -10494,7 +8456,7 @@ describe('action labels never fall back to an identifier (PBRT-52)', () => {
     );
     const view = runtime.describe!();
     expect(view.actions).toEqual([
-      { id: 'jump:described', label: 'Resume from: described state', standing: 'ready' },
+      { id: 'jump:described', label: 'Resume from: described state' },
     ]);
     await runtime.dispose();
   });
@@ -10518,7 +8480,7 @@ describe('action labels never fall back to an identifier (PBRT-52)', () => {
     });
     const createRetry = createXStatePlaybookRuntime(retryMachine, {
       label: 'retry',
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
       snapshotOptions: () => ({}),
       roleStates: {},
       entryEvent: { type: 'START', textField: 'task' },
@@ -10526,7 +8488,7 @@ describe('action labels never fall back to an identifier (PBRT-52)', () => {
     });
     const { ports } = makeRecordingPorts();
     const runtime = createRetry(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     await runtime.init(makeSession(ports));
     await runtime.handleBossInput(turn('do the thing'));
@@ -10535,167 +8497,6 @@ describe('action labels never fall back to an identifier (PBRT-52)', () => {
     expect(view.state.stateId).toBe('failed');
     expect(view.actions).toEqual([]);
     await runtime.dispose();
-  });
-});
-
-describe('pre-existing changes in an effect-authorized prompt (DR-062)', () => {
-  const PRE_EXISTING_RULE =
-    "> Leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.";
-
-  const fileIdentity = (content: string) =>
-    Object.freeze({ kind: 'file', mode: '100644', content });
-
-  // The porcelain-v2 record shapes the repository observer projects: `xy`
-  // carries the index state first and the worktree state second.
-  const stagedEntry = () =>
-    Object.freeze({
-      kind: 'ordinary',
-      xy: 'M.',
-      submodule: 'N...',
-      headMode: '100644',
-      indexMode: '100644',
-      worktreeMode: '100644',
-      headOid: '1'.repeat(40),
-      indexOid: '2'.repeat(40),
-    });
-
-  const modifiedEntry = (content: string) =>
-    Object.freeze({
-      kind: 'ordinary',
-      xy: '.M',
-      submodule: 'N...',
-      headMode: '100644',
-      indexMode: '100644',
-      worktreeMode: '100644',
-      headOid: '1'.repeat(40),
-      indexOid: '1'.repeat(40),
-      worktree: fileIdentity(content),
-    });
-
-  const untrackedEntry = (content: string) =>
-    Object.freeze({ kind: 'untracked', worktree: fileIdentity(content) });
-
-  const observationWith = (
-    projection: Readonly<Record<string, unknown>>,
-  ): PlaybookRepositoryObservation =>
-    Object.freeze({
-      ...CODE_EFFECT_OBSERVATION,
-      projection: Object.freeze(projection),
-      projectionDigest: `sha256:${createHash('sha256')
-        .update(JSON.stringify(projection))
-        .digest('hex')}`,
-    }) as unknown as PlaybookRepositoryObservation;
-
-  async function firstCoderPrompt(
-    baselineObservation: PlaybookRepositoryObservation,
-  ): Promise<string> {
-    const { ports, telemetry } = makeRecordingPorts({
-      callPlayer: async () => ({
-        status: 'ok',
-        finalText: 'Implemented and verified.',
-      }),
-      callJudge: async () => '{"guard":"directCommit"}',
-      callPlaybook: async () => ({
-        state: 'suspended',
-        childSessionId: 'review-suspended',
-      }),
-    });
-    const runtime = createCodePlaybookRuntime(
-      codeRuntimeConstruction(['one-descendant-commit'], baselineObservation),
-    );
-    await runtime.init(makeCodeSession(ports));
-    await runtime.handleBossInput(turn('Fix it.'));
-    const started = telemetry
-      .map(({ payload }) => payload as PlaybookTraceEvent)
-      .find(({ type }) => type === 'player.call.started');
-    await runtime.dispose();
-    const prompt = (started?.payload as { prompt?: string } | undefined)
-      ?.prompt;
-    if (typeof prompt !== 'string') {
-      throw new Error('expected a recorded player.call.started prompt');
-    }
-    return prompt;
-  }
-
-  it('ends an effect-authorized call prompt with the baseline block', async () => {
-    const prompt = await firstCoderPrompt(
-      observationWith({
-        'src/staged.ts': stagedEntry(),
-        'src/modified.ts': modifiedEntry('work in progress'),
-        'notes/seed.md': untrackedEntry('seed'),
-      }),
-    );
-
-    expect(prompt).toContain('Fix it.');
-    expect(prompt.endsWith(`\n\n${[
-      '> Uncommitted changes present before this call, belonging to the Boss:',
-      '> - staged: src/staged.ts',
-      '> - modified: src/modified.ts',
-      '> - untracked: notes/seed.md',
-      PRE_EXISTING_RULE,
-    ].join('\n')}`)).toBe(true);
-  });
-
-  it('adds nothing for an empty baseline projection', async () => {
-    const prompt = await firstCoderPrompt(CODE_EFFECT_OBSERVATION);
-    expect(prompt).not.toContain('Uncommitted changes present before this call');
-  });
-
-  it('names 40 paths and the remainder count for a larger baseline', async () => {
-    const projection: Record<string, unknown> = {};
-    for (let index = 0; index < 5; index += 1) {
-      projection[`staged/${String(index).padStart(2, '0')}.ts`] = stagedEntry();
-    }
-    for (let index = 0; index < 40; index += 1) {
-      projection[`work/${String(index).padStart(2, '0')}.ts`] =
-        modifiedEntry(`draft ${index}`);
-    }
-    const prompt = await firstCoderPrompt(observationWith(projection));
-
-    const block = prompt.slice(
-      prompt.indexOf('> Uncommitted changes present before this call'),
-    );
-    const lines = block.split('\n');
-    expect(lines).toHaveLength(4);
-    expect(lines[1]).toBe(
-      `> - staged: ${Array.from({ length: 5 }, (_value, index) =>
-        `staged/${String(index).padStart(2, '0')}.ts`,
-      ).join(', ')}`,
-    );
-    expect(lines[2]).toBe(
-      `> - modified: ${Array.from({ length: 35 }, (_value, index) =>
-        `work/${String(index).padStart(2, '0')}.ts`,
-      ).join(', ')}, … and 5 more`,
-    );
-    expect(lines[3]).toBe(PRE_EXISTING_RULE);
-    expect(block).not.toContain('work/35.ts');
-  });
-
-  it('adds nothing to a call declared exclusively unchanged', async () => {
-    const prompts: string[] = [];
-    const { ports } = makeRecordingPorts({
-      callPlayer: async (_role, prompt) => {
-        prompts.push(prompt);
-        return { status: 'ok', finalText: '{"summary":"done"}' };
-      },
-      callJudge: async () => '{"outcome":"implemented","summary":"done"}',
-    });
-    const runtime = createWorkflowRuntime(
-      {},
-      emptyPlaybookEffectLedger(),
-      observationWith({
-        'src/modified.ts': modifiedEntry('work in progress'),
-        'notes/seed.md': untrackedEntry('seed'),
-      }),
-    );
-    await runtime.init(makeSession(ports));
-    await runtime.handleBossInput(turn('do the thing'));
-    await runtime.dispose();
-
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).not.toContain(
-      'Uncommitted changes present before this call',
-    );
   });
 });
 
@@ -10756,8 +8557,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
         throw rejection;
       },
     });
-    const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-    await runtime.init(makeCodeSession(ports));
+    const runtime = createWorkflowRuntime({});
+    await runtime.init(makeSession(ports));
     // A thrown port is a control-plane error, so the boundary rejects rather
     // than settling; the cause travels on the error either way.
     const failure = await runtime
@@ -10779,8 +8580,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
     const { ports, telemetry, statuses } = makeRecordingPorts({
       callPlayer: async () => ({ status: 'error', error: 'coder refused' }),
     });
-    const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-    await runtime.init(makeCodeSession(ports));
+    const runtime = createWorkflowRuntime({});
+    await runtime.init(makeSession(ports));
     const run = await runtime.handleBossInput(turn('add a button'));
 
     const cause: Cause = {
@@ -10814,10 +8615,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
         throw thrown;
       },
     });
-    const runtime = createCodePlaybookRuntime(
-      codeRuntimeConstruction(['one-descendant-commit']),
-    );
-    await runtime.init(makeCodeSession(ports));
+    const runtime = createWorkflowRuntime({});
+    await runtime.init(makeSession(ports));
     const run = await runtime.handleBossInput(turn('add a button'));
 
     const cause: Cause = {
@@ -10836,30 +8635,6 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
       playbookTraces(telemetry).findLast(({ type }) => type === 'judge.call.finished')
         ?.payload,
     ).toMatchObject({ status: 'error', error: { message } });
-    await runtime.dispose();
-  });
-
-  it('reads a governed disposition mismatch from the receipt the host proved', async () => {
-    const { ports, telemetry, statuses } = makeRecordingPorts({
-      callPlayer: async () => ({ status: 'ok', finalText: 'Implemented it.' }),
-      // The arm claims a commit; the host's receipt proves none was made.
-      callJudge: async () => '{"guard":"directCommit"}',
-    });
-    const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-    await runtime.init(makeCodeSession(ports));
-    const run = await runtime.handleBossInput(turn('add a button'));
-
-    const published = publishedCauses(runtime, telemetry, statuses, run);
-    expect(published.transition).toMatchObject({
-      code: 'commit-missing',
-      evidence: {
-        required: 'one-descendant-commit',
-        observed: 'unchanged',
-        baselineHead: CODE_EFFECT_OBSERVATION.head,
-        afterHead: CODE_EFFECT_OBSERVATION.head,
-        paths: { uncommitted: [] },
-      },
-    });
     await runtime.dispose();
   });
 
@@ -10920,8 +8695,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
         throw controller.signal.reason;
       },
     });
-    const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-    await runtime.init(makeCodeSession(ports));
+    const runtime = createWorkflowRuntime({});
+    await runtime.init(makeSession(ports));
     const run = await runtime.handleBossInput({
       text: 'add a button',
       signal: controller.signal,
@@ -10941,8 +8716,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
     const { ports, telemetry, statuses } = makeRecordingPorts({
       callPlayer: async () => ({ status: 'aborted' }),
     });
-    const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-    await runtime.init(makeCodeSession(ports));
+    const runtime = createWorkflowRuntime({});
+    await runtime.init(makeSession(ports));
     const run = await runtime.handleBossInput(turn('add a button'));
 
     expect(run.outcome).toBe('failed');
@@ -10984,60 +8759,34 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
     await runtime.dispose();
   });
 
+  const compiledCaptainWithoutDecision = () =>
+    createCompiledCaptainRuntime({
+      enabledPlaybooks: [],
+      controller: {
+        submit: async () => {
+          throw new Error('no decision was made to submit');
+        },
+      },
+    });
+
   it("names an aborted Captain result at the compiled Captain's own decision an abort rather than a defect", async () => {
-    let submissions = 0;
     const { ports, telemetry, statuses } = makeRecordingPorts({
       callCaptain: async () => ({
         status: 'aborted',
         error: 'aborted by the Boss',
       }),
     });
-    const runtime = createCaptainPlaybookRuntime({
-      enabledPlaybooks: [],
-      controller: {
-        submit: async () => {
-          submissions += 1;
-          throw new Error('no decision was made to submit');
-        },
-      },
-    });
+    const runtime = compiledCaptainWithoutDecision();
     await runtime.init({ ...makeSession(ports), playbookId: 'captain' });
     const run = await runtime.handleBossInput(turn('how is it going?'));
 
-    expect(submissions).toBe(0);
     expect(run.outcome).toBe('failed');
     expect(run.state.stateId).toBe('failed');
     expect('error' in run ? run.error?.message : undefined).toBe(
       'aborted by the Boss',
     );
-    expect(
-      telemetry
-        .filter(({ topic }) => topic === 'playbook.trace')
-        .map(({ payload }) => payload as PlaybookTraceEvent)
-        .filter(({ type }) => type === 'fsm.transition')
-        .map(({ payload }) => payload as { from?: string; to?: string })
-        .at(-1),
-    ).toMatchObject({ from: 'deciding', to: 'failed' });
     const cause: Cause = { code: 'aborted', evidence: {} };
-    // The compiled Captain schedules its own `◆ failed` status line in place
-    // of the factory's `◆ workflow failed` one.
-    const { view, transition, settled, run: result } = publishedCauses(
-      runtime,
-      telemetry,
-      statuses,
-      run,
-    );
-    const failedStatus = statuses.findLast(
-      ({ message }) => message === '◆ failed',
-    );
-    expect({
-      view,
-      status: (failedStatus?.data as { lastError?: { cause?: Cause } })
-        ?.lastError?.cause,
-      transition,
-      settled,
-      run: result,
-    }).toEqual({
+    expect(publishedCauses(runtime, telemetry, statuses, run)).toEqual({
       view: cause,
       status: cause,
       transition: cause,
@@ -11056,7 +8805,6 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
     'names a turn aborted at %s an abort when the host then %s',
     async (_place, _settlement, fixture, settle) => {
       const controller = new AbortController();
-      let submissions = 0;
       const { ports, telemetry, statuses } = makeRecordingPorts({
         callCaptain: async () => {
           controller.abort(new Error('aborted by the Boss'));
@@ -11067,15 +8815,7 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
       const runtime =
         fixture === 'direct'
           ? createCaptainRuntime({})
-          : createCaptainPlaybookRuntime({
-              enabledPlaybooks: [],
-              controller: {
-                submit: async () => {
-                  submissions += 1;
-                  throw new Error('no decision was made to submit');
-                },
-              },
-            });
+          : compiledCaptainWithoutDecision();
       await runtime.init(
         fixture === 'direct'
           ? makeSession(ports)
@@ -11086,7 +8826,6 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
         signal: controller.signal,
       });
 
-      expect(submissions).toBe(0);
       expect(run.outcome).toBe('aborted');
       expect(run.state.stateId).toBe('failed');
       const traces = telemetry
@@ -11097,28 +8836,14 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
           .filter(({ type }) => type === 'fsm.transition')
           .map(({ payload }) => payload as { from?: string; to?: string })
           .at(-1),
-      ).toMatchObject(
-        fixture === 'direct'
-          ? { to: 'failed' }
-          : { from: 'deciding', to: 'failed' },
-      );
+      ).toMatchObject({ to: 'failed' });
       expect(
         traces
           .filter(({ type }) => type === 'captain.call.finished')
           .map(({ payload }) => (payload as { status?: string }).status),
       ).toEqual(['aborted']);
       const cause: Cause = { code: 'aborted', evidence: {} };
-      const published = publishedCauses(runtime, telemetry, statuses, run);
-      // The compiled Captain schedules its own `◆ failed` status line in place
-      // of the factory's `◆ workflow failed` one.
-      const status =
-        fixture === 'direct'
-          ? published.status
-          : (
-              statuses.findLast(({ message }) => message === '◆ failed')
-                ?.data as { lastError?: { cause?: Cause } } | undefined
-            )?.lastError?.cause;
-      expect({ ...published, status }).toEqual({
+      expect(publishedCauses(runtime, telemetry, statuses, run)).toEqual({
         view: cause,
         status: cause,
         transition: cause,
@@ -11234,8 +8959,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
           }
         },
       };
-      const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-      await runtime.init(makeCodeSession(ports));
+      const runtime = createWorkflowRuntime({});
+      await runtime.init(makeSession(ports));
       const run = await runtime.handleBossInput({
         text: 'add a button',
         signal: controller.signal,
@@ -11398,8 +9123,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
           throw rejection;
         },
       });
-      const runtime = createCodePlaybookRuntime(codeRuntimeConstruction());
-      await runtime.init(makeCodeSession(ports));
+      const runtime = createWorkflowRuntime({});
+      await runtime.init(makeSession(ports));
       await runtime.handleBossInput(turn('add a button')).catch(() => undefined);
       const cause: Cause = {
         code: 'player-failed',
@@ -11423,15 +9148,8 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
       ).toEqual(cause);
       await runtime.dispose();
 
-      const restored = createCodePlaybookRuntime(
-        governedRuntimeConstruction(
-          {},
-          'code',
-          [],
-          snapshot.effectLedger,
-        ) as unknown as Parameters<typeof createCodePlaybookRuntime>[0],
-      );
-      await restored.restore!(makeCodeSession(ports), snapshot);
+      const restored = createWorkflowRuntime({});
+      await restored.restore!(makeSession(ports), snapshot);
       expect(restored.describe!().lastError?.cause).toEqual(cause);
       await restored.dispose();
     },
@@ -11459,11 +9177,9 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
       }),
       workflowSpec,
     );
-    const createRecordingRuntime = (
-      ledger: PlaybookEffectLedger = emptyPlaybookEffectLedger(),
-    ) =>
+    const createRecordingRuntime = () =>
       createRecordingRuntimeFactory(
-        governedRuntimeConstruction({}, 'factory-test', [], ledger),
+        {},
       );
 
     const everySurface = (
@@ -11498,7 +9214,7 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
     ): Promise<void> {
       const snapshot = runtime.exportSnapshot!()!;
       await runtime.dispose();
-      const restored = createRecordingRuntime(snapshot.effectLedger);
+      const restored = createRecordingRuntime();
       await restored.restore!(session, snapshot);
       expect(restored.describe!().lastError?.cause).toEqual(cause);
       await restored.dispose();
@@ -11655,13 +9371,13 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
             : { name: 'Error', message: String(event.error) },
       });
       const runtime = createXStatePlaybookRuntime(createMachine(nestedConfig), {
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: () => ({}),
         roleStates: {},
         machineInput: () => ({}),
         entryEvent: { type: 'GO', textField: 'request' },
         outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-      })(governedRuntimeConstruction({}, 'factory-test'));
+      })({});
       const childCause: Cause = {
         code: 'player-failed',
         evidence: {
@@ -11718,8 +9434,7 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
 // DR-067: the parallel profile over a synthetic two-region machine of the
 // shape gears2fsm compiles — each region one player-invoking working leaf,
 // one branch-local Boss-reply wait, and one final leaf, joined by the
-// parent's onDone — under a host double whose ledger enforces the real
-// cohort invariant on every write.
+// parent's onDone.
 // ---------------------------------------------------------------------------
 
 type PairRole = 'alpha' | 'beta';
@@ -11929,17 +9644,15 @@ const pairMachine = createMachine({
 const PAIR_OUTCOMES = {
   proposed: {
     fields: { proposal: 'presentation' },
-    repositoryDisposition: 'unchanged',
   },
   needsBossReply: {
     fields: { question: 'presentation' },
-    repositoryDisposition: 'unchanged',
   },
 } as const;
 
 const pairSpec: XStatePlaybookRuntimeSpec<Record<string, never>> = {
   label: 'PAIR',
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
   entryEvent: { type: 'START', textField: 'task', contextField: 'task' },
   roleStates: {
@@ -11954,261 +9667,6 @@ const pairSpec: XStatePlaybookRuntimeSpec<Record<string, never>> = {
 };
 
 const createPairRuntimeFactory = createXStatePlaybookRuntime(pairMachine, pairSpec);
-
-interface CohortHostOptions {
-  readonly concurrentRoleSets?: readonly (readonly string[])[];
-  readonly withoutRunCohort?: boolean;
-  /**
-   * What the host's repository check found at the end of the n-th exclusive
-   * exchange, with its receipt; omitted, the exchange left the repository
-   * unchanged and no check is reported.
-   */
-  readonly exclusiveCheck?: (
-    exchange: number,
-  ) =>
-    | { readonly check: 'passed' | 'failed'; readonly receipt: PlaybookRepositoryReceipt }
-    | undefined;
-}
-
-/**
- * A host double with one repository claim per cohort, like the real host:
- * it starts every member boundary together, runs the operations
- * concurrently, completes each member through its own callback, and writes
- * one replacement batch. Its ledger runs the real validation — the cohort
- * invariant included — on every write.
- */
-function cohortHost(options: CohortHostOptions = {}) {
-  let ledger = emptyPlaybookEffectLedger();
-  const writes: PlaybookEffectLedgerCommandBatch[] = [];
-  const cohortCalls: Array<{
-    readonly roleIds: readonly string[];
-    readonly dispositionsByRole: unknown;
-  }> = [];
-  const exclusiveCalls: string[] = [];
-  const attemptIdsByTurn = new Map<number, string>();
-  let cohortSequence = 0;
-  const baseline = CODE_EFFECT_OBSERVATION;
-  const identity = { worktree: '/repo', gitDir: '/repo/.git' };
-  const receipt: PlaybookRepositoryReceipt = {
-    classification: 'unchanged',
-    baseline,
-    after: baseline,
-  };
-  const attemptFor = (turnId: number): string => {
-    let attemptId = attemptIdsByTurn.get(turnId);
-    if (attemptId === undefined) {
-      attemptId = `71000000-0000-4000-8000-${String(attemptIdsByTurn.size + 1).padStart(12, '0')}`;
-      attemptIdsByTurn.set(turnId, attemptId);
-    }
-    return attemptId;
-  };
-  const start = (
-    seeds: readonly Record<string, unknown>[],
-    cohortId?: string,
-  ): PlaybookEffectBoundary[] => {
-    const started = seeds.map(
-      (seed, index) =>
-        ({
-          sequence: ledger.boundaries.length + index + 1,
-          ...seed,
-          attemptId: attemptFor(seed.turnId as number),
-          attemptNumber: 1,
-          playbookId: 'factory-test',
-          canonicalWorktree: identity,
-          baseline,
-          ...(cohortId === undefined ? {} : { cohortId }),
-        }) as unknown as PlaybookEffectBoundary,
-    );
-    ledger = assertPlaybookEffectLedger({
-      ...ledger,
-      revision: ledger.revision + 1,
-      boundaries: [...ledger.boundaries, ...started],
-    });
-    return started;
-  };
-  const complete = (
-    started: readonly PlaybookEffectBoundary[],
-    evidence: readonly {
-      readonly finalText?: string;
-      readonly semanticCandidate?: unknown;
-    }[],
-    found: { readonly check: 'passed' | 'failed'; readonly receipt: PlaybookRepositoryReceipt } = {
-      check: 'passed',
-      receipt,
-    },
-    reportCheck = false,
-  ): void => {
-    ledger = assertPlaybookEffectLedger({
-      ...ledger,
-      revision: ledger.revision + 1,
-      boundaries: ledger.boundaries.map((boundary) => {
-        const index = started.findIndex(
-          ({ boundaryId }) => boundaryId === boundary.boundaryId,
-        );
-        if (index < 0) return boundary;
-        const completion = evidence[index]!;
-        return {
-          ...boundary,
-          after: found.receipt.after ?? baseline,
-          physicalReceipt: found.receipt,
-          ...(reportCheck ? { check: found.check } : {}),
-          ...(completion.finalText === undefined
-            ? {}
-            : { finalText: completion.finalText }),
-          ...(completion.semanticCandidate === undefined
-            ? {}
-            : {
-                semanticCandidate:
-                  completion.semanticCandidate as PlaybookEffectBoundary['semanticCandidate'],
-              }),
-        };
-      }),
-    });
-  };
-  const settle = async (
-    run: () => Promise<unknown>,
-  ): Promise<
-    | { readonly status: 'fulfilled'; readonly value: unknown }
-    | { readonly status: 'rejected'; readonly reason: unknown }
-  > => {
-    try {
-      return { status: 'fulfilled', value: await run() };
-    } catch (reason) {
-      return { status: 'rejected', reason };
-    }
-  };
-  const repository: Record<string, unknown> = {
-    runExclusive: async (exclusive: any) => {
-      exclusiveCalls.push(exclusive.effectBoundary.sourceStateId);
-      const found = options.exclusiveCheck?.(exclusiveCalls.length);
-      const exchangeReceipt = found?.receipt ?? receipt;
-      const [started] = start([exclusive.effectBoundary]);
-      const operation = await settle(() =>
-        exclusive.operation({ baseline, identity }),
-      );
-      const evidence = await exclusive.completeEffectBoundary({
-        boundary: started,
-        operation,
-        receipt: exchangeReceipt,
-        outcomeReceipt: exchangeReceipt,
-        ...(found === undefined ? {} : { check: found.check }),
-      });
-      complete([started!], [evidence], found, found !== undefined);
-      return { operation, receipt: exchangeReceipt, effectLedger: ledger };
-    },
-    runDeferred: async () => {
-      throw new Error('deferred continuation is outside this test');
-    },
-  };
-  if (options.withoutRunCohort !== true) {
-    repository.runCohort = async (cohort: any) => {
-      const roleIds = [...cohort.roleIds] as string[];
-      cohortCalls.push({
-        roleIds,
-        dispositionsByRole: cohort.dispositionsByRole,
-      });
-      const cohortId = `72000000-0000-4000-8000-${String(++cohortSequence).padStart(12, '0')}`;
-      const started = start(
-        roleIds.map((roleId) => cohort.effectBoundaries[roleId]),
-        cohortId,
-      );
-      const operations = await Promise.all(
-        roleIds.map((roleId) =>
-          settle(() =>
-            Promise.resolve().then(() =>
-              cohort.operations[roleId]({
-                baseline,
-                identity,
-                invocationId: cohort.invocationId,
-                roleId,
-              }),
-            ),
-          ),
-        ),
-      );
-      const completions = await Promise.allSettled(
-        roleIds.map((roleId, index) =>
-          cohort.completeEffectBoundary({
-            boundary: ledger.boundaries.find(
-              ({ boundaryId }) => boundaryId === started[index]!.boundaryId,
-            ),
-            operation: operations[index],
-            receipt,
-            outcomeReceipt: receipt,
-            roleId,
-          }),
-        ),
-      );
-      const rejected = completions.find(
-        (completion) => completion.status === 'rejected',
-      );
-      if (rejected !== undefined) throw rejected.reason;
-      complete(
-        started,
-        completions.map((completion) =>
-          completion.status === 'fulfilled' ? completion.value : {},
-        ),
-      );
-      return {
-        baseline,
-        invocationId: cohort.invocationId,
-        operations: Object.fromEntries(
-          roleIds.map((roleId, index) => [roleId, operations[index]]),
-        ),
-        receipts: Object.fromEntries(roleIds.map((roleId) => [roleId, receipt])),
-        effectLedger: ledger,
-      };
-    };
-  }
-  const construction = {
-    configuredOptions: {},
-    hostCapabilities: {
-      ...(options.concurrentRoleSets === undefined
-        ? {}
-        : { authority: { concurrentRoleSets: options.concurrentRoleSets } }),
-      repository,
-      effectLedger: {
-        snapshot: () => ledger,
-        writeAhead: async (
-          commands: PlaybookEffectLedgerCommandBatch,
-        ): Promise<PlaybookEffectLedger> => {
-          writes.push(commands);
-          const boundaries = [...ledger.boundaries];
-          for (const command of commands) {
-            if (command.kind !== 'replace-boundaries') {
-              throw new Error(`cohort host does not support ${command.kind}`);
-            }
-            for (const { expected, next } of command.replacements) {
-              const index = boundaries.findIndex(
-                ({ boundaryId }) => boundaryId === expected.boundaryId,
-              );
-              if (
-                index < 0 ||
-                JSON.stringify(boundaries[index]) !== JSON.stringify(expected)
-              ) {
-                throw new Error('cohort host boundary replacement is stale');
-              }
-              boundaries[index] = next;
-            }
-          }
-          ledger = assertPlaybookEffectLedger({
-            ...ledger,
-            revision: ledger.revision + 1,
-            boundaries,
-          });
-          return ledger;
-        },
-      },
-    },
-  } as unknown as XStatePlaybookRuntimeConstruction<Record<string, never>, object>;
-  return {
-    construction,
-    cohortCalls,
-    exclusiveCalls,
-    writes,
-    ledger: () => ledger,
-  };
-}
 
 const PAIR_CLASSIFIER = 'Classify the following Boss message';
 
@@ -12228,14 +9686,13 @@ function fsmStates(telemetry: readonly RecordedTelemetry[]) {
 describe('parallel profile over the shared factory (DR-067)', () => {
   it('accepts the compiled parallel shape, derives its resume targets, and omits adoption', async () => {
     expect(createPairRuntimeFactory.compat).toEqual({
-      artifactSchema: 3,
+      artifactSchema: 4,
       runtimeAbi: RUNTIME_ABI,
     });
     expect(resumableStateIdsFromMachine(pairMachine)).toEqual(
       new Set(['askAlpha', 'askBeta']),
     );
-    const host = cohortHost({ concurrentRoleSets: [['alpha', 'beta']] });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     expect(runtime.adopt).toBeUndefined();
     expect(typeof runtime.restore).toBe('function');
     expect(typeof runtime.exportSnapshot).toBe('function');
@@ -12286,23 +9743,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     );
   });
 
-  it('requires runCohort and the declared concurrent role set of the host', () => {
-    expect(() =>
-      createPairRuntimeFactory(cohortHost({ withoutRunCohort: true }).construction),
-    ).toThrow(
-      'PAIR schema-3 factory input hostCapabilities.repository must be an own data property exposing runExclusive, runCohort, and runDeferred',
-    );
-    expect(() =>
-      createPairRuntimeFactory(
-        cohortHost({ concurrentRoleSets: [['beta', 'alpha']] }).construction,
-      ),
-    ).toThrow(
-      'PAIR parallel state proposals roles [alpha, beta] are not a declared concurrent role set',
-    );
-  });
-
-  it('runs the entered working leaves as one all-unchanged cohort, adjudicated in serial and released in completion order', async () => {
-    const host = cohortHost({ concurrentRoleSets: [['alpha', 'beta']] });
+  it('runs the entered working leaves as one group, judged in serial and released in completion order', async () => {
     const results = {
       alpha: deferredValue<PlayerResult>(),
       beta: deferredValue<PlayerResult>(),
@@ -12329,11 +9770,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         return JSON.stringify({ guard: 'proposed' });
       },
     });
-    const preparePlayerEntry = vi.fn(async () => {});
-    const runtime = createPairRuntimeFactory({
-      ...host.construction,
-      hostCapabilities: { ...host.construction.hostCapabilities, preparePlayerEntry },
-    });
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     const running = runtime.handleBossInput(turn('Pick a cache design.'));
     await vi.waitFor(() => expect(activeCalls).toBe(2));
@@ -12346,20 +9783,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         proposals: { alpha: 'Alpha proposal', beta: 'Beta proposal' },
       },
     });
-    expect(preparePlayerEntry).not.toHaveBeenCalled();
     expect(maxActiveCalls).toBe(2);
     expect(maxActiveJudges).toBe(1);
-    expect(host.cohortCalls).toEqual([
-      {
-        roleIds: ['alpha', 'beta'],
-        dispositionsByRole: { alpha: ['unchanged'], beta: ['unchanged'] },
-      },
-    ]);
-    expect(host.exclusiveCalls).toEqual([]);
-    const members = host.ledger().boundaries;
-    expect(members).toHaveLength(2);
-    expect(new Set(members.map(({ cohortId }) => cohortId)).size).toBe(1);
-    expect(new Set(members.map(({ attemptId }) => attemptId)).size).toBe(1);
     // The member that finished first is released first: its region
     // completes in its own snapshot before its sibling's join.
     const firstComplete = fsmStates(telemetry)
@@ -12383,47 +9808,9 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
-  // playbook-runtime-37: each member's player-call trace pair names that
-  // member's own effect boundary.
-  it("names each cohort member's own boundary on both events of its player-call trace pair", async () => {
-    const host = cohortHost({ concurrentRoleSets: [['alpha', 'beta']] });
-    const { ports, telemetry } = makeRecordingPorts({
-      callPlayer: async (roleId) => ({
-        status: 'ok',
-        finalText: `${roleId} proposal`,
-      }),
-      callJudge: async () => JSON.stringify({ guard: 'proposed' }),
-    });
-    const runtime = createPairRuntimeFactory(host.construction);
-    await runtime.init(makeSession(ports));
-    await expect(
-      runtime.handleBossInput(turn('Pick a cache design.')),
-    ).resolves.toMatchObject({ outcome: 'terminal' });
-    const members = host.ledger().boundaries;
-    expect(members).toHaveLength(2);
-    expect(new Set(members.map(({ cohortId }) => cohortId)).size).toBe(1);
-    const boundaryByCallId = new Map(
-      members.map(({ callId, boundaryId }) => [callId, boundaryId]),
-    );
-    const traces = playbookTraces(telemetry);
-    for (const type of ['player.call.started', 'player.call.finished']) {
-      const pairs = traces.filter((event) => event.type === type);
-      expect(pairs).toHaveLength(2);
-      for (const event of pairs) {
-        const boundary = (event.payload as { boundary?: unknown }).boundary;
-        expect(boundary).toBeDefined();
-        expect(boundary).toBe(boundaryByCallId.get(event.callId!));
-      }
-      expect(
-        new Set(pairs.map(({ payload }) => (payload as { boundary?: unknown }).boundary)).size,
-      ).toBe(2);
-    }
-    await runtime.dispose();
-  });
-
-  it("spends one member's correction by rewriting every cohort member in one acknowledged batch", async () => {
-    const host = cohortHost();
+  it("corrects one member's judgment without another judgment of its sibling", async () => {
     let alphaJudgeCalls = 0;
+    let betaJudgeCalls = 0;
     const { ports } = makeRecordingPorts({
       callPlayer: async (roleId) => ({
         status: 'ok',
@@ -12434,44 +9821,20 @@ describe('parallel profile over the shared factory (DR-067)', () => {
           // A presentation-owned field is structurally invalid in a reply.
           return JSON.stringify({ guard: 'proposed', proposal: 'smuggled' });
         }
+        if (pairRoleOf(prompt) === 'beta') betaJudgeCalls += 1;
         return JSON.stringify({ guard: 'proposed' });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     await expect(
       runtime.handleBossInput(turn('Pick a cache design.')),
     ).resolves.toMatchObject({ outcome: 'terminal' });
-    expect(alphaJudgeCalls).toBe(2);
-    const spends = host.writes.filter((commands) =>
-      commands.some((command) => command.kind === 'replace-boundaries'),
-    );
-    expect(spends).toHaveLength(1);
-    const [spend] = spends[0]!;
-    if (spend?.kind !== 'replace-boundaries') throw new Error('no spend');
-    expect(spend.replacements.map(({ next }) => next.sourceStateId)).toEqual([
-      'askAlpha',
-      'askBeta',
-    ]);
-    for (const { next } of spend.replacements) {
-      expect(next.physicalReceipt?.classification).toBe('unchanged');
-    }
-    expect(
-      host
-        .ledger()
-        .boundaries.map(({ sourceStateId, correctionBudget }) => ({
-          sourceStateId,
-          correctionBudget,
-        })),
-    ).toEqual([
-      { sourceStateId: 'askAlpha', correctionBudget: { limit: 1, spent: true } },
-      { sourceStateId: 'askBeta', correctionBudget: { limit: 1, spent: false } },
-    ]);
+    expect({ alphaJudgeCalls, betaJudgeCalls }).toEqual({ alphaJudgeCalls: 2, betaJudgeCalls: 1 });
     await runtime.dispose();
   });
 
-  it('cancels the siblings of a failed member and fails the cohort with the cause decided first', async () => {
-    const host = cohortHost();
+  it('cancels the siblings of a failed member and fails the group with the cause decided first', async () => {
     let betaSignal: AbortSignal | undefined;
     const { ports, telemetry } = makeRecordingPorts({
       callPlayer: async (roleId, _prompt, signal) => {
@@ -12487,7 +9850,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     const run = await runtime.handleBossInput(turn('Pick a cache design.'));
     const cause = {
@@ -12504,7 +9867,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     });
     expect(betaSignal?.aborted).toBe(true);
     expect(runtime.describe!().lastError?.cause).toEqual(cause);
-    expect(host.cohortCalls).toHaveLength(1);
     const finishes = playbookTraces(telemetry).filter(
       ({ type }) => type === 'player.call.finished',
     );
@@ -12535,24 +9897,27 @@ describe('parallel profile over the shared factory (DR-067)', () => {
   // playbook-runtime-100: a member's rejected call cancels its sibling, whose
   // finish records `aborted`, and the turn fails with that member's cause on
   // the run result and the control view.
-  it("cancels the sibling of a member whose call rejects and fails the cohort with that member's cause", async () => {
-    const host = cohortHost();
+  it.each([
+    { name: 'the cancellation', shared: false, betaStatus: 'aborted' },
+    { name: "the member's own value", shared: true, betaStatus: 'error' },
+  ])("cancels the sibling of a member whose call rejects and fails the group with that member's cause, the sibling rejecting with $name", async ({ shared, betaStatus }) => {
+    const down = new Error('alpha transport down');
     let betaSignal: AbortSignal | undefined;
     const { ports, telemetry } = makeRecordingPorts({
       callPlayer: async (roleId, _prompt, signal) => {
         if (roleId === 'alpha') {
           await new Promise((resolve) => setTimeout(resolve, 1));
-          throw new Error('alpha transport down');
+          throw down;
         }
         betaSignal = signal;
         return await new Promise<PlayerResult>((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason), {
+          signal.addEventListener('abort', () => reject(shared ? down : signal.reason), {
             once: true,
           });
         });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     // A rejected port rejects the public turn with the original error, which
     // carries the member's cause; the machine settles in its failure state.
@@ -12571,7 +9936,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     expect(runtime.describe!().state.stateId).toBe('failed');
     expect(betaSignal?.aborted).toBe(true);
     expect(runtime.describe!().lastError?.cause).toEqual(cause);
-    expect(host.cohortCalls).toHaveLength(1);
     const finishes = playbookTraces(telemetry)
       .filter(({ type }) => type === 'player.call.finished')
       .map(({ payload }) => {
@@ -12580,23 +9944,142 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       });
     expect(finishes).toEqual([
       { roleId: 'alpha', status: 'error' },
-      { roleId: 'beta', status: 'aborted' },
+      { roleId: 'beta', status: betaStatus },
     ]);
+    expect(
+      playbookTraces(telemetry).findLast(({ type }) => type === 'fsm.transition')?.payload,
+    ).toMatchObject({ failedStateId: 'askAlpha', lastError: { cause } });
     await runtime.dispose();
   });
 
-  // call-continuation-17: each member is a call of its own until the cohort
-  // settles; a member's later exchange runs exclusively within its own
-  // allowance, may change nothing, and its outcome is delivered only once
-  // every member has one.
-  it('follows up a member read not yet exclusively within its own allowance and delivers every outcome once the cohort settles', async () => {
-    const host = cohortHost();
+  // playbook-runtime-91: the turn waits for a cancelled sibling whose port
+  // ignores its signal, and what that port returns late changes nothing.
+  it('holds the turn open for a cancelled sibling that ignores its signal and drops its late result', async () => {
+    const late = deferredValue<PlayerResult>();
+    let betaSignal: AbortSignal | undefined;
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        if (roleId === 'alpha') return { status: 'error', error: 'alpha refused' };
+        betaSignal = signal;
+        return await late.promise;
+      },
+    });
+    const runtime = createPairRuntimeFactory({});
+    await runtime.init(makeSession(ports));
+    let settled = false;
+    const running = runtime.handleBossInput(turn('Pick a cache design.')).finally(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(betaSignal?.aborted).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    late.resolve({ status: 'ok', finalText: 'Beta proposal', resumeToken: 'late-session' });
+    await expect(running).resolves.toMatchObject({
+      outcome: 'failed',
+      error: { message: 'alpha refused', cause: { code: 'player-failed' } },
+    });
+    expect(runtime.exportSnapshot!()!.roleResumeTokens).toEqual({});
+    await runtime.dispose();
+  });
+
+  // playbook-runtime-91: the sink that rejects a cancelled sibling's finish
+  // with that sibling's own cancellation reports no control failure.
+  it("forgives a trace sink that rejects with a sibling's cancellation", async () => {
+    let betaSignal: AbortSignal | undefined;
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        if (roleId === 'alpha') return { status: 'error', error: 'alpha refused' };
+        betaSignal = signal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      },
+      emitTelemetry: async ({ topic, payload }) => {
+        const event = payload as PlaybookTraceEvent;
+        if (
+          topic === 'playbook.trace' &&
+          event.type === 'player.call.finished' &&
+          (event.payload as { status: string }).status === 'aborted'
+        ) throw betaSignal!.reason;
+      },
+    });
+    const runtime = createPairRuntimeFactory({});
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({ outcome: 'failed', error: { message: 'alpha refused' } });
+    await runtime.dispose();
+  });
+
+  it('settles aborted when Boss cancels the turn while every member runs', async () => {
+    const abort = new AbortController();
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        if (roleId === 'beta') setTimeout(() => abort.abort(new Error('Boss stopped it')), 1);
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    const runtime = createPairRuntimeFactory({});
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput({ text: 'Pick a cache design.', signal: abort.signal }),
+    ).resolves.toMatchObject({ outcome: 'aborted' });
+    expect(runtime.describe!().lastError?.cause).toMatchObject({ code: 'aborted' });
+    expect(
+      playbookTraces(telemetry)
+        .filter(({ type }) => type === 'player.call.finished')
+        .map(({ payload }) => (payload as { status: string }).status),
+    ).toEqual(['aborted', 'aborted']);
+    await runtime.dispose();
+  });
+
+  it('starts one player call at most where two members are bound to one player, and fails the group', async () => {
+    const signals: AbortSignal[] = [];
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (_roleId, _prompt, signal) => {
+        signals.push(signal);
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    const runtime = createPairRuntimeFactory({});
+    await runtime.init({
+      ...makeSession(ports),
+      roleBindings: {
+        alpha: { playerId: 'dev.shared', promptIdentity: 'Alpha' },
+        beta: { playerId: 'dev.shared', promptIdentity: 'Beta' },
+      },
+    });
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { message: 'simultaneous calls to player key dev.shared are not allowed' },
+    });
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    await runtime.dispose();
+  });
+
+  // call-continuation-17: each member is a call of its own until the group
+  // settles; a member's later exchange runs within its own allowance, and a
+  // sibling's accepted result is saved at once but delivered only once every
+  // member has one.
+  it('follows up a member read not yet within its own allowance and delivers every outcome once the group settles', async () => {
     let alphaCalls = 0;
+    let betaSaved = false;
     const betaCompleteBefore: boolean[] = [];
     const { ports, telemetry } = makeRecordingPorts({
+      recordStep: async ({ stateId, result }) => {
+        if (stateId === 'askBeta' && result !== undefined) betaSaved = true;
+      },
       callPlayer: async (roleId) => {
         if (roleId === 'beta') return { status: 'ok', finalText: 'Beta proposal' };
         alphaCalls += 1;
+        if (alphaCalls === 3) await vi.waitFor(() => expect(betaSaved).toBe(true));
         betaCompleteBefore.push(
           fsmStates(telemetry).some(({ state }) =>
             (state.activeStateIds as string[]).includes('betaComplete'),
@@ -12605,6 +10088,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         return {
           status: 'ok',
           finalText: alphaCalls < 3 ? 'Still working on it.' : 'Alpha proposal',
+          resumeToken: 'alpha-session',
         };
       },
       callJudge: async (prompt) =>
@@ -12617,7 +10101,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
             })
           : JSON.stringify({ guard: 'proposed' }),
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     await expect(
       runtime.handleBossInput(turn('Pick a cache design.')),
@@ -12627,21 +10111,10 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         proposals: { alpha: 'Alpha proposal', beta: 'Beta proposal' },
       },
     });
-    // Two follow-ups, the whole of alpha's own allowance, each exclusive.
+    // Two follow-ups, the whole of alpha's own allowance.
     expect(alphaCalls).toBe(3);
-    expect(host.cohortCalls).toHaveLength(1);
-    expect(host.exclusiveCalls).toEqual(['askAlpha', 'askAlpha']);
-    // Beta's accepted outcome waited for the cohort to settle.
+    // Beta's accepted outcome waited for the group to settle.
     expect(betaCompleteBefore).toEqual([false, false, false]);
-    // A member may change nothing: its later exchanges are checked as
-    // `unchanged` too.
-    const later = host.ledger().boundaries.slice(2);
-    expect(later).toHaveLength(2);
-    for (const boundary of later) {
-      expect(boundary.cohortId).toBeUndefined();
-      expect(boundary.dispositions).toEqual(['unchanged']);
-      expect(boundary.physicalReceipt?.classification).toBe('unchanged');
-    }
     await runtime.dispose();
   });
 
@@ -12651,7 +10124,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     account: 'The proposal is promised, not given.',
     followUp: 'Give the proposal now.',
   });
-  const changedAfter = { ...CODE_EFFECT_OBSERVATION, head: '2'.repeat(40) };
   it.each([
     {
       name: 'its allowance runs out',
@@ -12683,30 +10155,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       readings: [],
       cause: { code: 'no-outcome', evidence: { reply: 'empty' } },
     },
-    {
-      name: "its later exchange fails the repository check",
-      replies: [STILL_WORKING, 'Alpha proposal'],
-      readings: [notYetReading, JSON.stringify({ guard: 'proposed' })],
-      exclusiveCheck: () => ({
-        check: 'failed' as const,
-        receipt: {
-          classification: 'concurrent-or-foreign-change' as const,
-          baseline: CODE_EFFECT_OBSERVATION,
-          after: changedAfter,
-        },
-      }),
-      cause: {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: '1'.repeat(40),
-          afterHead: '2'.repeat(40),
-        },
-      },
-    },
-  ])('fails the cohort as a whole where a member stops after its first exchange because $name, delivering no accepted sibling and advertising no continuation', async ({ replies, readings, exclusiveCheck, cause }) => {
-    const host = cohortHost({ exclusiveCheck });
+  ])('fails the group as a whole where a member stops after its first exchange because $name, delivering no accepted sibling and advertising no continuation', async ({ replies, readings, cause }) => {
     let alphaCalls = 0;
     let alphaJudges = 0;
     let restarted = false;
@@ -12718,7 +10167,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         if (roleId === 'beta' || restarted) {
           return { status: 'ok', finalText: `${roleId} proposal` };
         }
-        return { status: 'ok', finalText: replies[alphaCalls++]! };
+        return { status: 'ok', finalText: replies[alphaCalls++]!, resumeToken: 'alpha-session' };
       },
       callJudge: async (prompt) => {
         if (prompt.startsWith(PAIR_CLASSIFIER)) {
@@ -12731,7 +10180,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         return JSON.stringify({ guard: 'proposed' });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     const run = await runtime.handleBossInput(turn('Pick a cache design.'));
     expect(run).toMatchObject({
@@ -12741,7 +10190,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     });
     expect(runtime.describe!().lastError?.cause).toMatchObject(cause);
     expect(alphaCalls).toBe(replies.length);
-    expect(host.cohortCalls).toHaveLength(1);
     // The accepted sibling's output was never delivered to the machine.
     expect(
       fsmStates(telemetry).some(({ state }) =>
@@ -12754,12 +10202,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     expect(
       runtime.describe!().actions.filter(({ id }) => id.startsWith('retry:')),
     ).toEqual([]);
-    if (exclusiveCheck !== undefined) {
-      await runtime.dispose();
-      return;
-    }
     // Boss's words find no call parked open there; the ordinary entry the
-    // failure state offers starts every member afresh as a new cohort.
+    // failure state offers starts every member afresh as a new group.
     const before = prompts.length;
     restarted = true;
     await expect(
@@ -12771,7 +10215,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     // With no call parked open, the text is the failure state's own entry,
     // never classified as the continuation of a member's call.
     expect(classifierPrompts).toEqual([]);
-    expect(host.cohortCalls).toHaveLength(2);
     expect([...prompts.slice(before)].sort()).toEqual([
       'Role: alpha\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design..',
       'Role: beta\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design..',
@@ -12779,53 +10222,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
-  // call-continuation-17: a member's later exchange runs exclusively, so a
-  // sibling whose follow-up waits its turn behind a member's failing later
-  // exchange never starts.
-  it('never starts a member waiting its turn behind a sibling that fails a later exchange, failing the cohort under the cause decided first', async () => {
-    const host = cohortHost();
-    const calls = { alpha: 0, beta: 0 };
-    let betaSignal: AbortSignal | undefined;
-    const { ports } = makeRecordingPorts({
-      callPlayer: async (roleId, _prompt, signal) => {
-        const count = ++calls[roleId as PairRole];
-        if (count === 1) return { status: 'ok', finalText: STILL_WORKING };
-        if (roleId === 'alpha') return { status: 'error', error: 'alpha refused' };
-        betaSignal = signal;
-        return await new Promise<PlayerResult>((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason), {
-            once: true,
-          });
-        });
-      },
-      callJudge: async () => notYetReading,
-    });
-    const runtime = createPairRuntimeFactory(host.construction);
-    await runtime.init(makeSession(ports));
-    const run = runtime.handleBossInput(turn('Pick a cache design.'));
-    const cause = {
-      code: 'player-failed',
-      evidence: {
-        roleId: 'alpha',
-        error: { name: 'Error', message: 'alpha refused' },
-      },
-    };
-    await expect(run).resolves.toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-      error: { cause },
-    });
-    // Alpha, released first, followed up first; beta's follow-up waited
-    // its turn and never started once the cohort failed.
-    expect(calls).toEqual({ alpha: 2, beta: 1 });
-    expect(betaSignal).toBeUndefined();
-    expect(host.exclusiveCalls).toEqual(['askAlpha']);
-    expect(runtime.describe!().lastError?.cause).toEqual(cause);
-    await runtime.dispose();
-  });
-
-  it("cancels a member's follow-up in flight when its sibling's first reading parks its call, failing the cohort under the sibling's cause", async () => {
-    const host = cohortHost();
+  it("cancels a member's follow-up in flight when its sibling's first reading parks its call, failing the group under the sibling's cause", async () => {
     const calls = { alpha: 0, beta: 0 };
     let betaSignal: AbortSignal | undefined;
     const { ports, telemetry } = makeRecordingPorts({
@@ -12835,6 +10232,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
           return {
             status: 'ok',
             finalText: roleId === 'alpha' ? 'I will not propose anything.' : STILL_WORKING,
+            resumeToken: `${roleId}-session`,
           };
         }
         betaSignal = signal;
@@ -12857,7 +10255,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         }
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     const cause = {
       code: 'no-outcome',
@@ -12887,32 +10285,21 @@ describe('parallel profile over the shared factory (DR-067)', () => {
   });
 
   // call-continuation-17: with both members read not yet, each is followed
-  // up within its own allowance in turn, whichever finished its first
-  // exchange first, and the cohort settles with every outcome.
+  // up within its own allowance beside the other, whichever finished its first
+  // exchange first, and the group settles with every outcome.
   it.each([
     { name: 'alpha', first: 'alpha' as const },
     { name: 'beta', first: 'beta' as const },
-  ])('follows up both members read not yet one at a time and delivers both outcomes where $name finishes its first exchange first', async ({ first }) => {
-    const host = cohortHost();
+  ])('follows up both members read not yet and delivers both outcomes where $name finishes its first exchange first', async ({ first }) => {
     const calls = { alpha: 0, beta: 0 };
-    const later: Array<{ roleId: string; event: 'start' | 'finish' }> = [];
-    let laterInFlight = 0;
-    let laterMost = 0;
     const { ports } = makeRecordingPorts({
       callPlayer: async (roleId) => {
         const count = ++calls[roleId as PairRole];
         if (count === 1) {
           await new Promise((resolve) => setTimeout(resolve, roleId === first ? 1 : 10));
-          return { status: 'ok', finalText: STILL_WORKING };
+          return { status: 'ok', finalText: STILL_WORKING, resumeToken: `${roleId}-session` };
         }
-        later.push({ roleId, event: 'start' });
-        laterMost = Math.max(laterMost, ++laterInFlight);
-        try {
-          await new Promise((resolve) => setTimeout(resolve, 5));
-        } finally {
-          laterInFlight -= 1;
-          later.push({ roleId, event: 'finish' });
-        }
+        await vi.waitFor(() => expect(calls).toEqual({ alpha: 2, beta: 2 }));
         return { status: 'ok', finalText: `${roleId} proposal` };
       },
       callJudge: async (prompt) =>
@@ -12920,7 +10307,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
           ? notYetReading
           : JSON.stringify({ guard: 'proposed' }),
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     await expect(
       runtime.handleBossInput(turn('Pick a cache design.')),
@@ -12932,26 +10319,14 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     });
     expect(runtime.describe!().lastError).toBeUndefined();
     expect(calls).toEqual({ alpha: 2, beta: 2 });
-    // The later exchanges never overlapped, the member read first going first.
-    expect(laterMost).toBe(1);
-    const second = first === 'alpha' ? 'beta' : 'alpha';
-    expect(later).toEqual([
-      { roleId: first, event: 'start' },
-      { roleId: first, event: 'finish' },
-      { roleId: second, event: 'start' },
-      { roleId: second, event: 'finish' },
-    ]);
-    expect(host.exclusiveCalls).toEqual(
-      first === 'alpha' ? ['askAlpha', 'askBeta'] : ['askBeta', 'askAlpha'],
-    );
     await runtime.dispose();
   });
 
   it('keeps several pending questions, offers each to the classifier, and requires the answered questionId', async () => {
-    const host = cohortHost();
     let alphaCalls = 0;
     const classifierReplies = [
       JSON.stringify({ type: 'BOSS_REPLY' }),
+      JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askGamma' }),
       JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askAlpha' }),
     ];
     const classifierPrompts: string[] = [];
@@ -12976,11 +10351,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         });
       },
     });
-    const preparePlayerEntry = vi.fn(async () => {});
-    const runtime = createPairRuntimeFactory({
-      ...host.construction,
-      hostCapabilities: { ...host.construction.hostCapabilities, preparePlayerEntry },
-    });
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     await expect(
       runtime.handleBossInput(turn('Pick a cache design.')),
@@ -13037,77 +10408,85 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     expect(statuses.map(({ message }) => message)).toContain(
       'Classifier omitted or invalidated questionId for BOSS_REPLY',
     );
+    // So is one that names a question nobody asked.
+    await expect(
+      runtime.handleBossInput(turn('Use the faster one.')),
+    ).resolves.toMatchObject({ outcome: 'no-action' });
+    expect(runtime.exportSnapshot!()!.pendingBossQuestions).toEqual(both);
+    expect(alphaCalls).toBe(1);
 
-    // Naming a question resumes only its region, exclusively.
+    // Naming a question resumes only its region.
     await expect(
       runtime.handleBossInput(turn('Use the faster one.')),
     ).resolves.toMatchObject({ outcome: 'quiescent' });
     expect(alphaCalls).toBe(2);
-    expect(host.cohortCalls).toHaveLength(1);
-    expect(host.exclusiveCalls).toEqual(['askAlpha']);
-    expect(preparePlayerEntry).not.toHaveBeenCalled();
     expect(runtime.exportSnapshot!()!.pendingBossQuestions).toEqual([both[1]]);
     await runtime.dispose();
   });
 
-  it.each(['acknowledges', 'rejects'] as const)(
-    'gates cohort admission while the host %s the unavailable position',
-    async (save) => {
-      const host = cohortHost();
-      const release = deferredValue<void>();
-      const recordPosition = vi.fn(async () => {});
-      const recordUnavailablePosition = vi.fn(async () => {}).mockImplementationOnce(async () => {
-        await release.promise;
-        if (save === 'rejects') throw new Error('Unavailable position save failed.');
-      });
-      const recordStep = vi.fn<NonNullable<PlaybookPorts['recordStep']>>(async (step) => {
-        if (step.result === undefined) expect(host.ledger().boundaries).toHaveLength(2);
-      });
-      const callPlayer = vi.fn(async (roleId: string) => ({
-        status: 'ok' as const,
-        finalText: `${roleId} proposal`,
-      }));
-      const { ports } = makeRecordingPorts({
-        callPlayer,
-        callJudge: async () => JSON.stringify({ guard: 'proposed' }),
-        recordPosition,
-        recordUnavailablePosition,
-        recordStep,
-      });
-      const runtime = createPairRuntimeFactory(host.construction);
-      await runtime.init(makeSession(ports));
-      const run = runtime.handleBossInput(turn('Pick a cache design.'));
-      try {
-        await vi.waitFor(() => expect(recordUnavailablePosition.mock.calls).toEqual([[], []]));
-        expect(host.cohortCalls).toEqual([]);
-        expect(host.ledger().boundaries).toEqual([]);
-        expect(recordStep).not.toHaveBeenCalled();
-        expect(callPlayer).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-      }
-      if (save === 'rejects') {
-        await expect(run).resolves.toMatchObject({
-          outcome: 'failed',
-          error: { message: 'Unavailable position save failed.' },
-        });
-        expect(host.cohortCalls).toEqual([]);
-        expect(host.ledger().boundaries).toEqual([]);
-        expect(recordStep).not.toHaveBeenCalled();
-        expect(callPlayer).not.toHaveBeenCalled();
-      } else {
-        await expect(run).resolves.toMatchObject({ outcome: 'terminal' });
-        expect(host.cohortCalls).toHaveLength(1);
-        expect(recordStep).toHaveBeenCalledTimes(4);
-        expect(callPlayer).toHaveBeenCalledTimes(2);
-      }
-      expect(recordPosition).not.toHaveBeenCalled();
-      await runtime.dispose();
-    },
-  );
+  // recovery-1: a member's call starts only once its start is saved, and a
+  // start that cannot be saved calls no player.
+  it.each(['acknowledges', 'rejects'] as const)('calls no member before the host %s its saved start', async (save) => {
+    const release = deferredValue<void>();
+    const recordStep = vi.fn<NonNullable<PlaybookPorts['recordStep']>>(async (step) => {
+      if (step.reply !== undefined || step.result !== undefined) return;
+      await release.promise;
+      if (save === 'rejects') throw new Error('The store is full.');
+    });
+    const callPlayer = vi.fn(async (roleId: string) => ({ status: 'ok' as const, finalText: `${roleId} proposal` }));
+    const { ports } = makeRecordingPorts({
+      callPlayer, callJudge: async () => JSON.stringify({ guard: 'proposed' }), recordStep,
+    });
+    const runtime = createPairRuntimeFactory({});
+    await runtime.init(makeSession(ports));
+    const run = runtime.handleBossInput(turn('Pick a cache design.')).then(
+      (value) => ({ value }), (error: unknown) => ({ error }),
+    );
+    await vi.waitFor(() => expect(recordStep).toHaveBeenCalled());
+    expect(callPlayer).not.toHaveBeenCalled();
+    release.resolve();
+    if (save === 'rejects') {
+      expect(await run).toMatchObject({ error: { message: 'The store is full.' } });
+      expect(callPlayer).not.toHaveBeenCalled();
+    } else {
+      expect(await run).toMatchObject({ value: { outcome: 'terminal' } });
+      expect(callPlayer).toHaveBeenCalledTimes(2);
+    }
+    await runtime.dispose();
+  });
+
+  // recovery-1: a member has no checkpoint; its journal step alone holds its reply.
+  it("saves a member's reply when it returns, before its sibling returns or anything is judged", async () => {
+    const saved = deferredValue<void>();
+    const steps: PlaybookStepRecord[] = [];
+    const callJudge = vi.fn(async () => JSON.stringify({ guard: 'proposed' }));
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (roleId) => {
+        if (roleId === 'beta') await saved.promise;
+        return { status: 'ok', finalText: `${roleId} proposal` };
+      },
+      callJudge,
+      recordStep: async (step, position) => {
+        steps.push(step);
+        expect(position).toBeUndefined();
+        if (step.reply === 'alpha proposal' && step.result === undefined) {
+          expect(callJudge).not.toHaveBeenCalled();
+          saved.resolve();
+        }
+      },
+    });
+    const runtime = createPairRuntimeFactory({});
+    await runtime.init(makeSession(ports));
+    await expect(runtime.handleBossInput(turn('Pick a cache design.'))).resolves.toMatchObject({ outcome: 'terminal' });
+    for (const [stateId, reply] of [['askAlpha', 'alpha proposal'], ['askBeta', 'beta proposal']]) {
+      expect(steps.filter((step) => step.stateId === stateId).map((step) => [step.reply, step.result])).toEqual([
+        [undefined, undefined], [reply, undefined], [reply, expect.objectContaining({ guard: 'proposed' })],
+      ]);
+    }
+    await runtime.dispose();
+  }, 10_000);
 
   it('exports a parked parallel state and restores it with every pending question', async () => {
-    const host = cohortHost();
     let alphaCalls = 0;
     const script = (): Partial<PlaybookPorts> => ({
       callPlayer: async (roleId) => {
@@ -13127,7 +10506,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
               guard: judgedOutput(prompt).includes('Need ') ? 'needsBossReply' : 'proposed',
             }),
     });
-    const source = createPairRuntimeFactory(host.construction);
+    const source = createPairRuntimeFactory({});
     const steps: PlaybookStepRecord[] = [];
     const sourcePorts = makeRecordingPorts({
       ...script(),
@@ -13143,7 +10522,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await source.handleBossInput(turn('Pick a cache design.'));
     const snapshot = source.exportSnapshot!()!;
     expect(
-      steps.filter(({ result }) => result === undefined)
+      steps.filter(({ result, reply }) => result === undefined && reply === undefined)
         .map(({ stateId }) => stateId).sort(),
     ).toEqual(['askAlpha', 'askBeta']);
     expect(
@@ -13161,7 +10540,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await source.dispose();
 
     const restoredPorts = makeRecordingPorts(script());
-    const restored = createPairRuntimeFactory(host.construction);
+    const restored = createPairRuntimeFactory({});
     await restored.restore!(
       { ...session, ports: restoredPorts.ports },
       JSON.parse(JSON.stringify(snapshot)) as PlaybookRuntimeSnapshot,
@@ -13173,7 +10552,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await expect(
       restored.handleBossInput(turn('Use the faster one.')),
     ).resolves.toMatchObject({ outcome: 'quiescent' });
-    expect(host.exclusiveCalls).toEqual(['askAlpha']);
     expect(
       restored
         .exportSnapshot!()!
@@ -13182,10 +10560,10 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await restored.dispose();
   });
 
-  it('keeps a resumed proposal position unavailable after its sibling has completed', async () => {
-    const host = cohortHost();
+  it("records the exchange Boss's answer to a member's question starts under a new call, its position unavailable though its sibling has completed", async () => {
     let alphaCalls = 0;
     const positions: Array<PlaybookRuntimeSnapshot | undefined> = [];
+    const exchanges: NonNullable<PlaybookStepRecord['exchange']>[] = [];
     const { ports } = makeRecordingPorts({
       callPlayer: async (roleId) => ({
         status: 'ok',
@@ -13200,10 +10578,12 @@ describe('parallel profile over the shared factory (DR-067)', () => {
               ? 'needsBossReply' : 'proposed',
           }),
       recordStep: async (step, position) => {
-        if (step.result === undefined) positions.push(position);
+        if (step.result !== undefined || step.reply !== undefined) return;
+        positions.push(position);
+        exchanges.push(step.exchange!);
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     await runtime.handleBossInput(turn('Pick a cache design.'));
     expect(runtime.exportSnapshot!()!.state.activeStateIds).toEqual([
@@ -13211,9 +10591,9 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     ]);
     await expect(runtime.handleBossInput(turn('Use Redis.')))
       .resolves.toMatchObject({ outcome: 'terminal' });
-    expect(host.cohortCalls).toHaveLength(1);
-    expect(host.exclusiveCalls).toEqual(['askAlpha']);
     expect(positions).toEqual([undefined, undefined, undefined]);
+    expect(exchanges.map(({ ordinal }) => ordinal)).toEqual([1, 1, 1]);
+    expect(new Set(exchanges.map(({ operationId }) => operationId)).size).toBe(3);
     await runtime.dispose();
   });
 
@@ -13252,11 +10632,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         },
       },
     });
-    const host = cohortHost();
     const prompts: string[] = [];
     const positions: Array<PlaybookRuntimeSnapshot | undefined> = [];
-    const preBoundaryPositions: PlaybookRuntimeSnapshot[] = [];
-    const recordUnavailablePosition = vi.fn(async () => {});
     let followUpCalls = 0;
     const { ports } = makeRecordingPorts({
       callPlayer: async (roleId, prompt) => {
@@ -13267,48 +10644,40 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         return { status: 'ok', finalText: `${roleId} proposal` };
       },
       callJudge: async () => JSON.stringify({ guard: 'proposed' }),
-      recordPosition: async (position) => { preBoundaryPositions.push(position); },
-      recordUnavailablePosition,
       recordStep: async (step, position) => {
-        if (step.result === undefined) positions.push(position);
+        if (step.result === undefined && step.reply === undefined) positions.push(position);
       },
     });
     const session = makeSession(ports);
-    const source = createRuntime(host.construction);
+    const source = createRuntime({});
     await source.init(session);
     await expect(
       source.handleBossInput(turn('Pick a cache design.')),
     ).resolves.toMatchObject({ outcome: 'failed' });
     expect(positions.slice(0, 2)).toEqual([undefined, undefined]);
-    expect(positions[2]?.recoveryCheckpoint?.stateId).toBe('followUp');
-    expect(preBoundaryPositions).toHaveLength(1);
-    expect(preBoundaryPositions[0]?.recoveryCheckpoint).toMatchObject({
-      stateId: 'followUp', call: { exchanges: 0 },
+    expect(positions[2]?.recoveryCheckpoint).toMatchObject({
+      stateId: 'followUp', call: { exchanges: 1 },
     });
-    expect(recordUnavailablePosition).toHaveBeenCalledTimes(2);
     const snapshot = JSON.parse(
       JSON.stringify(source.exportSnapshot!()!),
     ) as PlaybookRuntimeSnapshot;
     expect(snapshot.recoveryCheckpoint?.stateId).toBe('followUp');
     await source.dispose();
 
-    const restored = createRuntime(host.construction);
+    const restored = createRuntime({});
     await restored.restore!(session, snapshot);
     expect(prompts).toHaveLength(3);
     expect(restored.describe!().actions).toContainEqual({
-      id: 'retry:step', label: 'Retry: followUp state', standing: 'ready',
+      id: 'retry:step', label: `${NEW_CONVERSATION_RETRY}: followUp state`,
     });
     await expect(restored.apply!({
       actionId: 'retry:step', key: 'retry-follow-up', signal: new AbortController().signal,
     })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
-    expect(host.cohortCalls).toHaveLength(1);
-    expect(host.exclusiveCalls).toEqual(['followUp', 'followUp']);
     expect(prompts).toHaveLength(4);
     await restored.dispose();
   });
 
-  it('restarts both regions as a new cohort when Boss interrupts the parallel state', async () => {
-    const host = cohortHost();
+  it('restarts both regions as a new group when Boss interrupts the parallel state', async () => {
     const prompts: string[] = [];
     let interrupted = false;
     const { ports } = makeRecordingPorts({
@@ -13329,7 +10698,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const runtime = createPairRuntimeFactory({});
     await runtime.init(makeSession(ports));
     await expect(
       runtime.handleBossInput(turn('Pick a cache design.')),
@@ -13340,8 +10709,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       outcome: 'terminal',
       output: { proposals: { alpha: 'alpha proposal', beta: 'beta proposal' } },
     });
-    expect(host.cohortCalls).toHaveLength(2);
-    expect(host.exclusiveCalls).toEqual([]);
     expect([...prompts.slice(2)].sort()).toEqual([
       'Role: alpha\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design instead..',
       'Role: beta\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design instead..',
@@ -13440,12 +10807,12 @@ const rolloutConfirmationMachine = createMachine({
 
 const createRolloutConfirmationRuntime = () =>
   createXStatePlaybookRuntime(rolloutConfirmationMachine, {
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: (value) => (value ?? {}) as Record<string, never>,
     roleStates: {},
     entryEvent: { type: 'GO', textField: 'answer' },
     outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
-  })(governedRuntimeConstruction({}, 'rollout'));
+  })({});
 
 const ROLLOUT_CAPTAIN_REPLY = [
   "I haven't started the rollout, because you said no.",
@@ -13693,7 +11060,7 @@ describe('every role hears the Boss (DR-090)', () => {
     object
   >(exchangeMachine, {
     label: 'exchange',
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
     entryEvent: { type: 'START', textField: 'task' },
     roleStates: {
@@ -13704,14 +11071,13 @@ describe('every role hears the Boss (DR-090)', () => {
     outcomeAuthority: {
       governedPlayerStates: {
         plan: {
-          planned: { fields: {}, repositoryDisposition: 'unchanged' },
+          planned: { fields: {} },
           needsBossReply: {
             fields: { question: 'presentation' },
-            repositoryDisposition: 'unchanged',
           },
         },
         review: {
-          reviewed: { fields: {}, repositoryDisposition: 'unchanged' },
+          reviewed: { fields: {} },
         },
       },
     },
@@ -13752,7 +11118,7 @@ describe('every role hears the Boss (DR-090)', () => {
       },
     };
     const first = createExchangeRuntime(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     await first.init(session);
     await expect(first.handleBossInput(turn('the spring launch'))).resolves
@@ -13786,7 +11152,7 @@ describe('every role hears the Boss (DR-090)', () => {
 
     // The run's exchanges survive a restore into a fresh runtime.
     const restored = createExchangeRuntime(
-      governedRuntimeConstruction({}, 'factory-test', [], parked.effectLedger),
+      {},
     );
     await restored.restore!(session, parked);
     await expect(restored.handleBossInput(turn(A2))).resolves.toMatchObject({
@@ -13838,7 +11204,7 @@ describe('every role hears the Boss (DR-090)', () => {
     });
     const session = makeSession(ports);
     const runtime = createExchangeRuntime(
-      governedRuntimeConstruction({}, 'factory-test'),
+      {},
     );
     await runtime.init(session);
     await runtime.handleBossInput(turn('the spring launch'));
@@ -13855,7 +11221,7 @@ describe('every role hears the Boss (DR-090)', () => {
       [{ question: Q1, reply: A1, asker: 'analyst' }],
     ]) {
       const restored = createExchangeRuntime(
-        governedRuntimeConstruction({}, 'factory-test', [], snapshot.effectLedger),
+        {},
       );
       await expect(
         restored.restore!(session, {
@@ -14078,11 +11444,11 @@ describe('classified entry lifecycle', () => {
 
 });
 
+const DELIVERED_REVISION = '1'.repeat(40);
+
 function deliveryPublicationFixture({
-  declareMilestone = true,
   revisionPin = 'revision',
 }: {
-  declareMilestone?: boolean;
   revisionPin?: 'revision' | 'missing' | 'playerText';
 } = {}) {
   const publication = {
@@ -14139,7 +11505,7 @@ function deliveryPublicationFixture({
                   type: 'playbook.acceptedOutcome',
                   params: { source: 'publish', target: 'verify', acceptedOutcome: 'published' },
                 },
-                ...(declareMilestone ? [publication] : []),
+                publication,
                 'pinRevision',
               ],
             },
@@ -14160,6 +11526,7 @@ function deliveryPublicationFixture({
             stateId: 'verify',
             sourceItem: 'FIXTURE-2',
             command: context.request === 'finish' ? 'exit 0' : 'exit 1',
+            values: {},
             result: { verified: 'The check passed.', failed: 'The check failed.' },
           }),
           onDone: [
@@ -14177,13 +11544,8 @@ function deliveryPublicationFixture({
         tags: ['playbook.parked'],
         on: {
           START_DEV: start,
-          CHANGE_PATH: {
-            target: 'alternate',
-            actions: { type: 'playbook.resetDelivery' },
-          },
         },
       },
-      alternate: { meta: meta('alternate'), tags: ['playbook.parked'] },
       done: { meta: meta('done'), type: 'final' },
     },
   }, {
@@ -14201,38 +11563,34 @@ function deliveryPublicationFixture({
       }),
       'playbook.acceptedOutcome': () => undefined,
       'playbook.deliveryMilestone': () => undefined,
-      'playbook.resetDelivery': () => undefined,
     },
   });
   const createRuntime = createXStatePlaybookRuntime(machine, {
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
-    classifyBossText: async (request) => request === 'change path'
-      ? { type: 'CHANGE_PATH' }
-      : { type: 'START_DEV', request },
+    classifyBossText: async (request) => ({ type: 'START_DEV', request }),
     roleStates: { publish: { role: 'publisher', label: 'publish state' } },
     outcomeAuthority: {
       governedPlayerStates: {
         publish: {
           published: {
-            fields: { ref: 'semantic', revision: 'effect', playerText: 'presentation' },
-            repositoryDisposition: 'unchanged',
+            fields: { ref: 'semantic', revision: 'semantic', playerText: 'presentation' },
           },
           unpublished: {
-            fields: { ref: 'semantic', revision: 'effect', playerText: 'presentation' },
-            repositoryDisposition: 'unchanged',
+            fields: { ref: 'semantic', revision: 'semantic', playerText: 'presentation' },
           },
         },
       },
     },
   });
-  return (ledger?: PlaybookEffectLedger) =>
-    createRuntime(governedRuntimeConstruction({}, 'fixture/delivery', [], ledger));
+  return () => createRuntime({});
 }
 
 const deliveryPublicationPorts: Partial<PlaybookPorts> = {
   callPlayer: async () => ({ status: 'ok', finalText: 'Published ' + 'f'.repeat(40) }),
-  callJudge: async () => '{"guard":"published","ref":"refs/heads/delivery"}',
+  callJudge: async () => JSON.stringify({
+    guard: 'published', ref: 'refs/heads/delivery', revision: DELIVERED_REVISION,
+  }),
 };
 
 const expectedPublication = {
@@ -14241,15 +11599,15 @@ const expectedPublication = {
   complete: false,
   identifiers: [
     { name: 'ref', value: 'refs/heads/delivery' },
-    { name: 'revision', value: CODE_EFFECT_OBSERVATION.head },
+    { name: 'revision', value: DELIVERED_REVISION },
   ],
 };
 
-describe('governed delivery evidence over the shared factory', () => {
+describe('delivery evidence over the shared factory', () => {
   const publicationSession = (ports: PlaybookPorts): PlaybookSession =>
     ({ ...makeSession(ports), playbookId: 'fixture/delivery' });
 
-  it('resumes a saved publication result using its acknowledged receipt', async () => {
+  it('resumes a saved publication result, its reply neither fetched nor judged again', async () => {
     const createRuntime = deliveryPublicationFixture();
     const source = createRuntime();
     const callPlayer = vi.fn(deliveryPublicationPorts.callPlayer!);
@@ -14270,18 +11628,17 @@ describe('governed delivery evidence over the shared factory', () => {
     try {
       await expect(source.handleBossInput(turn('finish'))).resolves.toMatchObject({ outcome: 'failed' });
       snapshot = JSON.parse(JSON.stringify(source.exportSnapshot!()));
-      const [boundary] = snapshot.effectLedger.boundaries;
       expect(snapshot.recoveryCheckpoint?.result).toMatchObject({
         guard: 'published',
         ref: 'refs/heads/delivery',
-        revision: CODE_EFFECT_OBSERVATION.head,
+        revision: DELIVERED_REVISION,
       });
-      expect(snapshot.delivery).toMatchObject({ milestones: [], boundaryIds: [boundary!.boundaryId] });
+      expect(snapshot).not.toHaveProperty('delivery');
     } finally {
       await source.dispose();
     }
 
-    const restored = createRuntime(snapshot.effectLedger);
+    const restored = createRuntime();
     try {
       await restored.restore!(session, snapshot);
       const retry = restored.describe!().actions.find(({ id }) => id.startsWith('retry:'))!;
@@ -14290,7 +11647,7 @@ describe('governed delivery evidence over the shared factory', () => {
         actionId: retry.id, key: 'retry publication', signal: turn('').signal,
       })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
       expect(restored.describeDelivery!().record).toEqual({
-        ...snapshot.delivery,
+        scopeId: expect.any(String),
         milestones: [expectedPublication],
       });
       expect(callPlayer).toHaveBeenCalledTimes(1);
@@ -14315,7 +11672,7 @@ describe('governed delivery evidence over the shared factory', () => {
     await runtime.init(publicationSession(ports));
     try {
       const initial = runtime.describeDelivery!();
-      expect(initial).toEqual({ record: { scopeId: expect.any(String), milestones: [], boundaryIds: [] } });
+      expect(initial).toEqual({ record: { scopeId: expect.any(String), milestones: [] } });
       expect(runtime.describe!().delivery).toEqual(initial);
       expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
 
@@ -14328,20 +11685,17 @@ describe('governed delivery evidence over the shared factory', () => {
         record: {
           scopeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
           milestones: [expectedPublication],
-          boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
         },
       });
       expect(view.record.scopeId).not.toBe(initial.record.scopeId);
-      expect(snapshot.effectLedger.boundaries).toHaveLength(1);
       expect(snapshot.delivery).toEqual(view.record);
       expect(duringVerify).toEqual(view);
       expect(recoveryPosition?.delivery).toEqual(view.record);
       expect(initial.record.milestones).toEqual([]);
-      expect(initial.record.boundaryIds).toEqual([]);
 
       const milestone = view.record.milestones[0]!;
       for (const item of [
-        view, view.record, view.record.boundaryIds, view.record.milestones,
+        view, view.record, view.record.milestones,
         milestone, milestone.identifiers, ...milestone.identifiers,
       ]) {
         expect(Object.isFrozen(item)).toBe(true);
@@ -14368,17 +11722,13 @@ describe('governed delivery evidence over the shared factory', () => {
     const runtime = deliveryPublicationFixture({ revisionPin })();
     const { ports, telemetry } = makeRecordingPorts({
       ...deliveryPublicationPorts,
-      callJudge: async () => JSON.stringify({ guard, ref: 'refs/heads/delivery' }),
+      callJudge: async () => JSON.stringify({ guard, ref: 'refs/heads/delivery', revision: DELIVERED_REVISION }),
     });
     await runtime.init(publicationSession(ports));
     try {
       await expect(runtime.handleBossInput(turn(request))).resolves.toMatchObject({ outcome: 'failed' });
-      const snapshot = runtime.exportSnapshot!()!;
-      const [boundary] = snapshot.effectLedger.boundaries;
-      expect(snapshot.effectLedger.boundaries).toHaveLength(1);
       expect(runtime.describeDelivery!().record).toMatchObject({
         milestones: [],
-        boundaryIds: [boundary!.boundaryId],
       });
       expect(playbookTraces(telemetry).some(({ type }) => type === 'outcome.accepted')).toBe(accepted);
       expect(telemetry.some(({ topic }) => topic === 'playbook.script')).toBe(script);
@@ -14404,14 +11754,13 @@ describe('governed delivery evidence over the shared factory', () => {
       expect(snapshot.delivery).toEqual({
         scopeId: expect.any(String),
         milestones: [expectedPublication],
-        boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
       });
     } finally {
       await runtime.dispose();
     }
   });
 
-  it('preserves the scope on retry and refusal, then replaces it on START_DEV and a path reset', async () => {
+  it('preserves the scope on retry and refusal, then replaces it on START_DEV', async () => {
     const runtime = deliveryPublicationFixture()();
     const scopeAtPlayerStart: PlaybookDeliveryView[] = [];
     const callPlayer = vi.fn(async () => {
@@ -14425,7 +11774,7 @@ describe('governed delivery evidence over the shared factory', () => {
       const first = runtime.describeDelivery!();
       expect(first.record.milestones).toEqual([expectedPublication]);
       const retry = runtime.describe!().actions.find(({ id }) => id === 'retry:step');
-      expect(retry).toMatchObject({ standing: 'ready' });
+      expect(retry).toBeDefined();
       const retried = await runtime.apply!({
         actionId: retry!.id,
         key: 'retry-verification',
@@ -14445,23 +11794,10 @@ describe('governed delivery evidence over the shared factory', () => {
       await expect(runtime.handleBossInput(turn('publish again'))).resolves.toMatchObject({ outcome: 'failed' });
       const second = runtime.describeDelivery!();
       expect(second.record.scopeId).not.toBe(first.record.scopeId);
-      const snapshot = runtime.exportSnapshot!()!;
-      expect(snapshot.effectLedger.boundaries).toHaveLength(2);
-      const newBoundaryId = snapshot.effectLedger.boundaries[1]!.boundaryId;
-      expect(second.record.boundaryIds).toEqual([newBoundaryId]);
       expect(scopeAtPlayerStart[1]!.record).toMatchObject({
         scopeId: second.record.scopeId,
         milestones: [],
       });
-      expect(scopeAtPlayerStart[1]!.record.boundaryIds.every((id) => id === newBoundaryId)).toBe(true);
-
-      await expect(runtime.handleBossInput(turn('change path'))).resolves.toMatchObject({
-        outcome: 'quiescent', state: { stateId: 'alternate' },
-      });
-      const alternate = runtime.describeDelivery!().record;
-      expect(alternate).toEqual({ scopeId: expect.any(String), milestones: [], boundaryIds: [] });
-      expect(alternate.scopeId).not.toBe(second.record.scopeId);
-      expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
     } finally {
       await runtime.dispose();
     }
@@ -14475,15 +11811,10 @@ describe('governed delivery evidence over the shared factory', () => {
       await expect(runtime.handleBossInput(turn('finish'))).resolves.toMatchObject({ outcome: 'terminal' });
       const finished = runtime.describeDelivery!().record;
       expect(finished.milestones).toEqual([expectedPublication]);
-      expect(finished.boundaryIds).toHaveLength(1);
 
       await expect(runtime.handleBossInput(turn('reject arm'))).resolves.toMatchObject({ outcome: 'failed' });
       const next = runtime.describeDelivery!().record;
       expect(next.scopeId).not.toBe(finished.scopeId);
-      const ledger = runtime.exportSnapshot!()!.effectLedger;
-      expect(ledger.boundaries.map(({ boundaryId }) => boundaryId))
-        .toEqual([...finished.boundaryIds, ...next.boundaryIds]);
-      expect(next.boundaryIds).toHaveLength(1);
       expect(next.milestones).toEqual([]);
     } finally {
       await runtime.dispose();
@@ -14491,12 +11822,10 @@ describe('governed delivery evidence over the shared factory', () => {
   });
 
   it.each([
-    { name: 'milestones plus receipts', declareMilestone: true, input: 'captured' },
-    { name: 'receipts only', declareMilestone: false, input: 'captured' },
-    { name: 'a legacy omission over existing receipts', declareMilestone: true, input: 'omitted' },
-    { name: 'an explicitly empty record over existing receipts', declareMilestone: true, input: 'empty' },
-  ] as const)('restores and adopts $name', async ({ declareMilestone, input }) => {
-    const createRuntime = deliveryPublicationFixture({ declareMilestone });
+    { name: 'saved milestones', input: 'captured' },
+    { name: 'a snapshot without a delivery record', input: 'omitted' },
+  ] as const)('restores and adopts $name', async ({ input }) => {
+    const createRuntime = deliveryPublicationFixture();
     const source = createRuntime();
     const player = vi.fn(deliveryPublicationPorts.callPlayer!);
     const { ports } = makeRecordingPorts({ ...deliveryPublicationPorts, callPlayer: player });
@@ -14506,24 +11835,19 @@ describe('governed delivery evidence over the shared factory', () => {
     try {
       await expect(source.handleBossInput(turn('publish'))).resolves.toMatchObject({ outcome: 'failed' });
       snapshot = JSON.parse(JSON.stringify(source.exportSnapshot!()));
-      expect(snapshot.schemaVersion).toBe(4);
+      expect(snapshot.schemaVersion).toBe(5);
       expect(snapshot.delivery).toEqual({
         scopeId: expect.any(String),
-        milestones: declareMilestone ? [expectedPublication] : [],
-        boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
+        milestones: [expectedPublication],
       });
     } finally {
       await source.dispose();
     }
     const { delivery, ...legacy } = snapshot;
-    const supplied = input === 'omitted' ? legacy
-      : input === 'empty' ? {
-        ...legacy,
-        delivery: { scopeId: delivery!.scopeId, milestones: [], boundaryIds: [] },
-      } : snapshot;
+    const supplied = input === 'omitted' ? legacy : snapshot;
 
     for (const mode of ['restore', 'adopt'] as const) {
-      const runtime = createRuntime(snapshot.effectLedger);
+      const runtime = createRuntime();
       try {
         if (mode === 'restore') await runtime.restore!(session, supplied);
         else await runtime.adopt!(publicationSession(ports), supplied, adoptionFrom(session));
@@ -14534,12 +11858,10 @@ describe('governed delivery evidence over the shared factory', () => {
           expect(record).not.toBe(delivery);
           expect(runtime.exportSnapshot!()!.delivery).toEqual(delivery);
         } else {
-          expect(record).toEqual({ scopeId: expect.any(String), milestones: [], boundaryIds: [] });
+          expect(record).toEqual({ scopeId: expect.any(String), milestones: [] });
           expect(record.scopeId).not.toBe(delivery!.scopeId);
           expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
         }
-        expect(runtime.exportSnapshot!()!.effectLedger.boundaries)
-          .toEqual(snapshot.effectLedger.boundaries);
       } finally {
         await runtime.dispose();
       }
@@ -14618,7 +11940,7 @@ describe('a rejection without a value is still a failure', () => {
       await runtime.dispose();
       return settled;
     }],
-    ['one player call of a cohort', async (reason) => {
+    ['one player call of a group', async (reason) => {
       const { ports } = makeRecordingPorts({
         callPlayer: async (roleId, _prompt, signal) => {
           if (roleId === 'alpha') throw reason;
@@ -14629,7 +11951,7 @@ describe('a rejection without a value is still a failure', () => {
           });
         },
       });
-      const runtime = createPairRuntimeFactory(cohortHost().construction);
+      const runtime = createPairRuntimeFactory({});
       await runtime.init(makeSession(ports));
       const settled = await settle(runtime.handleBossInput(turn('Pick one.')));
       expect(runtime.describe!().state.stateId).toBe('failed');
@@ -14787,8 +12109,8 @@ describe('a rejection without a value is still a failure', () => {
       (fail) => ({ callPlayer: async () => fail() }),
     ],
     [
-      'a cohort member',
-      () => createPairRuntimeFactory(cohortHost().construction),
+      'a group member',
+      () => createPairRuntimeFactory({}),
       (fail) => ({
         callPlayer: async (roleId, _prompt, signal) =>
           roleId === 'alpha' ? fail() : await siblingWaits(signal),
@@ -14825,7 +12147,7 @@ describe('a rejection without a value is still a failure', () => {
         return observed;
       };
       const expected = await run(new Error('Unknown error'));
-      const roleId = { 'a player call': 'coder', 'a cohort member': 'alpha' }[name];
+      const roleId = { 'a player call': 'coder', 'a group member': 'alpha' }[name];
       const failure = {
         cause: roleId === undefined
           ? { code: 'runtime-defect', evidence: { reason: 'Unknown error' } }
@@ -14841,7 +12163,7 @@ describe('a rejection without a value is still a failure', () => {
         settled: { outcome: 'failed', ...failure },
       });
       expect(expected.failedStateId).toBe(
-        name === 'a cohort member' ? 'askAlpha' : undefined,
+        name === 'a group member' ? 'askAlpha' : undefined,
       );
       expect(await run(reason)).toEqual(expected);
     },
@@ -14894,14 +12216,14 @@ describe('a rejection without a value is still a failure', () => {
       const runtime = createXStatePlaybookRuntime(
         createMachine(nestedWithoutHandler),
         {
-          compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+          compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
           snapshotOptions: () => ({}),
           roleStates: {},
           machineInput: () => ({}),
           entryEvent: { type: 'GO', textField: 'request' },
           outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
         },
-      )(governedRuntimeConstruction({}, 'factory-test'));
+      )({});
       await runtime.init(makeSession(ports));
       const settled = await settle(runtime.handleBossInput(turn('do it')));
       expect(settled).toHaveProperty('rejected');

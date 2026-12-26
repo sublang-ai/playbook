@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import {
   createEvent,
   type AgentAdapter,
@@ -19,17 +18,14 @@ import {
   createXStatePlaybookRuntime,
   PLAYER_FOLLOW_UP_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
-import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
-import { createRepositoryEffectCoordinator } from './bin/repository-effects.js';
 import { createManagedInteractiveLifecycle, MANAGED_INTERACTIVE_PAYLOAD_SCHEMA_VERSION, MANAGED_INTERACTIVE_PAYLOAD_KIND } from './bin/interactive-session.js';
 import { PLAYBOOK_CAPTAIN_MODULE, projectHostAgent } from './bin/launch-config.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js';
 import { runPlaybookCli } from './bin/playbook.js';
 
-const execFileAsync = promisify(execFile);
 const FOLLOW_UP = 'The local tool is installed now; run the step again and report its result.';
 class RecoveryAdapter implements AgentAdapter {
   static cwd = '';
@@ -37,15 +33,15 @@ class RecoveryAdapter implements AgentAdapter {
   static preparation = 'ready';
   static proseWrapped = false;
   static holdInitial = false;
-  static commitContinuation = false;
   static longContinuation = false;
   static alreadyAnswered = false;
   static captainAdapter = 'claude';
   static composedStart = false;
   static emptyReplies = false;
-  // call-continuation-4: the stopped exchange leaves an edit, so the call
-  // keeps its baseline; `alter` has the preparation change that edit.
-  static keptEdit: 'admitted' | 'foreign' | 'alter' | undefined;
+  // recovery-33: without the tool the player says so, a saved reply that is
+  // no outcome yet, so the stopped call may go on without Boss.
+  static repliesWithoutTool = false;
+  static lacksTool = false;
   static questionReply: string | undefined;
   static followUp: string | undefined;
   static inputs: string[] = [];
@@ -99,12 +95,6 @@ class RecoveryAdapter implements AgentAdapter {
         });
         throw new Error('preparation cancelled by its deadline');
       }
-      const coordinator = createRepositoryEffectCoordinator();
-      await expect(
-        coordinator.acquire(RecoveryAdapter.cwd, {
-          signal: AbortSignal.timeout(30),
-        }),
-      ).rejects.toThrow();
       if (preparation === 'network')
         throw new Error('ECONNRESET: injected interruption during preparation');
       if (preparation === 'aborted') {
@@ -121,8 +111,6 @@ class RecoveryAdapter implements AgentAdapter {
         );
         return;
       }
-      if (preparation === 'ready' && RecoveryAdapter.keptEdit === 'alter')
-        await writeFile(join(RecoveryAdapter.cwd, 'partial.txt'), 'altered by the preparation');
       if (preparation === 'ready') {
         await mkdir(join(RecoveryAdapter.cwd, 'node_modules'), {
           recursive: true,
@@ -165,7 +153,9 @@ class RecoveryAdapter implements AgentAdapter {
       result = 'The playbook is paused at its next question.';
     else if (kind === 'classify')
       result = '{"type":"BOSS_REPLY"}';
-    else if (kind === 'judge') result = '{"guard":"needsBossReply"}';
+    else if (kind === 'judge') result = RecoveryAdapter.lacksTool
+      ? '{"reading":"not-yet","account":"The step cannot go on without the local tool."}'
+      : '{"guard":"needsBossReply"}';
     else {
       const playerCount =
         RecoveryAdapter.calls.filter((call) => call.kind === 'player').length;
@@ -185,21 +175,24 @@ class RecoveryAdapter implements AgentAdapter {
         );
         return;
       }
+      RecoveryAdapter.lacksTool = RecoveryAdapter.repliesWithoutTool &&
+        !existsSync(join(RecoveryAdapter.cwd, 'node_modules', 'tool-ready'));
+      if (RecoveryAdapter.lacksTool) {
+        yield createEvent(
+          'done',
+          this.agent,
+          {
+            status: 'success',
+            result: 'The required local tool is missing.',
+            resumeToken: 'conversation-' + RecoveryAdapter.calls.length,
+            usage: { toolUses: 0 },
+            durationMs: 1,
+          },
+          'transport:success',
+        );
+        return;
+      }
       if (first && !RecoveryAdapter.startWithQuestion) {
-        if (RecoveryAdapter.keptEdit !== undefined)
-          await writeFile(join(RecoveryAdapter.cwd, 'partial.txt'), 'partial work');
-        if (RecoveryAdapter.preparation === 'unresolved') {
-          // call-continuation-2 / -14: work that passes its check parks the
-          // call open with no unresolved effect; amending the commit the
-          // exchange started at rewrites history, so the check fails and the
-          // call is held behind an unresolved effect.
-          await writeFile(
-            join(RecoveryAdapter.cwd, 'partial.txt'),
-            'partial work',
-          );
-          await execFileAsync('git', ['add', 'partial.txt'], { cwd: RecoveryAdapter.cwd });
-          await execFileAsync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '--no-edit'], { cwd: RecoveryAdapter.cwd });
-        }
         yield createEvent(
           'done',
           this.agent,
@@ -221,11 +214,6 @@ class RecoveryAdapter implements AgentAdapter {
           ),
         ).toBe('ready');
       if (!first && RecoveryAdapter.longContinuation) await new Promise((resolve) => setTimeout(resolve, 1400));
-      if (!first && RecoveryAdapter.commitContinuation) {
-        await writeFile(join(RecoveryAdapter.cwd, 'completed.txt'), 'completed work');
-        await execFileAsync('git', ['add', 'completed.txt', 'tracked.txt'], { cwd: RecoveryAdapter.cwd });
-        await execFileAsync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'completed continuation'], { cwd: RecoveryAdapter.cwd });
-      }
       result = 'Boss question: Which test target should I use?';
     }
     yield createEvent(
@@ -243,31 +231,6 @@ class RecoveryAdapter implements AgentAdapter {
   }
 }
 const adapterImports = Object.fromEntries(['claude', 'codex', 'opencode'].map((name) => [name, async () => RecoveryAdapter])) as never;
-async function initializeTestRepository(root: string) {
-  const cwd = join(root, 'repository');
-  await mkdir(cwd);
-  await execFileAsync('git', ['init', '--quiet'], { cwd });
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['add', 'tracked.txt'], { cwd });
-  await execFileAsync(
-    'git',
-    [
-      '-c',
-      'user.name=Playbook Test',
-      '-c',
-      'user.email=playbook-test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'baseline',
-    ],
-    { cwd },
-  );
-  return cwd;
-}
-
 // DR-093: decision, Judge and reporting calls turn native skills off where the
 // Captain's adapter can; preparation and working players never do. The
 // sub-runtime Judge's envelope is recorded as a player call, so its prompt
@@ -286,6 +249,100 @@ function withFixture(prefix: string, run: (dir: string) => Promise<void>) {
     }
   };
 }
+
+// The working leaf: one player step that may ask Boss, stop, or finish.
+const parked = (stateId: string, description: string) => ({
+  meta: { playbook: { stateId, description } }, tags: ['playbook.parked'],
+});
+const codeFactory = createXStatePlaybookRuntime(
+  createMachine(
+    {
+      initial: 'ready',
+      context: { task: '', pendingBossQuestion: undefined, bossReply: undefined, lastError: undefined },
+      states: {
+        ready: {
+          ...parked('ready', 'Wait for request'),
+          on: { START: { target: 'work', actions: assign({ task: ({ event }: any) => event.text }) } },
+        },
+        work: {
+          meta: { playbook: { stateId: 'work', description: 'Do the task', role: 'coder' } },
+          tags: ['playbook.busy'],
+          invoke: {
+            src: 'player',
+            input: ({ context }: any) => ({
+              stateId: 'work',
+              sourceItem: 'CODE-1',
+              role: 'coder',
+              prompt: `Do the task: ${context.task}`,
+              ...(context.pendingBossQuestion && context.bossReply !== undefined
+                ? { pendingBossQuestion: context.pendingBossQuestion, bossReply: context.bossReply }
+                : {}),
+              result: {
+                finished: 'The task is finished.',
+                needsBossReply: 'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
+              },
+            }),
+            onDone: [
+              {
+                guard: ({ event }: any) => event.output.guard === 'needsBossReply',
+                target: 'awaitBossReply',
+                actions: [
+                  { type: 'playbook.acceptedOutcome', params: { source: 'work', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' } },
+                  assign({
+                    pendingBossQuestion: ({ event }: any) => ({
+                      questionId: 'work', resumeStateId: 'work', sourceItem: 'CODE-1',
+                      asker: { kind: 'role', roleId: 'coder' }, question: event.output.question,
+                    }),
+                  }),
+                ],
+              },
+              {
+                target: 'done',
+                actions: { type: 'playbook.acceptedOutcome', params: { source: 'work', target: 'done', acceptedOutcome: 'finished' } },
+              },
+            ],
+            onError: {
+              target: 'failed',
+              actions: assign({
+                lastError: ({ event }: any) => ({ name: event.error?.name ?? 'Error', message: String(event.error?.message ?? event.error) }),
+              }),
+            },
+          },
+        },
+        awaitBossReply: {
+          ...parked('awaitBossReply', 'Wait for the answer'),
+          on: { BOSS_REPLY: { target: 'work', actions: assign({ bossReply: ({ event }: any) => event.answer }) } },
+        },
+        failed: { ...parked('failed', 'The task stopped'), on: { START: 'work' } },
+        done: { meta: { playbook: { stateId: 'done', description: 'The task is done' } }, type: 'final' },
+      },
+    } as any,
+    { actions: { 'playbook.acceptedOutcome': () => {} } } as any,
+  ),
+  {
+    label: 'code',
+    compat: { artifactSchema: 4, runtimeAbi: 1 },
+    snapshotOptions: () => ({}),
+    entryEvent: { type: 'START', textField: 'text' },
+    roleStates: { work: { role: 'coder', label: 'Do the task' } },
+    outcomeAuthority: {
+      governedPlayerStates: {
+        work: { finished: { fields: {} }, needsBossReply: { fields: { question: 'presentation' } } },
+      },
+    },
+  } as any,
+);
+const codeEntry = {
+  id: 'code',
+  command: 'code',
+  intent: 'Do one coding task',
+  artifactSchema: 4,
+  runtimeProfile: { kind: 'shared-factory', compat: codeFactory.compat },
+  requiredRoleIds: ['coder'],
+  concurrentRoleSets: [],
+  validateOptions: (value: unknown) => value ?? {},
+  createRuntime: (options: unknown) => codeFactory(options),
+};
 
 const parentFactory = createXStatePlaybookRuntime(
   createMachine({
@@ -333,7 +390,7 @@ const parentFactory = createXStatePlaybookRuntime(
   }),
   {
     label: 'wrapper',
-    compat: { artifactSchema: 3, runtimeAbi: 1 },
+    compat: { artifactSchema: 4, runtimeAbi: 1 },
     snapshotOptions: () => ({}),
     entryEvent: { type: 'START', textField: 'text' },
     roleStates: {},
@@ -344,13 +401,12 @@ const parentEntry = {
   id: 'wrapper',
   command: 'wrapper',
   intent: 'Run coding in a nested leaf',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: parentFactory.compat },
   requiredRoleIds: [],
   concurrentRoleSets: [],
   validateOptions: (value: unknown) => value ?? {},
-  createRuntime: (configuredOptions: unknown, hostCapabilities: any) =>
-    parentFactory({ configuredOptions, hostCapabilities }),
+  createRuntime: (options: unknown) => parentFactory(options),
 };
 
 describe('Captain preparation through a durable session', () => {
@@ -410,23 +466,19 @@ describe('Captain preparation through a durable session', () => {
     { startWithQuestion: true, preparation: 'ready', interruptContinuation: true },
     { startWithQuestion: false, preparation: 'ready', interruptContinuation: true },
     { startWithQuestion: false, preparation: 'ready', nested: true },
-    // call-continuation-4 / recovery-7: a preparation for a call that keeps
-    // its baseline, through the runtime's claim and observations.
-    ...(['admitted', 'foreign', 'alter'] as const).map((keptEdit) => ({ startWithQuestion: false, preparation: 'ready', keptEdit })),
     ...[
       'blocked',
       'malformed',
       'network',
       'aborted',
       'stale',
-      'unresolved',
       'missing-transition',
       'save-failure',
       'timeout',
     ].map((preparation) => ({ startWithQuestion: false, preparation })),
   ])
     it(
-      `restored ${'nested' in scenario ? 'nested ' : ''}${'throws' in scenario ? 'throwing ' : ''}${scenario.startWithQuestion ? 'question' : 'failed step'} with ${scenario.preparation} preparation${'interrupted' in scenario ? ' after preparation interruption' : ''}${'cliRetry' in scenario ? ' from SDK to CLI' : 'cliStart' in scenario ? ' from CLI to SDK' : ''}${'longContinuation' in scenario ? ' during a long continuation' : ''}${'hostRetry' in scenario ? ' after a host retry' : ''}${'interruptContinuation' in scenario ? ' after a committed continuation' : ''}${'alreadyAnswered' in scenario ? ' for an already answered question' : ''}${'admissionFailure' in scenario ? ' after rejected admission' : ''}${'questionReply' in scenario ? ` with check ${scenario.questionReply}` : ''}${'settleAbort' in scenario ? ' with drained cancellation' : ''}${'crashBeforeSave' in scenario ? ' before saving progress' : ''}${'captainAdapter' in scenario ? ` using ${scenario.captainAdapter}` : ''}${'interactive' in scenario ? ' in the interactive pane' : ''}${'composedStart' in scenario ? ' with the agreed handoff' : ''}${'proseWrapped' in scenario ? ' from a prose-wrapped reply' : ''}${'emptyReplies' in scenario ? ' after two empty replies' : ''}${'followUp' in scenario ? ' with a follow-up' : ''}${'keptEdit' in scenario ? ` over a kept edit (${scenario.keptEdit})` : ''}`,
+      `restored ${'nested' in scenario ? 'nested ' : ''}${'throws' in scenario ? 'throwing ' : ''}${scenario.startWithQuestion ? 'question' : 'failed step'} with ${scenario.preparation} preparation${'interrupted' in scenario ? ' after preparation interruption' : ''}${'cliRetry' in scenario ? ' from SDK to CLI' : 'cliStart' in scenario ? ' from CLI to SDK' : ''}${'longContinuation' in scenario ? ' during a long continuation' : ''}${'hostRetry' in scenario ? ' after a host retry' : ''}${'interruptContinuation' in scenario ? ' after a finished continuation' : ''}${'alreadyAnswered' in scenario ? ' for an already answered question' : ''}${'admissionFailure' in scenario ? ' after rejected admission' : ''}${'questionReply' in scenario ? ` with check ${scenario.questionReply}` : ''}${'settleAbort' in scenario ? ' with drained cancellation' : ''}${'crashBeforeSave' in scenario ? ' before saving progress' : ''}${'captainAdapter' in scenario ? ` using ${scenario.captainAdapter}` : ''}${'interactive' in scenario ? ' in the interactive pane' : ''}${'composedStart' in scenario ? ' with the agreed handoff' : ''}${'proseWrapped' in scenario ? ' from a prose-wrapped reply' : ''}${'emptyReplies' in scenario ? ' after two empty replies' : ''}${'followUp' in scenario ? ' with a follow-up' : ''}`,
       withFixture('captain-preparation-', async (dir) => {
         const { startWithQuestion, preparation } = scenario;
         const nested = 'nested' in scenario && scenario.nested;
@@ -434,31 +486,16 @@ describe('Captain preparation through a durable session', () => {
         const interrupted = 'interrupted' in scenario && scenario.interrupted;
         RecoveryAdapter.holdInitial = !automatic && !interrupted;
         RecoveryAdapter.interruptPreparation = undefined;
-        RecoveryAdapter.commitContinuation = 'interruptContinuation' in scenario;
         RecoveryAdapter.longContinuation = 'longContinuation' in scenario;
         RecoveryAdapter.alreadyAnswered = 'alreadyAnswered' in scenario;
         let interruptContinuation: (() => void) | undefined;
-        const cwd = await initializeTestRepository(dir);
-        await writeFile(join(cwd, '.gitignore'), 'node_modules/\n');
-        await execFileAsync('git', ['add', '.gitignore'], { cwd });
-        await execFileAsync(
-          'git',
-          [
-            '-c',
-            'user.name=Test',
-            '-c',
-            'user.email=test@example.invalid',
-            '-c',
-            'commit.gpgsign=false',
-            'commit',
-            '-qm',
-            'ignore dependencies',
-          ],
-          { cwd },
-        );
+        const cwd = join(dir, 'project');
+        await mkdir(cwd);
+        await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
         RecoveryAdapter.composedStart = 'composedStart' in scenario;
         RecoveryAdapter.emptyReplies = 'emptyReplies' in scenario;
-        RecoveryAdapter.keptEdit = 'keptEdit' in scenario ? scenario.keptEdit : undefined;
+        RecoveryAdapter.repliesWithoutTool = !startWithQuestion && !('emptyReplies' in scenario) &&
+          !('throws' in scenario) && (automatic || interrupted || 'hostRetry' in scenario);
         RecoveryAdapter.captainAdapter = 'captainAdapter' in scenario ? scenario.captainAdapter : 'claude';
         RecoveryAdapter.cwd = cwd;
         RecoveryAdapter.startWithQuestion = startWithQuestion;
@@ -479,15 +516,9 @@ describe('Captain preparation through a durable session', () => {
             specifier === 'mod://wrapper'
               ? parentEntry
               : {
-                  ...codePlaybookRegistryEntry,
-                  createRuntime: (
-                    ...args: Parameters<
-                      typeof codePlaybookRegistryEntry.createRuntime
-                    >
-                  ) => {
-                    const runtime = codePlaybookRegistryEntry.createRuntime(
-                      ...args,
-                    );
+                  ...codeEntry,
+                  createRuntime: (options: unknown) => {
+                    const runtime = codeEntry.createRuntime(options);
                     return {
                       ...runtime,
                       async apply(input: Parameters<NonNullable<typeof runtime.apply>>[0]) {
@@ -692,7 +723,7 @@ describe('Captain preparation through a durable session', () => {
               const calls = RecoveryAdapter.calls.length;
               const refused = await runCli(['--session', id, 'Continue']);
               expect(refused.stderr).toContain('restores and reports');
-              expect(refused.stderr).toContain('work or repository evidence was recorded');
+              expect(refused.stderr).toContain('work was recorded');
               expect(refused.stderr).not.toContain('--discard-uncertain');
               const discarded = await runCli(['--session', id, '--discard-uncertain']);
               expect(discarded.code).toBe(2);
@@ -868,13 +899,13 @@ describe('Captain preparation through a durable session', () => {
               if ('crashBeforeSave' in scenario) { refuseInterruptedSettlement = true; refuseProgressSave = true; }
               controller.host.abortActiveTurn('injected interruption after continuation');
             };
-            const beforeCommits = Number((await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd })).stdout.trim());
             await expect(controller.recover(instruction)).rejects.toThrow();
             const stopped = await controller.read();
             if (!('crashBeforeSave' in scenario)) {
               expect(stopped.state).toBe('settled');
-              expect(stopped.snapshot.frames.at(-1).runtime.recoveryCheckpoint.boundaryPrefix).toBeGreaterThanOrEqual(1);
-              expect(Number((await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd })).stdout.trim())).toBe(beforeCommits + 1);
+              expect(stopped.snapshot.pendingBossQuestions).toEqual([
+                expect.objectContaining({ question: 'Boss question: Which test target should I use?' }),
+              ]);
               return;
             }
             expect(stopped.state).toBe('uncertain');
@@ -888,21 +919,16 @@ describe('Captain preparation through a durable session', () => {
             const recovered = await controller.recover();
             expect(recovered.state).toBe('settled');
             expect(recovered.snapshot.mode).toBe('engaged.parked');
-            // call-continuation-21: the continuation's question after its own
-            // commit keeps the call's baseline, so the commit is held by the
-            // call's operation with that question rather than reported as an
-            // unresolved effect.
-            const head = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim();
-            const operations = recovered.snapshot.frames!.at(-1)!.runtime.effectLedger!.logicalOperations;
-            expect(recovered.unresolvedEffects).toEqual([]);
-            expect(operations).toEqual([
-              expect.objectContaining({
-                checkpoint: expect.objectContaining({ head }),
-                pendingQuestion: expect.objectContaining({ question: 'Boss question: Which test target should I use?' }),
-              }),
-            ]);
             expect(RecoveryAdapter.calls.slice(calls).every(({ kind }) => kind === 'closing')).toBe(true);
-            expect(Number((await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd })).stdout.trim())).toBe(beforeCommits + 1);
+            // recovery-27: only the exchange's result was saved, and going on
+            // reads it without calling its player again.
+            const players = RecoveryAdapter.calls.filter(({ kind }) => kind === 'player').length;
+            const [action] = controller.listRuntimeActions();
+            const again = await controller.submitRuntimeAction(action.id);
+            expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'player')).toHaveLength(players);
+            expect(again.snapshot.pendingBossQuestions).toEqual([
+              expect.objectContaining({ question: 'Boss question: Which test target should I use?' }),
+            ]);
             return;
           }
           const missingInput = controller.recover();
@@ -931,51 +957,7 @@ describe('Captain preparation through a durable session', () => {
             return;
           }
           RecoveryAdapter.applies = [];
-          if (RecoveryAdapter.keptEdit === 'foreign')
-            await writeFile(join(cwd, 'foreign.txt'), 'another party');
           const resumed = await controller.recover(instruction);
-          if ('keptEdit' in scenario) {
-            const prepared = RecoveryAdapter.calls.filter(({ kind }) => kind === 'prepare');
-            const players = RecoveryAdapter.calls.filter(({ kind }) => kind === 'player');
-            const journal = JSON.stringify(resumed.snapshot.journal);
-            const ledger = resumed.snapshot.frames!.at(-1)!.runtime.effectLedger!;
-            expect(ledger.logicalOperations).toHaveLength(1);
-            if (scenario.keptEdit === 'admitted') {
-              // Admitted: the continuation runs on a new session and is told
-              // the preparation's repair as present before its work.
-              expect(prepared).toHaveLength(1);
-              expect(players).toHaveLength(2);
-              expect(players[1]!.prompt).toContain('> Uncommitted changes present before this call, belonging to the Boss or made by a preparation for this call:\n> - modified: tracked.txt\n');
-              expect(players[1]!.prompt).not.toContain('partial.txt');
-              expect(RecoveryAdapter.applies).toEqual([{ actionId: expect.stringMatching(/^retry:/) }]);
-              expect(resumed.snapshot.lastSettlementStatus).toBe('ok');
-              expect(resumed.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('awaitBossReply');
-              expect(ledger.boundaries.at(-1)!.check).toBe('passed');
-              return;
-            }
-            // recovery-7: refused, no Captain call; not admitted, no
-            // continuation. Either way the leaf stays parked with its call
-            // held, the turn's outcome attributed to recovery.
-            expect(prepared).toHaveLength(scenario.keptEdit === 'foreign' ? 0 : 1);
-            expect(players).toHaveLength(1);
-            expect(RecoveryAdapter.applies).toEqual([]);
-            expect(resumed.snapshot.lastAction).toBe('recover');
-            expect(resumed.snapshot.lastSettlementStatus).toBe('failed');
-            expect(resumed.snapshot.frames!.at(-1)!.sessionId).toBe(sourceId);
-            expect(resumed.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('failed');
-            expect(ledger.logicalOperations[0]!.checkpointRestorationEligible).toBe(true);
-            expect(controller.listRuntimeActions().map(({ id }) => id)).toEqual([
-              'reconcile:unresolved-effect',
-              'abandon:unresolved-effect',
-            ]);
-            if (scenario.keptEdit === 'foreign') {
-              expect(journal).toContain('no preparation was made; the call is held');
-            } else {
-              expect(journal).toContain('Captain preparation reported: Prepared and checked the missing tool.');
-              expect(journal).toContain('The continuation changed during preparation');
-            }
-            return;
-          }
           if ('followUp' in scenario) {
             // recovery-7: a preparation that writes a `followUp` where the
             // continuation delivers Boss's answer is a failed preparation: the
@@ -993,7 +975,7 @@ describe('Captain preparation through a durable session', () => {
           if (preparation !== 'ready') {
             expect(
               RecoveryAdapter.calls.filter((call) => call.kind === 'prepare'),
-            ).toHaveLength(['unresolved', 'save-failure'].includes(preparation) ? 0 : 1);
+            ).toHaveLength(1);
             if (preparation === 'missing-transition') {
               const call = RecoveryAdapter.calls.find(({ kind }) => kind === 'prepare')!;
               expect(call.prompt).toContain('Never patch the running playbook, invent a transition');

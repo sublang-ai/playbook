@@ -6,7 +6,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Script the initial reports and receipt-checked fixes for the first two
+// Script the initial reports and committed fixes for the first two
 // rounds. The real Reviewer answers follow-ups and handles the final round.
 export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings, models, reviewToken }) {
   const rawGit = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -127,7 +127,7 @@ export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings, mod
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const { createTmuxPlayRuntime } = await import('@sublang/cligent/tmux-play');
   const { runPlaybookRun } = await import(
-    new URL('./bin/run.js', import.meta.resolve('@sublang/playbook/host-capabilities'))
+    new URL('./bin/run.js', import.meta.resolve('@sublang/playbook/session-host'))
   );
   const [planPath, request] = process.argv.slice(2);
   const plan = JSON.parse(readFileSync(planPath, 'utf8'));

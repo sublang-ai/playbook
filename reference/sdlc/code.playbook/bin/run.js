@@ -7,9 +7,6 @@
 // presenter; it does not construct a registry runtime or PlaybookPorts itself.
 
 import { randomUUID } from "node:crypto";
-import { mergeDeliveryRecords } from "../../../../src/delivery-milestone.js";
-import { restoredCheckpoint } from "../../../../src/recovery-checkpoint.js";
-import { projectDelivery } from "../ledger-facts.js";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
 import { createSessionMediaProjector } from "./session-media.js";
 import { attachRetainedHints, attachSessionHints, validateSessionContext } from "./portable-codec.js";
@@ -21,18 +18,13 @@ import {
   assertSubagentModelSupported,
   discoverAgentModels,
 } from "@sublang/cligent";
+import { withJournalledStep } from "../../../../src/recovery-checkpoint.js";
 import { ultracodeForCall } from "../ultracode.js";
 import { parseRegisteredCommand } from "../registered-command.js";
 import { createTmuxPlayRuntime } from "@sublang/cligent/tmux-play";
 import {
-  assertPlaybookEffectLedger,
-  emptyPlaybookEffectLedger,
-  isPlaybookEffectLedgerMonotonicExtension,
-} from "../../../../src/xstate-runtime.js";
-import {
   assertPlaybookCaptainShellSnapshot,
   createPlaybookCaptainShell,
-  projectUnresolvedEffects,
 } from "../playbook-captain.js";
 import { runtimeFailureLines } from "./adapter-sdk.js";
 import {
@@ -55,11 +47,6 @@ import {
   createReplayRecordObserver,
   replayIncompleteMessage,
 } from "./replay-observer.js";
-import {
-  createRepositoryEffectCapabilities,
-  refreshRepositoryEffectCapabilities,
-  recoverIncompleteRepositoryEffects,
-} from "./repository-effects.js";
 import {
   assertCaptainSessionExecutionCompatible,
   assertCaptainSessionsDirectoryUsable,
@@ -222,21 +209,27 @@ export async function runPlaybookRun(options = {}) {
     try {
       if (args.sessionId === undefined) {
         const invokingCwd = resolve(options.cwd ?? process.cwd());
-        const selected = validateCaptainSessionRecord(
-          await awaitWithAbort(
+        let passedOver = 0;
+        let latest;
+        try {
+          latest = await awaitWithAbort(
             store.latest({
               preferredCwd: invokingCwd,
-              onLegacyRecord: (record) =>
-                reportSkippedCaptainSession(
-                  stderr,
-                  "playbook run",
-                  "legacy",
-                  record,
-                ),
+              onLegacyRecord: () => {
+                passedOver += 1;
+              },
             }),
             options.signal,
-          ),
-        );
+          );
+        } finally {
+          if (passedOver > 0) {
+            await writeStream(
+              stderr,
+              `playbook run: passed over saved sessions that cannot be continued: ${passedOver}; --session <id> says why for one\n`,
+            );
+          }
+        }
+        const selected = validateCaptainSessionRecord(latest);
         if (selected.cwd !== invokingCwd) {
           await writeStream(
             stderr,
@@ -250,7 +243,6 @@ export async function runPlaybookRun(options = {}) {
       throwIfAborted(options.signal);
       lease = await store.acquire(sessionId);
       if (!args.discardUncertain) await lease.assertContinuable();
-      else if ((await lease.readManifest()).schemaVersion !== 7) throw new Error(`unsupported session schema ${(await lease.readManifest()).schemaVersion}`);
       replayChannel = createHeadlessReplayChannel({
         lease,
         sessionId,
@@ -258,10 +250,7 @@ export async function runPlaybookRun(options = {}) {
       });
       await reportHeadlessReplay(replayChannel);
       throwIfAborted(options.signal);
-      const authoritative =
-        typeof lease.recoverUnresolvedEffectAbandonment === "function"
-          ? await lease.recoverUnresolvedEffectAbandonment()
-          : await lease.read();
+      const authoritative = await lease.read();
       throwIfAborted(options.signal);
       if (authoritative === undefined) {
         throw new Error(
@@ -577,19 +566,10 @@ export async function runPlaybookRun(options = {}) {
       ...(options.createHostRuntime
         ? { createHostRuntime: options.createHostRuntime }
         : {}),
-      ...(options.createEffectLedgerWriteAhead
-        ? {
-            createEffectLedgerWriteAhead: options.createEffectLedgerWriteAhead,
-          }
-        : {}),
       ...(restoreSnapshot !== undefined ? { restoreSnapshot } : {}),
       ...(args.retryUncertain ? { reconcileUncertainTurnReplay: true } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
-      beforeBossTurn: async (
-        baselineSnapshot,
-        shell,
-        reconcileRepositoryEffects,
-      ) => {
+      beforeBossTurn: async (baselineSnapshot, shell) => {
         throwIfAborted(options.signal);
         const installForLaunch =
           options.installRetainedGenerationsForLaunch ??
@@ -608,24 +588,11 @@ export async function runPlaybookRun(options = {}) {
                 onFreshRecord(record) {
                   freshLaunchRecord = record;
                 },
-                onLegacyRecord: (record) =>
-                  reportSkippedCaptainSession(
-                    stderr,
-                    "playbook run",
-                    "legacy",
-                    record,
-                  ),
                 onInvalidRecord: (record) =>
-                  reportSkippedCaptainSession(
-                    stderr,
-                    "playbook run",
-                    "invalid",
-                    record,
-                  ),
+                  reportInvalidCaptainSession(stderr, "playbook run", record),
               }
             : {}),
           retainedGenerations: priorRecord?.retainedGenerations ?? {},
-          reconcileRepositoryEffects,
         });
         throwIfAborted(options.signal);
         return args.retryUncertain
@@ -695,7 +662,6 @@ export async function runPlaybookRun(options = {}) {
     durableRecord = settled.deliveredRecord ?? await lease.settle({
       attemptId: settled.uncertainRecord.uncertain.attemptId,
       snapshot: settled.snapshot,
-      unresolvedEffects: settled.unresolvedEffects,
       retentionUpdates: settled.retentionUpdates,
     });
     await reportHeadlessReplay(replayChannel);
@@ -792,7 +758,6 @@ export async function driveHeadlessCaptainTurn({
   createCaptainRuntime,
   createCaptainSessionId,
   createHostRuntime = createTmuxPlayRuntime,
-  createEffectLedgerWriteAhead,
   restoreSnapshot,
   reconcileUncertainTurnReplay = false,
   beforeBossTurn,
@@ -840,20 +805,13 @@ export async function driveHeadlessCaptainTurn({
         ...(createCaptainRuntime ? { createCaptainRuntime } : {}),
         ...(createCaptainSessionId ? { createCaptainSessionId } : {}),
         createHostRuntime,
-        ...(createEffectLedgerWriteAhead
-          ? { createEffectLedgerWriteAhead }
-          : {}),
         ...(restoreSnapshot !== undefined ? { restoreSnapshot } : {}),
         ...(reconcileUncertainTurnReplay
           ? { reconcileUncertainTurnReplay: true }
           : {}),
       });
       ({ shell, host, snapshot: baselineSnapshot } = created);
-      uncertainRecord = await beforeBossTurn?.(
-        baselineSnapshot,
-        shell,
-        created.reconcileRepositoryEffects,
-      );
+      uncertainRecord = await beforeBossTurn?.(baselineSnapshot, shell);
     } catch (error) {
       throw new HeadlessHostSetupError(error);
     }
@@ -881,7 +839,7 @@ export async function driveHeadlessCaptainTurn({
         "Captain turn settled without an exportable session settlement",
       );
     }
-    const { snapshot, unresolvedEffects, retentionUpdates } = settlement;
+    const { snapshot, retentionUpdates } = settlement;
     if (
       snapshot.captain?.sessionId === sessionId ||
       snapshot.issuedSessionIds?.includes(sessionId)
@@ -894,7 +852,6 @@ export async function driveHeadlessCaptainTurn({
       sessionId,
       reply: replies[0],
       snapshot,
-      unresolvedEffects,
       retentionUpdates,
       config: cloneJson(config),
       cwd,
@@ -937,48 +894,6 @@ export class CaptainSessionHostCleanupError extends AggregateError {
   }
 }
 
-async function createStoreEffectLedgerService(lease) {
-  let mirror =
-    (await lease.read())?.effectLedger ?? emptyPlaybookEffectLedger();
-  mirror = assertPlaybookEffectLedger(mirror);
-  return Object.freeze({
-    snapshot: () => mirror,
-    async refresh() {
-      mirror = assertPlaybookEffectLedger(
-        (await lease.read())?.effectLedger ?? emptyPlaybookEffectLedger(),
-      );
-      return mirror;
-    },
-    async writeAhead(authority, commands) {
-      mirror = assertPlaybookEffectLedger(
-        await lease.writeEffectLedger(authority, commands),
-      );
-      return mirror;
-    },
-  });
-}
-
-function effectLedgerSnapshotFromCapabilities(hostCapabilities) {
-  const capabilities = Object.values(hostCapabilities);
-  if (capabilities.length === 0) return emptyPlaybookEffectLedger();
-  const mirror = assertPlaybookEffectLedger(
-    capabilities[0].effectLedger.snapshot(),
-  );
-  for (const capability of capabilities.slice(1)) {
-    if (
-      !isDeepStrictEqual(
-        assertPlaybookEffectLedger(capability.effectLedger.snapshot()),
-        mirror,
-      )
-    ) {
-      throw new Error(
-        "schema-3 current-host capabilities disagree on their effect ledger",
-      );
-    }
-  }
-  return mirror;
-}
-
 function isCaptainSessionHostCleanupIncomplete(error) {
   if (error instanceof CaptainSessionHostCleanupError) return true;
   return (
@@ -989,84 +904,22 @@ function isCaptainSessionHostCleanupIncomplete(error) {
 
 // A saved actor result carries its string `guard`; the result of a player
 // exchange that delivered no output (`{ exchange, account? }`) never does, so
-// it is never injected as the step's result (recovery-27).
+// it is reported as such (recovery-27).
 function isActorResult(result) {
   return result !== null && typeof result === 'object' && !Array.isArray(result) && typeof result.guard === 'string';
 }
 
-// A null position cannot be rehydrated. Use the saved scope identities
-// to fold only the matching prefix of the pre-turn stack, against its own
-// ledger. A step result or a later receipt cannot establish a new milestone.
-function lostDelivery(record, changedBoundaries, changedOperations) {
-  const { priorDelivery, steps } = record.uncertain.progress ?? {};
-  if (!priorDelivery) return undefined;
-  const frames = record.snapshot.frames;
-  const { ownerSessionId, path } = priorDelivery;
-  const owner = frames.find(frame => frame.sessionId === ownerSessionId);
-  const stepOwns = steps.some(step => step.kind !== 'investigation' &&
-    step.runtimeSessionId === ownerSessionId && (!owner || step.playbookId === owner.playbookId));
-  const effectSessionId = owner?.runtime.retainedEffectSourceSessionId ?? ownerSessionId;
-  const effectOwns = [...changedBoundaries, ...changedOperations].some(effect =>
-    effect.runtimeSessionId === effectSessionId &&
-    (!owner || effect.playbookId === undefined || effect.playbookId === owner.playbookId));
-  if (!stepOwns && !effectOwns) return undefined;
-
-  let folded;
-  for (let index = path.length - 1; index >= 0; index--) {
-    const { scopeId, relay } = path[index];
-    const saved = frames[index].runtime.delivery ?? { scopeId, milestones: [], boundaryIds: [] };
-    folded = folded ? mergeDeliveryRecords(saved, folded, relay === true) : saved;
-  }
-  const root = frames[0];
-  const command = '/' + record.structuralProjection.catalog[root.playbookId].command;
-  return projectDelivery(root.sessionId, command, folded, record.snapshot.effectLedger);
-}
-
-// recovery-27: admitting the answer appends a boundary and consumes the
-// question before calling the player. A 20.0.0 step has no exchange number.
-// Inspect the adjacent boundaries of this operation, not the last two steps
-// of the run, which may include other work or an automatic answer.
-function interruptedAnswer(operation, ledger, record) {
-  if (operation.logicalReceipt !== undefined || operation.checkpoint !== undefined ||
-      operation.pendingQuestion !== undefined || operation.playerContinuation !== undefined ||
-      operation.checkpointRestorationEligible || operation.boundaryIds.length < 2) return false;
-  const [questionId, answerId] = operation.boundaryIds.slice(-2);
-  const before = record.snapshot.effectLedger;
-  const answer = ledger.boundaries.find(boundary => boundary.boundaryId === answerId);
-  // A recovery can itself be interrupted. Its retry marker gets a new
-  // attempt id, but the pre-turn ledger still delimits the same work.
-  if (answer.sequence <= before.boundaries.length) return false;
-  const prior = before.logicalOperations.find(entry => entry.operationId === operation.operationId);
-  if (prior?.boundaryIds.at(-1) === questionId) return prior.pendingQuestion !== undefined;
-  // Captain can also answer a question asked in this very turn. In that
-  // case the pre-turn snapshot cannot yet contain the pending question.
-  const question = ledger.boundaries.find(boundary => boundary.boundaryId === questionId);
-  return question.dispositions.includes('deferred') && question.check !== 'failed' &&
-    question.semanticCandidate?.guard === 'needsBossReply';
-}
-
-export function restoreInterruptedProgress(record, ledger) {
+export function restoreInterruptedProgress(record) {
   const base = record.snapshot;
   const progress = record.uncertain.progress;
-  const current = assertPlaybookEffectLedger(ledger);
-  if (!isPlaybookEffectLedgerMonotonicExtension(base.effectLedger, current)) {
-    throw new Error('Captain recovery evidence changed incompatibly');
-  }
   const steps = progress?.steps ?? [];
   const saved = progress?.snapshot;
-  const changedBoundaries = current.boundaries.filter((boundary, index) => !isDeepStrictEqual(boundary, base.effectLedger.boundaries[index]));
-  const changedOperations = current.logicalOperations.filter((operation, index) => !isDeepStrictEqual(operation, base.effectLedger.logicalOperations[index]));
   const noWork = isUncertainTurnDiscardable(record);
-  // recovery-27: the answer Captain selected reached no player where it is
-  // the attempt's last step and the ledger still binds its run's question,
-  // under the session that owns the run's effects, an adopted source's
-  // included. What Boss is told follows the restored position, which holds
-  // the question again or does not; the controls say what Boss may do.
-  const effectOwner = (step) => saved?.frames?.find((frame) => frame.sessionId === step.runtimeSessionId)
-    ?.runtime.retainedEffectSourceSessionId ?? step.runtimeSessionId;
-  const undelivered = (step) => step === steps.at(-1) && current.logicalOperations.some((operation) =>
-    operation.pendingQuestion !== undefined && current.boundaries.some((boundary) =>
-      boundary.runtimeSessionId === effectOwner(step) && operation.boundaryIds.includes(boundary.boundaryId)));
+  // recovery-27: the exchange that delivers an answer is saved as started
+  // before its player is called, so an answer that is the attempt's last step
+  // reached no player. What Boss is told follows the restored position, which
+  // holds the question again or does not.
+  const undelivered = (step) => step === steps.at(-1);
   const undeliveredAnswer = saved?.pendingBossQuestions?.length
     ? ' The answer did not reach the player; the question is pending again.'
     : ' The answer did not reach the player, and the restored run no longer holds its question.';
@@ -1089,23 +942,20 @@ export function restoreInterruptedProgress(record, ledger) {
     if (step.exchange !== undefined) {
       const exchange = `${name} player call: exchange ${step.exchange.ordinal}`;
       return step.result === undefined
-        ? `${exchange} started; no result was saved.`
+        ? step.reply === undefined
+          ? `${exchange} started; no reply was saved.`
+          : `${exchange} replied; no result was accepted from the saved reply.`
         : isActorResult(step.result)
           ? `${exchange} result saved.`
           : `${exchange} ended without an outcome (${step.result.exchange}).`;
     }
     return `${name} ${step.kind} call: ${step.result === undefined ? 'started; no result was saved' : step.result?.status === undefined ? 'result saved' : `returned ${step.result.status}`}.`;
   });
-  if (changedOperations.some(operation => interruptedAnswer(operation, current, record))) {
-    facts.push('Your answer was accepted for delivery. The player may have acted. ' +
-      'The effects are unresolved, so this step cannot be retried. Reconciliation cannot restore the call. ' +
-      'Choose “Abandon unresolved workflow attempt” to end the run and keep your files.');
-  }
-  const workerReports = changedBoundaries.flatMap((boundary) => {
-    const completedStep = steps.find((step) => step.kind === 'player' &&
-      step.workerEvidence?.boundaryId === boundary.boundaryId);
-    if (!completedStep) return [];
-    const report = workerReportExcerpt(boundary, completedStep.workerEvidence.playerId, completedStep.result.guard);
+  // playbook-captain-79: what each player said rests on its saved reply. A
+  // question Boss is asked is reported as the question.
+  const workerReports = steps.flatMap((step) => {
+    if (step.reply === undefined || step.workerEvidence === undefined || step.result?.guard === 'needsBossReply') return [];
+    const report = workerReportExcerpt(step.reply, step.workerEvidence.playerId);
     return report === undefined ? [] : [report];
   });
   const completedRoots = steps.filter((step) => step.kind === 'completion' && step.result.retention !== 'keep').map((step) => ({ kind: 'clear', rootPlaybookId: step.playbookId }));
@@ -1115,50 +965,26 @@ export function restoreInterruptedProgress(record, ledger) {
   const report = {
     ...(investigated === undefined ? {} : { investigation: { rootSessionId: investigated.runtimeSessionId, ...investigated.result } }),
     retentionUpdates: completedRoots,
-    effects: projectUnresolvedEffects(current, [
-      ...changedBoundaries.map(({ boundaryId }) => ({ kind: 'boundary', boundaryId })),
-      ...changedOperations.map(({ operationId }) => ({ kind: 'logical-operation', operationId })),
-    ]),
     text: [noWork
       ? 'The last message was not processed. Your previous position and pending questions are restored; no work was repeated.'
       : saved
         ? completion && !saved.frames?.length
           ? 'The completed run is restored; no work was repeated.'
           : 'The run stopped. Its saved position is restored; no work was repeated. Choose how to continue. Before repeating unfinished work, confirm that the earlier worker has stopped and check any outside actions it may have taken.'
-        : 'The exact stopping point was not saved. Delivery evidence extends only to the pre-turn snapshot. Later delivery is unknown. Files and repository evidence are preserved; no work was repeated. Check the saved work and stop any earlier worker before starting another attempt.', ...facts, ...(workerReports.length ? [workerRecoveryReportBlock(workerReports)] : [])].join('\n\n'),
+        : 'The exact stopping point was not saved. Files are left as they are; no work was repeated. Before starting another attempt, confirm that the earlier worker has stopped and check any outside actions it may have taken.', ...facts, ...(workerReports.length ? [workerRecoveryReportBlock(workerReports)] : [])].join('\n\n'),
   };
   if (noWork) return { snapshot: base, report };
   if (saved) {
-    if (!isPlaybookEffectLedgerMonotonicExtension(saved.effectLedger, current)) throw new Error('Saved step evidence changed incompatibly');
     const frames = saved.frames?.map((frame) => {
       const checkpoint = frame.runtime.recoveryCheckpoint;
-      const step = steps.find((entry) => entry.id === checkpoint?.id && entry.runtimeSessionId === frame.sessionId && entry.playbookId === frame.playbookId && entry.stateId === checkpoint?.stateId);
-      const { failedEffectAttempt: priorAttempt, ...runtime } = frame.runtime;
-      const interrupted = step !== undefined && checkpoint?.id === progress.positionStepId;
-      // recovery-27: an attempt saved as none was saved before its boundary,
-      // as an exchange's position is, so it too is read from the ledger.
-      const attempts = priorAttempt && (interrupted || priorAttempt.attemptId === null)
-        ? new Set(current.boundaries.filter(({ sequence }) => sequence > priorAttempt.boundaryPrefix).map(({ attemptId }) => attemptId)) : undefined;
-      const failedEffectAttempt = attempts === undefined ? priorAttempt : attempts.size > 1 ? undefined
-        : { boundaryPrefix: priorAttempt.boundaryPrefix, attemptId: attempts.values().next().value ?? null };
-      return { ...frame, runtime: { ...runtime, effectLedger: current,
-        ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }),
-        ...(!isActorResult(step?.result) || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
-      } };
+      if (checkpoint === undefined || checkpoint.id !== progress.positionStepId) return frame;
+      const step = steps.find((entry) => entry.id === checkpoint.id && entry.runtimeSessionId === frame.sessionId && entry.playbookId === frame.playbookId && entry.stateId === checkpoint.stateId);
+      return step === undefined ? frame : { ...frame, runtime: withJournalledStep(frame.runtime, step) };
     });
-    return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...(frames ? { frames } : {}) }), report };
+    return { snapshot: { ...saved, ...(frames ? { frames } : {}) }, report };
   }
-  // An investigation changes nothing of the run it reached, so it owns no retained generation.
-  const owners = new Set([...changedBoundaries, ...changedOperations, ...(progress?.steps ?? []).filter(({ kind }) => kind !== 'investigation')].map((entry) => entry.runtimeSessionId));
-  const clears = Object.entries(record.retainedGenerations ?? {})
-    .filter(([, generation]) => generation.frames.some((frame) => owners.has(frame.sessionId) || owners.has(frame.runtime.retainedEffectSourceSessionId)))
-    .map(([rootPlaybookId]) => ({ kind: 'clear', rootPlaybookId }));
-  const delivery = lostDelivery(record, changedBoundaries, changedOperations);
-  const { frames, pendingBossQuestions, lastError, retainedEffectReconciliation, ...chat } = base;
-  return {
-    snapshot: assertPlaybookCaptainShellSnapshot({ ...chat, mode: 'chat', effectLedger: current }),
-    report: { ...report, ...(delivery && { delivery }), retentionUpdates: [...completedRoots, ...clears], unresolvedEffects: report.effects },
-  };
+  const { frames, pendingBossQuestions, lastError, ...chat } = base;
+  return { snapshot: { ...chat, mode: 'chat' }, report };
 }
 
 // A drained turn can retain its actual stopped stack without replaying work.
@@ -1172,22 +998,6 @@ export async function settleInterruptedRecovery(shell, lease) {
   return { attemptId: record.uncertain.attemptId, record: await lease.settle({ attemptId: record.uncertain.attemptId, ...settlement }) };
 }
 
-// playbook-cli-119: fix the comparison value before any runtime sees it.
-// Only a missing player call can change the validated source.
-function snapshotForRestore(source) {
-  const snapshot = assertPlaybookCaptainShellSnapshot(source);
-  if (snapshot.mode !== "engaged.parked") return snapshot;
-  const frames = snapshot.frames.map((frame) => {
-    const checkpoint = restoredCheckpoint(frame.runtime, frame.sessionId);
-    if (checkpoint === frame.runtime.recoveryCheckpoint) return frame;
-    return Object.freeze({
-      ...frame,
-      runtime: Object.freeze({ ...frame.runtime, recoveryCheckpoint: checkpoint }),
-    });
-  });
-  return Object.freeze({ ...snapshot, frames: Object.freeze(frames) });
-}
-
 export async function createCaptainSessionHost({
   config,
   sessionId,
@@ -1199,7 +1009,6 @@ export async function createCaptainSessionHost({
   createCaptainRuntime,
   createCaptainSessionId,
   createHostRuntime = createTmuxPlayRuntime,
-  createEffectLedgerWriteAhead,
   restoreSnapshot,
   reconcileUncertainTurnReplay = false,
   signal,
@@ -1207,53 +1016,18 @@ export async function createCaptainSessionHost({
   initialVisible = [],
   approvalHandler,
 }) {
+  if (sessionLease.sessionId !== sessionId) throw new Error('Captain host lease does not belong to its logical session');
   if (restoreSnapshot !== undefined) await sessionLease.assertContinuable({ cwd, executionProjection: config });
-  const hostCapabilities = await createRepositoryEffectCapabilities({
-    cwd,
-    catalog: config.catalog,
-    sessionId,
-    sessionLease,
-    createWriteAhead:
-      createEffectLedgerWriteAhead ?? createStoreEffectLedgerService,
-  });
-  const reconcileRepositoryEffects = async () => {
-    await refreshRepositoryEffectCapabilities(hostCapabilities);
-    await recoverIncompleteRepositoryEffects({
-      catalog: config.catalog,
-      capabilities: hostCapabilities,
-    });
-    return effectLedgerSnapshotFromCapabilities(hostCapabilities);
-  };
-  try {
-    await reconcileRepositoryEffects();
-  } catch (error) {
-    if (!reconcileUncertainTurnReplay) throw error;
-    throw new Error(
-      `Captain uncertain turn repository-effect reconciliation failed: ${message(error)}`,
-      { cause: error },
-    );
-  }
-  const currentEffectLedger = () =>
-    effectLedgerSnapshotFromCapabilities(hostCapabilities);
   const interrupted = reconcileUncertainTurnReplay && typeof sessionLease.read === 'function'
     ? await sessionLease.read() : undefined;
   let sourceSnapshot = restoreSnapshot;
   let interruptedReport;
-  if (interrupted) {
-    const restored = restoreInterruptedProgress(interrupted, currentEffectLedger());
-    sourceSnapshot = restored.snapshot;
-    interruptedReport = restored.report;
-  } else if (sourceSnapshot && !isDeepStrictEqual(sourceSnapshot.effectLedger, currentEffectLedger())) {
-    const recovered = await sessionLease.read?.();
-    if (recovered?.state !== 'settled' || !isDeepStrictEqual(recovered.snapshot.effectLedger, currentEffectLedger())) {
-      throw new Error('Captain session effect ledger requires reconciliation before source-state restoration');
-    }
-    sourceSnapshot = recovered.snapshot;
-  }
+  if (interrupted) ({ snapshot: sourceSnapshot, report: interruptedReport } = restoreInterruptedProgress(interrupted));
   if (sourceSnapshot !== undefined && typeof sessionLease.readHints === "function") {
     sourceSnapshot = attachSessionHints(sourceSnapshot, await sessionLease.readHints());
   }
-  if (sourceSnapshot !== undefined) sourceSnapshot = snapshotForRestore(sourceSnapshot);
+  // playbook-cli-119: the value the restored shell is compared with.
+  if (sourceSnapshot !== undefined) sourceSnapshot = assertPlaybookCaptainShellSnapshot(sourceSnapshot);
   let presentationAttachments = [];
   const mediaProjector = createSessionMediaProjector({ lease: sessionLease, onEvidence: (asset, origin) => shell.recordMediaEvidence(asset, origin.runtimeSessionId) });
   const bufferedRecords = [];
@@ -1281,7 +1055,7 @@ export async function createCaptainSessionHost({
     beginPreparationMedia: (runtimeSessionId) => mediaProjector.beginPreparation(runtimeSessionId),
     abortPreparation: (reason) => host?.abortActiveTurn(typeof reason === 'string' ? reason : 'Captain preparation exceeded its 150-second limit'),
     loadModule,
-    hostCapabilities,
+    cwd,
     ...(typeof sessionLease.resolveAttachments === 'function' ? { resolveAttachments: (references, signal) => sessionLease.resolveAttachments(references, { signal }) } : {}),
     ...(typeof sessionLease.recordProgress === 'function' ? {
       recordProgress: (change) => sessionLease.recordProgress(change),
@@ -1298,11 +1072,6 @@ export async function createCaptainSessionHost({
       acknowledged(participantId, token, rootId) { sessionLease.acknowledgeHint?.(participantId, token, rootId); },
       adopted(source, target) { sessionLease.moveHints?.(source, target); },
       async reset(participantId, reason) { await sessionLease.append({ type: "continuity_reset", timestamp: Date.now(), participantId, reason }); },
-    },
-    unresolvedEffectSettlement: {
-      begin: (input) => sessionLease.beginUnresolvedEffectAbandonment(input),
-      complete: (input) =>
-        sessionLease.completeUnresolvedEffectAbandonment(input),
     },
     ...(createCaptainRuntime ? { createCaptainRuntime } : {}),
     ...(createCaptainSessionId
@@ -1386,7 +1155,7 @@ export async function createCaptainSessionHost({
         onRecord: record => publication.dispatch(record, value => observer.onRecord(value)),
       }) }),
     };
-    return { shell, host: observedHost, snapshot, reconcileRepositoryEffects, cancelPendingApprovals: approvals.close, getInterruptedSettlement: (attemptId) => attemptId !== undefined && interruptedSettlement?.attemptId === attemptId ? interruptedSettlement.record : undefined };
+    return { shell, host: observedHost, snapshot, cancelPendingApprovals: approvals.close, getInterruptedSettlement: (attemptId) => attemptId !== undefined && interruptedSettlement?.attemptId === attemptId ? interruptedSettlement.record : undefined };
   } catch (error) {
     approvals.close();
     let hostCleanupFailure;
@@ -1529,12 +1298,8 @@ export async function installRetainedGenerationsForLaunch({
   onInvalidRecord,
   mayAdoptFrom,
   retainedGenerations,
-  reconcileRepositoryEffects,
 }) {
   let authoritative = retainedGenerations;
-  // PBCLI-53: a fresh target takes the reported evidence of the record its
-  // initialization published, a transferred predecessor's included.
-  let reported;
   if (freshBoundary !== undefined) {
     const record = await lease.initializeSettledWithPredecessor({
       ...freshBoundary,
@@ -1543,17 +1308,11 @@ export async function installRetainedGenerationsForLaunch({
       ...(mayAdoptFrom === undefined ? {} : { mayAdoptFrom }),
     });
     authoritative = record.retainedGenerations ?? {};
-    reported = record.snapshot.reportedEvidence;
+    onFreshRecord?.(record);
   } else if (lease.readHints) {
     authoritative = attachRetainedHints(authoritative, await lease.readHints());
   }
-  await reconcileRepositoryEffects?.();
-  if (freshBoundary !== undefined) {
-    onFreshRecord?.(await lease.read());
-  }
-  await (reported === undefined
-    ? shell.installRetainedGenerations(authoritative)
-    : shell.installRetainedGenerations(authoritative, reported));
+  await shell.installRetainedGenerations(authoritative);
   await lease.assertOwner();
   return authoritative;
 }
@@ -2106,7 +1865,7 @@ async function reportUncertainSession(stderr, sessionId, hasRecordedWork = false
     [
       `playbook run: Captain session ${JSON.stringify(sessionId)} has an uncertain turn and will not be replayed automatically`,
       hasRecordedWork
-        ? "Retry restores and reports the saved work without running it. Discard is unavailable because work or repository evidence was recorded."
+        ? "Retry restores and reports the saved work without running it. Discard is unavailable because work was recorded."
         : "Retry restores and reports without running work. Discard abandons the attempted turn only when no work was recorded.",
       `playbook run --session ${sessionId} --retry-uncertain`,
       ...(hasRecordedWork ? [] : [`playbook run --session ${sessionId} --discard-uncertain`]),
@@ -2115,16 +1874,14 @@ async function reportUncertainSession(stderr, sessionId, hasRecordedWork = false
   );
 }
 
-export async function reportSkippedCaptainSession(
+export async function reportInvalidCaptainSession(
   stderr,
   commandName,
-  kind,
-  { sessionId, path, schemaVersion, reason },
+  { sessionId, path, reason },
 ) {
-  const explanation = reason ?? `schema ${JSON.stringify(schemaVersion)} is unsupported`;
   await writeStream(
     stderr,
-    `${commandName}: skipping ${kind} Captain session ${JSON.stringify(sessionId)} at ${JSON.stringify(path)} because ${explanation}; move it outside the sessions directory or remove it to silence this warning\n`,
+    `${commandName}: skipping invalid Captain session ${JSON.stringify(sessionId)} at ${JSON.stringify(path)} because ${reason}; move it outside the sessions directory or remove it to silence this warning\n`,
   );
 }
 

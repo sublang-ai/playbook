@@ -10,12 +10,12 @@ import { findMachineConfig, pinIntrospection } from "./.slc-verify/verify.js";
 import * as fsm from "./captain.fsm.js";
 
 const PINNED = {
-  "initial": "hub",
+  "initial": "ready",
   "captain": [
     {
       "state": "deciding",
       "actor": "captain",
-      "sourceItem": "CAPTAIN-1",
+      "sourceItem": "captain-1",
       "player": "",
       "resultKeys": [
         "deliver",
@@ -30,42 +30,42 @@ const PINNED = {
       "onDone": [
         {
           "index": 0,
-          "target": "hub",
+          "target": "ready",
           "guarded": true
         },
         {
           "index": 1,
-          "target": "reporting",
+          "target": "closing",
           "guarded": true
         },
         {
           "index": 2,
-          "target": "reporting",
+          "target": "closing",
           "guarded": true
         },
         {
           "index": 3,
-          "target": "reporting",
+          "target": "closing",
           "guarded": true
         },
         {
           "index": 4,
-          "target": "reporting",
+          "target": "closing",
           "guarded": true
         },
         {
           "index": 5,
-          "target": "reporting",
+          "target": "closing",
           "guarded": true
         },
         {
           "index": 6,
-          "target": "reporting",
+          "target": "closing",
           "guarded": true
         },
         {
           "index": 7,
-          "target": "reporting",
+          "target": "closing",
           "guarded": true
         },
         {
@@ -77,11 +77,6 @@ const PINNED = {
       "onError": [
         {
           "index": 0,
-          "target": "hub",
-          "guarded": true
-        },
-        {
-          "index": 1,
           "target": "failed",
           "guarded": false
         }
@@ -91,7 +86,7 @@ const PINNED = {
     {
       "state": "answeringCommand",
       "actor": "captain",
-      "sourceItem": "CAPTAIN-2",
+      "sourceItem": "captain-2",
       "player": "",
       "resultKeys": [
         "done"
@@ -99,7 +94,12 @@ const PINNED = {
       "onDone": [
         {
           "index": 0,
-          "target": "hub",
+          "target": "ready",
+          "guarded": true
+        },
+        {
+          "index": 1,
+          "target": "failed",
           "guarded": false
         }
       ],
@@ -113,9 +113,9 @@ const PINNED = {
       "on": {}
     },
     {
-      "state": "reporting",
+      "state": "closing",
       "actor": "captain",
-      "sourceItem": "CAPTAIN-3",
+      "sourceItem": "captain-3",
       "player": "",
       "resultKeys": [
         "done"
@@ -123,7 +123,12 @@ const PINNED = {
       "onDone": [
         {
           "index": 0,
-          "target": "hub",
+          "target": "ready",
+          "guarded": true
+        },
+        {
+          "index": 1,
+          "target": "failed",
           "guarded": false
         }
       ],
@@ -139,7 +144,7 @@ const PINNED = {
   ],
   "quiescent": [
     {
-      "state": "hub",
+      "state": "ready",
       "final": false,
       "on": {
         "BOSS_TURN": [
@@ -214,7 +219,7 @@ const PINNED = {
   ],
   "rootOn": {},
   "interruptTargets": []
-};
+} as const;
 
 describe("captain: FSM introspection", () => {
   it('matches the machine topology pinned at build time', () => {

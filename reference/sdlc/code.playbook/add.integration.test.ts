@@ -53,7 +53,7 @@ function fixture() {
 function entry(id: string, command: string, overrides = '{}') {
   return `const base = {
     id: ${JSON.stringify(id)}, command: ${JSON.stringify(command)}, intent: 'Count paid orders',
-    artifactSchema: 3, runtimeProfile: {kind: 'bespoke', artifactSchema: 3},
+    artifactSchema: 4, runtimeProfile: {kind: 'bespoke', artifactSchema: 4},
     requiredRoleIds: ['checker', 'second-checker'],
     concurrentRoleSets: [['checker', 'second-checker']],
     validateOptions() { throw Error('registration must not validate runtime options'); },
@@ -123,7 +123,7 @@ describe('playbook add', () => {
     mkdirSync(dirname(f.config));
     writeFileSync(f.config, JSON.stringify(f.initial));
     writeFileSync(f.entryPath, entry('artifact-2026', 'show-orders', `{
-      runtimeProfile: Object.freeze({kind: 'shared-factory', compat: Object.freeze({artifactSchema: 3, runtimeAbi: 1})}),
+      runtimeProfile: Object.freeze({kind: 'shared-factory', compat: Object.freeze({artifactSchema: 4, runtimeAbi: 1})}),
       requiredRoleIds: [], concurrentRoleSets: []
     }`));
     expect(f.add()).toMatchObject({ code: 0, out: expect.stringContaining('/show-orders') });
@@ -201,9 +201,9 @@ describe('playbook add', () => {
     ['unroutable command', '{command: "orders.v1"}', 'routable slash command name'],
     ['reserved command', '{command: "captain"}', 'reserved internal Captain command'],
     ['invalid intent', '{intent: 42}', 'intent must be'],
-    ['unsupported schema', '{artifactSchema: 2}', 'artifactSchema must be 3'],
+    ['unsupported schema', '{artifactSchema: 3}', 'artifactSchema must be 4'],
     ['missing profile', '{runtimeProfile: undefined}', 'runtimeProfile must be a plain object'],
-    ['invalid compatibility', '{runtimeProfile: {kind: "shared-factory", compat: {artifactSchema: 2, runtimeAbi: 1}}}', 'artifactSchema must match'],
+    ['invalid compatibility', '{runtimeProfile: {kind: "shared-factory", compat: {artifactSchema: 3, runtimeAbi: 1}}}', 'artifactSchema must match'],
     ['wrong role type', '{requiredRoleIds: [42]}', 'requiredRoleIds must contain only strings'],
     ['duplicate roles', '{requiredRoleIds: ["checker", "checker"]}', 'roles that collide'],
     ['noncanonical role', '{requiredRoleIds: ["Checker"]}', 'noncanonical role'],

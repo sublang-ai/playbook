@@ -3,9 +3,9 @@
 
 // PBCLI-99: the machine identity (DR-087, playbook-cli-97/95) over isolated
 // state directories and real child processes, and its carriage in session
-// leases and repository claims beside legacy host-name owners.
+// leases beside legacy host-name owners.
 
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   chmod,
@@ -22,7 +22,6 @@ import {
 } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   MACHINE_IDENTITY_TAG_PREFIX,
@@ -32,9 +31,7 @@ import {
 } from './machine-identity.js';
 import { resolveMachineIdentity as resolveWithFileOperations } from './bin/machine-identity.js';
 import { createCaptainSessionStore } from './bin/session-store.js';
-import { createRepositoryEffectCoordinator } from './bin/repository-effects.js';
 
-const execFileAsync = promisify(execFile);
 const tempDirs: string[] = [];
 const children = new Set<ChildProcess>();
 const UNAVAILABLE = 'PLAYBOOK_MACHINE_IDENTITY_UNAVAILABLE';
@@ -193,7 +190,7 @@ describe('the machine identity file (PBCLI-97/95)', () => {
   });
 });
 
-describe('leases and claims carry the machine identity (PBCLI-23/59)', () => {
+describe('leases carry the machine identity (PBCLI-23)', () => {
   const sessionId = '90000000-0000-4000-8000-000000000031';
   const token = () => randomUUID();
 
@@ -201,21 +198,6 @@ describe('leases and claims carry the machine identity (PBCLI-23/59)', () => {
     const sessionsDir = join(root, 'sessions');
     await mkdir(sessionsDir, { recursive: true, mode: 0o700 });
     return sessionsDir;
-  }
-
-  async function gitRepo(root: string) {
-    const repo = join(root, 'repo');
-    await mkdir(repo, { mode: 0o700 });
-    // The fixture's Git runs without the developer's signing setup, as
-    // repository-effects.test.ts runs its own.
-    const git = (...args: string[]) => execFileAsync('git', ['-C', repo, '-c', 'commit.gpgsign=false', ...args]);
-    for (const args of [['init', '--quiet'], ['config', 'user.name', 'Identity Test'], ['config', 'user.email', 'identity@example.invalid']]) {
-      await git(...args);
-    }
-    await writeFile(join(repo, 'base.txt'), 'base\n');
-    await git('add', '--all');
-    await git('commit', '--quiet', '-m', 'base');
-    return repo;
   }
 
   async function writeOwner(sessionsDir: string, owner: Record<string, unknown>) {
@@ -247,25 +229,19 @@ describe('leases and claims carry the machine identity (PBCLI-23/59)', () => {
     void xdg;
   });
 
-  it('resolves again at the next lease and claim once a refused identity file is repaired', async () => {
+  it('resolves again at the next lease once a refused identity file is repaired', async () => {
     const { root, env, home, path, xdg } = await scenario();
     const sessionsDir = await sessionsDirFor(root);
-    const repo = await gitRepo(root);
     await mkdir(join(xdg, 'playbook'), { recursive: true, mode: 0o700 });
     await writeFile(path, 'nonsense\n', { mode: 0o600 });
     const store = createCaptainSessionStore({ sessionsDir, env, homeDir: home, createLeaseToken: token });
-    const coordinator = createRepositoryEffectCoordinator({ env, homeDir: home, pollIntervalMs: 2 });
     await expect(store.acquire(sessionId)).rejects.toThrow(`machine identity file ${path} is unavailable`);
-    await expect(coordinator.acquire(repo)).rejects.toMatchObject({ code: UNAVAILABLE });
 
     const value = `machine-id:v1:${randomUUID()}`;
     await writeFile(path, `${value}\n`, { mode: 0o600 });
     const lease = await store.acquire(sessionId);
     expect(JSON.parse(await readFile(join(sessionsDir, `.${sessionId}.lock`, 'owner.json'), 'utf8')).hostname).toBe(value);
     await lease.release();
-    const claim = await coordinator.acquire(repo);
-    expect(JSON.parse(await readFile(join(repo, '.git', 'playbook-effect-claims', 'active', 'owner.json'), 'utf8')).hostname).toBe(value);
-    await claim.release();
   });
 
   it('reclaims a dead tagged owner of this machine and refuses another machine, naming the identity', async () => {
@@ -316,41 +292,5 @@ describe('leases and claims carry the machine identity (PBCLI-23/59)', () => {
     await writeOwner(sessionsDir, { ...base, ownerToken: token(), hostname: 'machine-id:v1:not-a-uuid' });
     await expect(reclaimer.acquire(sessionId)).rejects.toThrow(/cannot be verified/);
     expect(await reclaimer.readLeaseState(sessionId)).toBe('unknown');
-  });
-
-  it('publishes the tagged identity in a repository claim and classifies owners the same way', async () => {
-    const { root, env, home } = await scenario();
-    const repo = await gitRepo(root);
-    const identity = await resolveMachineIdentity({ env });
-
-    const coordinator = createRepositoryEffectCoordinator({ env, homeDir: home, pollIntervalMs: 2 });
-    const claim = await coordinator.acquire(repo);
-    const root_ = join(repo, '.git', 'playbook-effect-claims');
-    const active = JSON.parse(await readFile(join(root_, 'active', 'owner.json'), 'utf8'));
-    expect(active.hostname).toBe(identity);
-    await claim.release();
-
-    const other = `machine-id:v1:${randomUUID()}`;
-    await mkdir(join(root_, 'stage'), { mode: 0o700 });
-    await writeFile(join(root_, 'stage', 'owner.json'), `${JSON.stringify({ schema: 1, ownerToken: randomUUID(), pid: 4242, hostname: other })}\n`, { mode: 0o600 });
-    await rename(join(root_, 'stage'), join(root_, 'active'));
-    await expect(
-      createRepositoryEffectCoordinator({ env, homeDir: home, pollIntervalMs: 2, probeProcess: async () => 'dead' }).acquire(repo),
-    ).rejects.toThrow(`another machine (identity ${JSON.stringify(other)})`);
-
-    await rm(join(root_, 'active'), { recursive: true, force: true });
-    await mkdir(join(root_, 'stage'), { mode: 0o700 });
-    await writeFile(join(root_, 'stage', 'owner.json'), `${JSON.stringify({ schema: 1, ownerToken: randomUUID(), pid: 4242, hostname: hostname() })}\n`, { mode: 0o600 });
-    await rename(join(root_, 'stage'), join(root_, 'active'));
-    const legacy = await createRepositoryEffectCoordinator({ env, homeDir: home, pollIntervalMs: 2, probeProcess: async () => 'dead' }).acquire(repo);
-    expect(JSON.parse(await readFile(join(root_, 'active', 'owner.json'), 'utf8')).hostname).toBe(identity);
-    await legacy.release();
-
-    const broken = await scenario();
-    await mkdir(join(broken.xdg, 'playbook'), { recursive: true, mode: 0o700 });
-    await writeFile(broken.path, 'nonsense\n', { mode: 0o600 });
-    await expect(
-      createRepositoryEffectCoordinator({ env: broken.env, homeDir: broken.home, pollIntervalMs: 2 }).acquire(repo),
-    ).rejects.toMatchObject({ code: UNAVAILABLE });
   });
 });

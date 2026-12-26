@@ -213,7 +213,6 @@ async function parkSession(dir: string, controllers: Controller[], scriptedReply
     mode: 'engaged.parked',
     frames: [{ playbookId: 'ship', runtime: { state: { stateId: 'failed' } } }],
   });
-  expect(parked.unresolvedEffects).toEqual([]);
   expect(Object.keys(parked.retainedGenerations ?? {}).sort()).toEqual(['other', 'ship']);
   expect(endings(parked)).toEqual([]);
   const ending = {
@@ -226,13 +225,12 @@ async function parkSession(dir: string, controllers: Controller[], scriptedReply
         key: 'ship/published', meaning, complete: true,
         identifiers: [{ name: 'publishedHead', value: head }],
       }],
-      commits: [],
     },
   };
   expect(parked.snapshot.journal).toContainEqual(expect.objectContaining({
     kind: 'outcome', payload: expect.objectContaining({ delivery: ending.delivery }),
   }));
-  expect(controller.listShellActions()).toContainEqual({ id: closeId, label: closeLabel, standing: 'ready' });
+  expect(controller.listShellActions()).toContainEqual({ id: closeId, label: closeLabel });
 
   refuseProvider();
   const { sessionId } = controller;
@@ -274,7 +272,6 @@ function expectDelivered(record: SessionRecovery, fixture: Awaited<ReturnType<ty
   expect(record.snapshot.sequences.turn).toBe(fixture.parked.snapshot.sequences.turn + 1);
   expect(endings(record)).toEqual([fixture.ending]);
   expect(record.retainedGenerations).toEqual({ other: fixture.parked.retainedGenerations!.other });
-  expect(record.unresolvedEffects).toEqual([]);
   const closeTurn = record.snapshot.journal.slice(fixture.parked.snapshot.journal.length);
   expect(closeTurn.map(({ kind }: { kind: string }) => kind)).toEqual(['boss', 'action', 'outcome', 'reply']);
   expect(closeTurn.at(-1).payload).toContain(meaning);
@@ -486,7 +483,7 @@ it('keeps only the earlier failed run in idle investigation reach after delivere
     const prompt = prompts.find(isInvestigation)!;
     expect(prompt).toContain(`Authorized delivery evidence (quoted): ${JSON.stringify(ending.delivery)}`);
     expect(prompt).toContain(`Host-only control available: ${closeLabel}.`);
-    expect(controller.listShellActions()).toContainEqual({ id: closeId, label: closeLabel, standing: 'ready' });
+    expect(controller.listShellActions()).toContainEqual({ id: closeId, label: closeLabel });
     const diagnosis = expect.objectContaining({
       kind: 'outcome', payload: expect.objectContaining({
         investigation: { investigatedRoot: ending.delivery.rootSessionId, diagnosis: shipDiagnosis },

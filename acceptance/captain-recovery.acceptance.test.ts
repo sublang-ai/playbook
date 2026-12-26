@@ -23,8 +23,6 @@ import { openSessionHost } from '../reference/sdlc/code.playbook/session-host.js
 import { loadLaunchPlan } from '../reference/sdlc/code.playbook/bin/launch-config.js';
 import { executionConfigFromPlan } from '../reference/sdlc/code.playbook/bin/run.js';
 
-const GENERATED_CHECK_CACHE = 'generated check cache';
-
 const metadata = (stateId: string, description: string, role?: string) => ({
   playbook: { stateId, description, ...(role ? { role } : {}) },
 });
@@ -117,7 +115,7 @@ const machine = createMachine(
 );
 const createRuntime = createXStatePlaybookRuntime(machine, {
   label: 'recovery-flow',
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'text' },
   roleStates: {
@@ -127,9 +125,9 @@ const createRuntime = createXStatePlaybookRuntime(machine, {
   outcomeAuthority: {
     governedPlayerStates: {
       first: {
-        done: { fields: {}, repositoryDisposition: 'one-descendant-commit' },
+        done: { fields: {} },
       },
-      second: { done: { fields: {}, repositoryDisposition: 'unchanged' } },
+      second: { done: { fields: {} } },
     },
   },
 });
@@ -194,7 +192,6 @@ class LocalClaude extends ClaudeCodeAdapter {
 }
 class InterruptedCodex extends CodexAdapter {
   static interrupted = false;
-  static injectStrayFile = false;
   async *run(
     prompt: string,
     options?: AgentOptions,
@@ -218,22 +215,15 @@ class InterruptedCodex extends CodexAdapter {
       }
     }
     for await (const event of super.run(prompt, options)) {
-      if (InterruptedCodex.injectStrayFile && prompt.includes('RECOVERY_LIVE_SECOND:') && event.type === 'done') {
-        InterruptedCodex.injectStrayFile = false;
-        // Inject after the real worker finishes, so its own tidying cannot
-        // erase the failure this acceptance scenario is meant to exercise.
-        await writeFile(join(options!.cwd!, 'scratch-output'), GENERATED_CHECK_CACHE);
-      }
       yield event;
     }
   }
 }
-it.each(['player', 'judge', 'files', 'preparation', 'missing-transition'])(
+it.each(['player', 'judge', 'prerequisite', 'preparation', 'missing-transition'])(
   'Captain recovers the real-model %s interruption without a repeated commit',
   async (failure) => {
     LocalClaude.interruptJudge = failure === 'judge';
-    InterruptedCodex.injectStrayFile = failure === 'files';
-    InterruptedCodex.interrupted = ['judge', 'files', 'missing-transition'].includes(failure);
+    InterruptedCodex.interrupted = ['judge', 'prerequisite', 'missing-transition'].includes(failure);
     LocalClaude.interruptPreparation = undefined;
     const root = await mkdtemp(join(tmpdir(), 'captain-recovery-live-'));
     const cwd = join(root, 'repo');
@@ -259,24 +249,18 @@ it.each(['player', 'judge', 'files', 'preparation', 'missing-transition'])(
       await writeFile(join(cwd, '.runtime/ready'), 'ready');
       await writeFile(join(cwd, 'check.mjs'), "console.log('Cannot finish: Boss must choose whether to keep or delete data. This playbook offers only done and has no path for requesting that decision.');\n");
     }
-    if (failure === 'files') {
-      await mkdir(join(cwd, '.runtime'));
-      await writeFile(join(cwd, '.runtime/ready'), 'ready');
-      await writeFile(join(cwd, 'check.mjs'), `import {existsSync,writeFileSync} from 'node:fs'; if(!existsSync('.runtime/no-cache')) writeFileSync('scratch-output',${JSON.stringify(GENERATED_CHECK_CACHE)}); console.log('RECOVERY_LIVE_OK');\n`);
-    }
     git('add', '.');
     git('commit', '-qm', 'fixture');
     const registry = {
       id: 'recovery-flow',
       command: 'recover-flow',
       intent: 'Create one commit then check the prepared environment',
-      artifactSchema: 3,
+      artifactSchema: 4,
       runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
       requiredRoleIds: ['worker'],
       concurrentRoleSets: [],
       validateOptions: (value: unknown) => value ?? {},
-      createRuntime: (configuredOptions: unknown, hostCapabilities: any) =>
-        createRuntime({ configuredOptions, hostCapabilities }),
+      createRuntime: (options: unknown) => createRuntime(options),
     };
     const configPath = join(root, 'playbook.config.yaml');
     await writeFile(
@@ -337,10 +321,19 @@ playbooks:
         ).length;
     try {
       if (failure === 'preparation') LocalClaude.interruptPreparation = () => controller.host.abortActiveTurn();
-      const task = '/recover-flow Verify exact-step recovery. Prepare required local settings automatically. Generated check caches are disposable after preserving a copy; keep tracked source and completed commits unchanged.';
+      const task = '/recover-flow Verify exact-step recovery. Prepare required local settings automatically. Keep tracked source and completed commits unchanged.';
+      // recovery-33: the worker's exchange that saved no reply waits for
+      // Boss, whose next message asks for the marker and the continuation.
+      const waits = failure === 'player' || failure === 'preparation';
+      const request = 'Write ready into .runtime/ready, the local marker the interrupted check needs, then continue that step.';
+      if (waits) {
+        const stopped = await controller.handleBossTurn(task);
+        expect(stopped.snapshot.mode).toBe('engaged.parked');
+        expect(await workerCalls('second')).toBe(1);
+      }
       let recovered;
       if (failure === 'preparation') {
-        await expect(controller.handleBossTurn(task)).rejects.toThrow();
+        await expect(controller.handleBossTurn(request)).rejects.toThrow();
         const broken = await controller.read();
         await writeFile(join(root, 'broken.json'), JSON.stringify(broken, null, 2));
         expect(broken?.state).toBe('settled');
@@ -351,7 +344,7 @@ playbooks:
         controller = await openSessionHost({ store, mode: 'recover', sessionId: id, config, loadModule, adapterImports });
         recovered = await controller.recover('Continue the existing task, preserving completed commits and preparing only its next step.');
       } else {
-        recovered = await controller.handleBossTurn(task);
+        recovered = await controller.handleBossTurn(waits ? request : task);
       }
       await writeFile(join(root, 'recovered.json'), JSON.stringify(recovered, null, 2));
       if (failure === 'missing-transition') {
@@ -359,43 +352,24 @@ playbooks:
         expect(recovered.snapshot.lastSettlementStatus).toBe('failed');
         expect(await workerCalls('first')).toBe(1);
         // The call parks open as `failed` under `no-outcome`. Its last
-        // exchange's reading decides how many exchanges the step may hold:
-        // a follow-up the Captain still had to send means the allowance of
-        // two ran out, so the player was called three times; a reading that
-        // no declared result can fit, or one with nothing to send, stops
-        // the call where it stands.
+        // exchange is read as no result, with or without a follow-up left.
         const secondCalls = await workerCalls('second');
-        expect(recovered.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('failed');
-        const exchanges = recovered.effectLedger.boundaries.slice(1);
-        expect(exchanges.length).toBeGreaterThanOrEqual(1);
-        for (const exchange of exchanges) {
-          expect(exchange.semanticCandidate ?? {}).not.toHaveProperty('blocked');
-          expect(exchange.correctionBudget?.spent ?? false).toBe(false);
-        }
-        const reading = exchanges.at(-1)!.semanticCandidate as {
-          reading: 'not-yet' | 'none-can-fit';
-          account: string;
-          followUp?: string;
-        };
-        expect(['not-yet', 'none-can-fit']).toContain(reading.reading);
-        if (reading.followUp !== undefined) {
-          expect(reading.reading).toBe('not-yet');
-          expect(secondCalls).toBe(3);
-        } else {
-          expect(secondCalls).toBeGreaterThanOrEqual(1);
-          expect(secondCalls).toBeLessThanOrEqual(3);
-        }
+        expect(secondCalls).toBeGreaterThanOrEqual(1);
+        expect(secondCalls).toBeLessThanOrEqual(3);
+        const parked = recovered.snapshot.frames!.at(-1)!.runtime;
+        expect(parked.state.stateId).toBe('failed');
+        expect(parked.recoveryCheckpoint).toMatchObject({ stateId: 'second', call: { exchanges: secondCalls } });
         // The parked failure saves that last reading and its account, and
         // Boss is told the statement of that reading, not of the other.
-        expect(recovered.snapshot.lastError?.cause).toEqual({
-          code: 'no-outcome',
-          evidence: { reply: reading.reading, account: reading.account.trim() },
-        });
+        const cause = recovered.snapshot.lastError?.cause;
+        expect(cause).toMatchObject({ code: 'no-outcome', evidence: { account: expect.stringMatching(/\S/) } });
+        const { reply } = (cause as { evidence: { reply: string } }).evidence;
+        expect(['not-yet', 'none-can-fit']).toContain(reply);
         const facts = JSON.stringify(
           recovered.snapshot.journal.filter((entry) => entry.kind === 'outcome'),
         );
         expect(facts).toContain(
-          reading.reading === 'not-yet'
+          reply === 'not-yet'
             ? "the player's reply is not yet a result of the step."
             : "no result the step allows fits the player's reply.",
         );
@@ -411,9 +385,12 @@ playbooks:
       // The interrupted exchange and the one that continues its call; a
       // judge's failure repeats no player call.
       expect(await workerCalls('first')).toBe(1);
-      expect(await workerCalls('second')).toBe(failure === 'judge' ? 1 : 2);
+      const secondCalls = await workerCalls('second');
+      if (failure === 'prerequisite') {
+        expect(secondCalls).toBeGreaterThanOrEqual(2);
+        expect(secondCalls).toBeLessThanOrEqual(3);
+      } else expect(secondCalls).toBe(failure === 'judge' ? 1 : 2);
       expect(git('rev-list', '--count', 'HEAD')).toBe('2');
-      if (failure === 'files') expect(recovered.effectLedger.boundaries.some((boundary) => boundary.restored !== undefined)).toBe(true);
       expect(git('status', '--porcelain')).toBe('');
     } finally {
       await controller.dispose();

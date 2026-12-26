@@ -5,7 +5,7 @@ export interface ScriptOutputPipe {
     readonly write: number;
 }
 /**
- * A pipe of the kernel's own for a command's stdout and stderr (DR-106).
+ * A pipe of the kernel's own for a command's output (DR-106).
  * Node's `pipe` stdio is a socket pair, and Linux refuses to open a socket
  * again by path, so a command that writes to `/dev/stderr` fails on one. A
  * FIFO opened at both ends is a pipe, and stays one once its name is gone.
@@ -47,4 +47,17 @@ export declare function createScriptOutputTail(codePage: ScriptOutputCodePage | 
         output: string;
         outputTruncated: boolean;
     };
+};
+/** The longest standard output a step may keep (playbook-runtime-116). */
+export declare const KEPT_STDOUT_BYTES = 16384;
+/** Whether a saved value is one that a step could have kept (recovery-2). */
+export declare function isKeptStdout(value: unknown): value is string;
+/** The complete standard output a step keeps (playbook-runtime-116). */
+export declare function createKeptStdout(): {
+    push(chunk: Buffer): void;
+    /**
+     * The output as text, or an error saying why it is no value. The bytes
+     * cannot tell whether they are all of it, so the caller says.
+     */
+    read(whole: boolean): string;
 };

@@ -2,10 +2,6 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { describe, expect, it } from 'vitest';
-import type {
-  PlaybookEffectBoundary,
-  PlaybookEffectLedger,
-} from '../../../src/runtime.js';
 import {
   adoptionLineage,
   createRunRecordIndex,
@@ -17,7 +13,6 @@ import {
   RUN_OUTLINE_LIMIT,
   RUN_RECORD_LIMIT,
   RUN_RECORD_TEXT_LIMIT,
-  runReceipts,
   scopeRun,
   type RunRecordEntry,
 } from './run-record.js';
@@ -39,7 +34,6 @@ const PROMPT = 'PLANTED-PROMPT-do the secret thing';
 const GROUP = { activeStateIds: ['askCoder', 'askReviewer', 'proposals'] };
 const FINAL = 'PLANTED-FINAL-I committed deadbeef';
 const OUTPUT = 'PLANTED-OUTPUT-npm ERR! missing tool';
-const COMMIT = 'c1'.repeat(20);
 const quote = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
 
 interface Session {
@@ -87,12 +81,11 @@ class Record {
     });
   }
   /**
-   * `call` is the identity of the call this exchange is one of, and `boundary`
-   * the effect boundary it ran under, where the trace names them; the runtime
-   * names both on the start and on the finish alike.
+   * `call` is the identity of the call this exchange is one of, where the
+   * trace names it; the runtime names it on the start and the finish alike.
    */
-  player(session: Session, callId: string, stateId: string, roleId: string, playerId: string, call?: string, boundary?: string): void {
-    const named = { ...(call === undefined ? {} : { call }), ...(boundary === undefined ? {} : { boundary }) };
+  player(session: Session, callId: string, stateId: string, roleId: string, playerId: string, call?: string): void {
+    const named = call === undefined ? {} : { call };
     this.trace(session, 'player.call.started', { stateId, sourceItem: 'code-4', roleId, playerId, resume: false, prompt: PROMPT, ...named }, callId);
     this.push({ type: 'player_prompt', playerId, prompt: PROMPT });
     this.push({ type: 'player_event', playerId, event: { type: 'text', content: FINAL } });
@@ -166,62 +159,20 @@ const child = (id: string, parent: Session, parentCall: string, playbookId = 're
   sequence: 0,
 });
 
-/** The identity of the boundary `boundary(…)` makes at `sequence`, which a start may name. */
-const boundaryIdOf = (sequence: number) => uuid(100 + sequence);
-
-function boundary(
-  runtimeSessionId: string,
-  callId: string,
-  sourceStateId: string,
-  roleId: string,
-  sequence: number,
-  commitOid = COMMIT,
-  options: { playbookId?: string; projection?: object } = {},
-): PlaybookEffectBoundary {
-  return {
-    sequence,
-    boundaryId: boundaryIdOf(sequence),
-    attemptId: uuid(200 + sequence),
-    attemptNumber: 1,
-    playbookId: options.playbookId ?? 'code',
-    runtimeSessionId,
-    turnId: 1,
-    callId,
-    roleId,
-    sourceStateId,
-    sourceOutcomeSchema: null,
-    dispositions: ['one-descendant-commit'],
-    canonicalWorktree: { worktree: '/w', gitDir: '/w/.git' },
-    baseline: { head: 'a'.repeat(40), branch: 'main' },
-    after: { head: commitOid, branch: 'main', ...(options.projection === undefined ? {} : { projection: options.projection }) },
-    physicalReceipt: { classification: 'one-descendant-commit', commitOid, commits: [commitOid] },
-    check: 'passed',
-    correctionBudget: { limit: 1, spent: false },
-  } as unknown as PlaybookEffectBoundary;
-}
-
-const ledgerOf = (...boundaries: PlaybookEffectBoundary[]): PlaybookEffectLedger =>
-  ({ schemaVersion: 1, boundaries, logicalOperations: [] }) as unknown as PlaybookEffectLedger;
-
-const EMPTY = ledgerOf();
-
-function outline(record: Record, rootSessionId: string, ledger = EMPTY, extra: object = {}): string | undefined {
+function outline(record: Record, rootSessionId: string, extra: object = {}): string | undefined {
   const index = createRunRecordIndex();
   index.add({ entries: record.entries });
-  return renderRunOutline(scopeRun(index, rootSessionId), { ledger, quote, ...extra });
+  return renderRunOutline(scopeRun(index, rootSessionId), { quote, ...extra });
 }
 
-/** The run's outline and its receipts, as every surface reads them. */
-function viewOf(record: Record, rootSessionId: string, ledger: PlaybookEffectLedger) {
+/** The run's outline and its rendered record, as every surface reads them. */
+function viewOf(record: Record, rootSessionId: string) {
   const index = createRunRecordIndex();
   index.add({ entries: record.entries });
   const scoped = scopeRun(index, rootSessionId);
-  const receipts = runReceipts(scoped, ledger);
   return {
-    receipts,
-    lines: receipts.facts.map(({ fact }) => fact.line),
-    text: renderRunOutline(scoped, { ledger, quote })!,
-    evidence: renderRunRecord({ entries: record.entries }, scoped, { ledger, quote }),
+    text: renderRunOutline(scoped, { quote })!,
+    evidence: renderRunRecord({ entries: record.entries }, scoped, { quote }),
   };
 }
 
@@ -240,8 +191,7 @@ function freshRun(): { record: Record; r: Session; c: Session } {
   const c = child(CHILD, r, 'playbook-1');
   record.start(r, { stImplement: 'Implement the intent', stReview: 'Review the change' });
   record.player(r, 'player-1', 'stImplement', 'coder', 'dev.coder');
-  // The second exchange ran under the boundary `boundary(…, 1)` makes.
-  record.player(r, 'player-2', 'stImplement', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
+  record.player(r, 'player-2', 'stImplement', 'coder', 'dev.coder');
   record.accept(r, 'stImplement', 'committed', 'stCheck');
   record.script(r, 'stCheck', 1, 'npm test -- --run');
   record.accept(r, 'stCheck', 'checkFailed', 'stReview');
@@ -255,14 +205,14 @@ function freshRun(): { record: Record; r: Session; c: Session } {
 }
 
 describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
-  it('outlines a fresh run with a nested child in record order with role, player, result, commits, and the script', () => {
+  it('outlines a fresh run with a nested child in record order with role, player, result and the script', () => {
     const { record } = freshRun();
-    const text = outline(record, ROOT, ledgerOf(boundary(ROOT, 'player-2', 'stImplement', 'coder', 1)), {
+    const text = outline(record, ROOT, {
       describePlaybook: (id: string) => `/${id}`,
     });
     expect(text).toBe(
       [
-        `- Implement the intent — role coder, player dev.coder, 2 exchanges; result committed; commits ✓ ${COMMIT} ⎇ main`,
+        '- Implement the intent — role coder, player dev.coder, 2 exchanges; result committed',
         '- a step with no published description — script `npm test -- --run` exited 1; result checkFailed',
         '- Review the change — nested run of /review, returned ok; failed: child-failed',
         '  - Assess the change — role reviewer, player dev.reviewer; result noFindings',
@@ -280,7 +230,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     expect(twice.lastSeq).toBe(9);
     twice.add({ entries: record.entries });
     expect(twice.lastSeq).toBe(record.seq);
-    const render = (index: typeof once) => renderRunOutline(scopeRun(index, ROOT), { ledger: EMPTY, quote });
+    const render = (index: typeof once) => renderRunOutline(scopeRun(index, ROOT), { quote });
     expect(render(twice)).toBe(render(once));
   });
 
@@ -304,7 +254,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     record.script(r, 'gate', 3);
     const index = createRunRecordIndex();
     index.add({ entries: record.entries, incomplete: true });
-    expect(renderRunOutline(scopeRun(index, ROOT), { ledger: EMPTY, quote })).toBe(
+    expect(renderRunOutline(scopeRun(index, ROOT), { quote })).toBe(
       [
         '- a step with no published description — script (command not recorded) exited 3',
         'The record is incomplete: what followed its last complete entry is missing.',
@@ -336,7 +286,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     );
     record.fail(r, 'intent', 'no-outcome');
     expect(outline(record, ROOT)).toContain('; failed: no-outcome');
-    expect(outline(record, ROOT, EMPTY, { liveFailure: { code: 'judge-failed', sessionId: ROOT } })).toBe(
+    expect(outline(record, ROOT, { liveFailure: { code: 'judge-failed', sessionId: ROOT } })).toBe(
       '- Implement the intent — role coder, player dev.coder; failed: judge-failed',
     );
   });
@@ -347,7 +297,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     const sc = child(SOURCE_CHILD, s, 'playbook-1');
     const late = child(SOURCE_LATE_CHILD, s, 'playbook-2');
     record.start(s, DESCRIPTIONS);
-    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
+    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder');
     record.accept(s, 'intent', 'committed', 'review');
     record.nested(s, 'playbook-1', 'review', 'review', sc, () => {
       record.start(sc, { assess: 'Assess the change' });
@@ -364,26 +314,19 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     });
     const t = root(TARGET);
     record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: capture });
-    record.player(t, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(2));
+    record.player(t, 'player-1', 'intent', 'coder', 'dev.coder');
     const targetCapture = t.sequence;
     record.player(t, 'player-2', 'after', 'coder', 'dev.coder');
     const t2 = root(TARGET2);
     record.start(t2, DESCRIPTIONS, { sourceSessionId: TARGET, sourceGenerationId: TARGET, sourceSequence: targetCapture });
     record.player(t2, 'player-1', 'review', 'coder', 'dev.coder');
-
-    // The source's player-1 and the target's player-1 share one effect owner
-    // and one call id; each boundary meets the start that names it.
-    const ledger = ledgerOf(
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 1, 'd1'.repeat(20)),
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 2, 'd2'.repeat(20)),
-    );
-    const text = outline(record, TARGET2, ledger)!;
+    const text = outline(record, TARGET2)!;
     expect(text).toBe(
       [
-        `- Implement the intent — role coder, player dev.coder; result committed; commits ✓ ${'d1'.repeat(20)} ⎇ main`,
+        '- Implement the intent — role coder, player dev.coder; result committed',
         '- Review the change — nested run of review, returned ok; failed: script-failed',
         '  - Assess the change — role reviewer, player dev.reviewer; result noFindings',
-        `- Implement the intent — role coder, player dev.coder; no result recorded; commits ✓ ${'d2'.repeat(20)} ⎇ main`,
+        '- Implement the intent — role coder, player dev.coder; no result recorded',
         '- Review the change — role coder, player dev.coder; no result recorded',
       ].join('\n'),
     );
@@ -412,65 +355,6 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     expect(outline(lacking, TARGET2)).toBe(
       'No step is recorded.\nThe steps before this run was resumed or adopted are missing from the record.',
     );
-  });
-
-  it('takes commits from the ledger alone: a call the ledger proves nothing for shows none whatever its text claims', () => {
-    const { record } = freshRun();
-    // No start names this boundary, and it is under the root, not the child:
-    // it is the run's, on no step, and the child's call shows no commit.
-    const text = outline(record, ROOT, ledgerOf(boundary(ROOT, 'player-1', 'stAssess', 'reviewer', 5, 'e1'.repeat(20))))!;
-    expect(text.split('\n').filter((line) => line.startsWith('- ') || line.startsWith('  - ')).join('\n')).not.toContain('commits');
-    expect(text.split('\n').at(-1)).toBe(`Commits of this run whose calls the record does not hold: ✓ ${'e1'.repeat(20)} ⎇ main`);
-    expect(text).not.toContain('deadbeef');
-    // Nor does a receipt of another owner show anything for it.
-    const other = outline(record, ROOT, ledgerOf(boundary(OTHER, 'player-1', 'stAssess', 'reviewer', 5, 'e1'.repeat(20))))!;
-    expect(other).not.toContain('e1'.repeat(20));
-    expect(other).not.toContain('deadbeef');
-  });
-
-  it('troubleshooting-2: counts in its closing words the receipts no start names under the owner an adopted run shares with its source, and lists no commit of theirs', () => {
-    const run = (linked: boolean) => {
-      const record = new Record();
-      const s = root(SOURCE);
-      record.start(s, DESCRIPTIONS);
-      // Two calls, each the trace names: the adopter's is a call of its own.
-      record.player(s, 'player-1', 'intent', 'coder', 'dev.coder', uuid(60), linked ? boundaryIdOf(1) : undefined);
-      const t = root(TARGET);
-      record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: s.sequence });
-      record.player(t, 'player-1', 'intent', 'coder', 'dev.coder', uuid(61), linked ? boundaryIdOf(2) : undefined);
-      return record;
-    };
-    // Three receipts under the owner the two runs share.
-    const ledger = ledgerOf(
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 1, 'd1'.repeat(20)),
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 2, 'd2'.repeat(20)),
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 3, 'd3'.repeat(20)),
-    );
-    // No start names any: the owner does not tell whose each is, in either run.
-    for (const rootSessionId of [SOURCE, TARGET]) {
-      const text = outline(run(false), rootSessionId, ledger)!;
-      expect(text.split('\n').at(-1)).toBe(
-        "3 receipts on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what they prove is not listed here.",
-      );
-      for (const commit of ['d1', 'd2', 'd3']) expect(text).not.toContain(commit.repeat(20));
-    }
-    // The starts name the first two: each on its own call's step; the third is counted.
-    expect(outline(run(true), TARGET, ledger)).toBe(
-      [
-        `- Implement the intent — role coder, player dev.coder; no result recorded; commits ✓ ${'d1'.repeat(20)} ⎇ main`,
-        `- Implement the intent — role coder, player dev.coder; no result recorded; commits ✓ ${'d2'.repeat(20)} ⎇ main`,
-        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-      ].join('\n'),
-    );
-    // The source's view: its own call's commit; the adopter's is not its own.
-    const source = outline(run(true), SOURCE, ledger)!;
-    expect(source).toBe(
-      [
-        `- Implement the intent — role coder, player dev.coder; no result recorded; commits ✓ ${'d1'.repeat(20)} ⎇ main`,
-        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-      ].join('\n'),
-    );
-    expect(source).not.toContain('d2'.repeat(20));
   });
 
   it('troubleshooting-5: keeps a failure of steps that ran together and have all ended, on the step of the latest call', () => {
@@ -829,7 +713,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
         lastError: { name: 'Error', message: 'boom', cause: { code: 'judge-failed', evidence: {} } },
         ...(failedStateId === undefined ? {} : { failedStateId }),
       });
-      return outline(record, ROOT, EMPTY, { liveFailure: { code: 'aborted', sessionId: ROOT } });
+      return outline(record, ROOT, { liveFailure: { code: 'aborted', sessionId: ROOT } });
     };
     expect(run('askCoder')).toBe(
       [
@@ -863,7 +747,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     record.trace(r, 'fsm.transition', { event: null, previousState: null, state: GROUP });
     record.trace(r, 'player.call.started', { stateId: 'askCoder', roleId: 'coder', playerId: 'dev.coder', prompt: PROMPT }, 'player-3');
     record.trace(r, 'player.call.started', { stateId: 'askReviewer', roleId: 'reviewer', playerId: 'dev.reviewer', prompt: PROMPT }, 'player-4');
-    expect(outline(record, ROOT, EMPTY, { liveFailure: { code: 'aborted', sessionId: ROOT } })).toBe(
+    expect(outline(record, ROOT, { liveFailure: { code: 'aborted', sessionId: ROOT } })).toBe(
       [
         '- Coder proposes — role coder, player dev.coder; its group failed: judge-failed',
         '- Reviewer proposes — role reviewer, player dev.reviewer; its group failed: judge-failed',
@@ -871,88 +755,6 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
         '- Reviewer proposes — role reviewer, player dev.reviewer; its group failed: aborted',
       ].join('\n'),
     );
-  });
-
-  // troubleshooting-2: a nested frame adopted with no capture point leaves
-  // the receipt its source's call start names unplaced — counted, its commit
-  // listed nowhere — while the frame's own call keeps its commit.
-  it('troubleshooting-2: counts the receipt a start names in the source of a nested frame adopted with no capture point, and lists the frame\'s own commit', () => {
-    const record = new Record();
-    const s = root(SOURCE);
-    const c1 = child(uuid(10), s, 'playbook-1');
-    record.start(s, DESCRIPTIONS);
-    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder');
-    record.accept(s, 'intent', 'committed', 'review');
-    const capture = s.sequence;
-    // After the capture point, the source calls a nested run: its frame C1.
-    record.nested(s, 'playbook-1', 'review', 'review', c1, () => {
-      record.start(c1, { assess: 'Assess the change' });
-      record.player(c1, 'player-1', 'assess', 'reviewer', 'dev.reviewer', undefined, boundaryIdOf(1));
-    });
-    const t = root(TARGET);
-    const c2 = child(uuid(11), t, 'playbook-1');
-    record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: capture });
-    // The adopter's nested frame C2 adopts C1 with no capture point.
-    record.nested(t, 'playbook-1', 'review', 'review', c2, () => {
-      record.start(c2, { fix: 'Fix the finding' }, { sourceSessionId: c1.id, sourceGenerationId: c1.id });
-      record.player(c2, 'player-1', 'fix', 'reviewer', 'dev.reviewer', undefined, boundaryIdOf(2));
-    });
-    const SOURCE_COMMIT = 'e1'.repeat(20);
-    const OWN = 'e2'.repeat(20);
-    // Both receipts keep C1 as effect owner; each start names its own.
-    const ledger = ledgerOf(
-      boundary(c1.id, 'player-1', 'assess', 'reviewer', 1, SOURCE_COMMIT),
-      boundary(c1.id, 'player-1', 'fix', 'reviewer', 2, OWN),
-    );
-    const index = createRunRecordIndex();
-    index.add({ entries: record.entries });
-    const scoped = scopeRun(index, TARGET);
-    const receipts = runReceipts(scoped, ledger);
-    expect(receipts.unplaced).toBe(1);
-    expect(receipts.facts.map(({ fact }) => fact.line)).toEqual([`✓ ${OWN} ⎇ main`]);
-    const text = renderRunOutline(scoped, { ledger, quote })!;
-    expect(text).toBe(
-      [
-        '- Implement the intent — role coder, player dev.coder; result committed',
-        '- Review the change — nested run of review, returned ok',
-        `  - Fix the finding — role reviewer, player dev.reviewer; no result recorded; commits ✓ ${OWN} ⎇ main`,
-        'The steps before this run was resumed or adopted are not attributable: its adoption recorded no capture point.',
-        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-      ].join('\n'),
-    );
-    expect(text).not.toContain(SOURCE_COMMIT);
-    expect(text).not.toContain('Assess the change');
-  });
-
-  // troubleshooting-2: a retry after a restore from a saved position can
-  // record a second start under the trace sequence of the first; each start
-  // keeps its own place in the record, so the step lists the commit once.
-  it('troubleshooting-2: lists once the commit of one of two exchanges whose starts share a trace sequence', () => {
-    const record = new Record();
-    const r = root(ROOT);
-    record.start(r, DESCRIPTIONS);
-    const saved = r.sequence;
-    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
-    // Restored to the saved position: the retry's trace sequences repeat.
-    r.sequence = saved;
-    record.player(r, 'player-2', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(2));
-    const starts = record.entries.flatMap(({ record: entry }) => {
-      const payload = (entry as { topic?: string; payload?: { type?: string; sequence?: number } }).payload;
-      return payload?.type === 'player.call.started' ? [payload.sequence] : [];
-    });
-    expect(starts).toEqual([saved + 1, saved + 1]);
-    const unchanged = {
-      ...boundary(ROOT, 'player-1', 'intent', 'coder', 1),
-      dispositions: ['unchanged'],
-      after: { head: 'a'.repeat(40), branch: 'main' },
-      physicalReceipt: { classification: 'unchanged' },
-    } as unknown as PlaybookEffectBoundary;
-    const ledger = ledgerOf(unchanged, boundary(ROOT, 'player-2', 'intent', 'coder', 2));
-    const text = outline(record, ROOT, ledger)!;
-    expect(text).toBe(
-      `- Implement the intent — role coder, player dev.coder, 2 exchanges; no result recorded; commits ✓ ${COMMIT} ⎇ main`,
-    );
-    expect(text.split(COMMIT)).toHaveLength(2);
   });
 
   // troubleshooting-5: a source captured while its step waited on Boss goes on
@@ -1124,376 +926,6 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     expect(text).not.toContain('waiting on Boss');
   });
 
-  // troubleshooting-2: a call's first exchange recorded in a source adopted
-  // with no capture point cannot be placed; the later exchange's own commit
-  // still stands, while what the call proves through the first does not.
-  it.each([
-    ['states the later exchange\'s own commit and withholds what the call proves through the unplaced first', false],
-    ['states every exchange\'s and the call\'s commits where each exchange is placed', true],
-  ] as const)('troubleshooting-2: %s, alike in the outline and the receipts', (_name, captured) => {
-    const C1 = 'f1'.repeat(20);
-    const C2 = 'f2'.repeat(20);
-    const C3 = 'f3'.repeat(20);
-    const committed = (commits: string[]) => ({ classification: 'one-descendant-commit', commitOid: commits.at(-1), commits });
-    const OPERATION = uuid(300);
-    const record = new Record();
-    const s = root(SOURCE);
-    record.start(s, DESCRIPTIONS);
-    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder', CALL_A, boundaryIdOf(1));
-    const t = root(TARGET);
-    record.start(t, DESCRIPTIONS, {
-      sourceSessionId: SOURCE,
-      sourceGenerationId: SOURCE,
-      ...(captured ? { sourceSequence: s.sequence } : {}),
-    });
-    record.player(t, 'player-2', 'intent', 'coder', 'dev.coder', CALL_A, boundaryIdOf(2));
-    const first = { ...boundary(SOURCE, 'player-1', 'intent', 'coder', 1, C1), logicalOperationId: OPERATION };
-    const second = {
-      ...boundary(SOURCE, 'player-2', 'intent', 'coder', 2, C2),
-      baseline: { head: C1, branch: 'main' },
-      callReceipt: committed([C1, C2]),
-      logicalOperationId: OPERATION,
-    };
-    const ledger = {
-      schemaVersion: 1,
-      boundaries: [first, second],
-      logicalOperations: [{
-        sequence: 1,
-        operationId: OPERATION,
-        playbookId: 'code',
-        runtimeSessionId: SOURCE,
-        boundaryIds: [first.boundaryId, second.boundaryId],
-        logicalReceipt: committed([C1, C2, C3]),
-      }],
-    } as unknown as PlaybookEffectLedger;
-    const index = createRunRecordIndex();
-    index.add({ entries: record.entries });
-    const scoped = scopeRun(index, TARGET);
-    const receipts = runReceipts(scoped, ledger);
-    const text = renderRunOutline(scoped, { ledger, quote })!;
-    const lines = receipts.facts.map(({ fact }) => fact.line);
-    if (captured) {
-      expect(receipts.unplaced).toBe(0);
-      expect(lines).toEqual([`✓ ${C1} ⎇ main`, `✓ ${C2} ⎇ main`, `✓ ${C3} ⎇ main`]);
-      expect(text).toBe(`${STEP}, 2 exchanges; no result recorded; commits ${lines.join('; ')}`);
-      return;
-    }
-    expect(receipts.unplaced).toBe(1);
-    expect(lines).toEqual([`✓ ${C2} ⎇ main`]);
-    expect(text).toBe(
-      [
-        `${STEP}; no result recorded; commits ${lines[0]}`,
-        'The steps before this run was resumed or adopted are not attributable: its adoption recorded no capture point.',
-        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-      ].join('\n'),
-    );
-    for (const withheld of [C1, C3]) expect(text).not.toContain(withheld);
-  });
-
-  // troubleshooting-2: the ledger stamps a chain's receipts with its first
-  // source; where the record lacks the source between two adoptions, the
-  // first source cannot be named. A receipt a start names is that start's
-  // run's; one no start names, of the playbook whose owner has no name, is
-  // placed with no run.
-  const S_OWN = 'b1'.repeat(20);
-  const MIDDLE = 'b2'.repeat(20);
-  const LATEST = 'b3'.repeat(20);
-  const chainLackingItsMiddle = () => {
-    const record = new Record();
-    const s = root(SOURCE);
-    record.start(s, DESCRIPTIONS);
-    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
-    // TARGET adopted SOURCE, and TARGET2 adopted TARGET; TARGET's trace is missing.
-    const b = root(TARGET2);
-    record.start(b, DESCRIPTIONS, { sourceSessionId: TARGET, sourceGenerationId: TARGET, sourceSequence: 3 });
-    record.player(b, 'player-1', 'review', 'coder', 'dev.coder', undefined, boundaryIdOf(3));
-    const ledger = ledgerOf(
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 1, S_OWN),
-      // The missing middle source's call: no start in the record names it.
-      boundary(SOURCE, 'player-1', 'fix', 'coder', 2, MIDDLE),
-      boundary(SOURCE, 'player-1', 'review', 'coder', 3, LATEST),
-    );
-    const index = createRunRecordIndex();
-    index.add({ entries: record.entries });
-    return (rootSessionId: string) => {
-      const scoped = scopeRun(index, rootSessionId);
-      return { receipts: runReceipts(scoped, ledger), text: renderRunOutline(scoped, { ledger, quote })! };
-    };
-  };
-
-  it('troubleshooting-2: drops no receipt of a chain whose middle source the record lacks, and credits its first source only with what its own start names', () => {
-    const view = chainLackingItsMiddle();
-    // The first source: credited only with what its own start names; the
-    // middle source's receipt, which no start names, is counted, and the
-    // latest adopter's is that adopter's.
-    const first = view(SOURCE);
-    expect(first.receipts.facts.map(({ fact }) => fact.line)).toEqual([`✓ ${S_OWN} ⎇ main`]);
-    expect(first.receipts.unplaced).toBe(1);
-    expect(first.text).toBe(
-      [
-        `${STEP}; no result recorded; commits ✓ ${S_OWN} ⎇ main`,
-        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-      ].join('\n'),
-    );
-    for (const other of [MIDDLE, LATEST]) expect(first.text).not.toContain(other);
-  });
-
-  it('troubleshooting-2: places the latest adopter\'s receipt on the step whose start names it, where the middle source of its chain is missing, and counts the one no start names', () => {
-    const latest = chainLackingItsMiddle()(TARGET2);
-    expect(latest.receipts.facts.map(({ fact }) => fact.line)).toEqual([`✓ ${LATEST} ⎇ main`]);
-    expect(latest.receipts.unplaced).toBe(1);
-    expect(latest.text).toBe(
-      [
-        `- Review the change — role coder, player dev.coder; no result recorded; commits ✓ ${LATEST} ⎇ main`,
-        'The steps before this run was resumed or adopted are missing from the record.',
-        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-      ].join('\n'),
-    );
-    for (const other of [MIDDLE, S_OWN]) expect(latest.text).not.toContain(other);
-  });
-
-  // troubleshooting-2: one call identity — call id, state and role — in an
-  // unrelated run and in a chain whose middle source the record lacks. Each
-  // start names its own boundary; nothing is paired by order or count.
-  const X_OWN = 'a1'.repeat(20);
-  const S_INTENT = 'a2'.repeat(20);
-  const MIDDLE_INTENT = 'a3'.repeat(20);
-  const B_INTENT = 'a4'.repeat(20);
-  const SHARED_UNPLACED = (count: number) =>
-    `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
-  const MISSING = 'The steps before this run was resumed or adopted are missing from the record.';
-  const chainBesideAnotherRun = (middleReceipt: boolean) => {
-    const record = new Record();
-    const x = root(OTHER);
-    record.start(x, DESCRIPTIONS);
-    record.player(x, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
-    const s = root(SOURCE);
-    record.start(s, DESCRIPTIONS);
-    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(2));
-    // TARGET adopted SOURCE, and TARGET2 adopted TARGET; TARGET's trace is missing.
-    const b = root(TARGET2);
-    record.start(b, DESCRIPTIONS, { sourceSessionId: TARGET, sourceGenerationId: TARGET, sourceSequence: 3 });
-    record.player(b, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(4));
-    const ledger = ledgerOf(
-      boundary(OTHER, 'player-1', 'intent', 'coder', 1, X_OWN),
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 2, S_INTENT),
-      // The missing middle source's call: a receipt no start in the record names.
-      ...(middleReceipt ? [boundary(SOURCE, 'player-1', 'intent', 'coder', 3, MIDDLE_INTENT)] : []),
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 4, B_INTENT),
-    );
-    const index = createRunRecordIndex();
-    index.add({ entries: record.entries });
-    return (rootSessionId: string) => {
-      const scoped = scopeRun(index, rootSessionId);
-      return { receipts: runReceipts(scoped, ledger), text: renderRunOutline(scoped, { ledger, quote })! };
-    };
-  };
-
-  it('troubleshooting-2: places each receipt with the start that names it across an unrelated run and a chain whose middle source the record lacks, each view listing only its own commit', () => {
-    const view = chainBesideAnotherRun(false);
-    const all = [X_OWN, S_INTENT, B_INTENT];
-    for (const [rootSessionId, own, closing] of [
-      [OTHER, X_OWN, []],
-      [SOURCE, S_INTENT, []],
-      [TARGET2, B_INTENT, [MISSING]],
-    ] as const) {
-      const { receipts, text } = view(rootSessionId);
-      const lines = receipts.facts.map(({ fact }) => fact.line);
-      expect(lines).toEqual([`✓ ${own} ⎇ main`]);
-      expect(receipts.unplaced).toBe(0);
-      // The outline states on the run's step exactly what its receipts do.
-      expect(text).toBe([`${STEP}; no result recorded; commits ${lines[0]}`, ...closing].join('\n'));
-      for (const other of all.filter((commit) => commit !== own)) expect(text).not.toContain(other);
-    }
-  });
-
-  it('troubleshooting-2: counts a receipt no start names, of the playbook a session of unnameable owner runs, in the view of its named owner and of that session, and not in an unrelated run\'s', () => {
-    const view = chainBesideAnotherRun(true);
-    // The linked receipts stay each run's own; the middle source's receipt,
-    // which no start names, is the first source's or the latest adopter's.
-    for (const [rootSessionId, own, unplaced, closing] of [
-      [OTHER, X_OWN, 0, []],
-      [SOURCE, S_INTENT, 1, [SHARED_UNPLACED(1)]],
-      [TARGET2, B_INTENT, 1, [MISSING, SHARED_UNPLACED(1)]],
-    ] as const) {
-      const { receipts, text } = view(rootSessionId);
-      expect(receipts.facts.map(({ fact }) => fact.line)).toEqual([`✓ ${own} ⎇ main`]);
-      expect(receipts.unplaced).toBe(unplaced);
-      expect(text).toBe([`${STEP}; no result recorded; commits ✓ ${own} ⎇ main`, ...closing].join('\n'));
-      expect(text).not.toContain(MIDDLE_INTENT);
-    }
-  });
-
-  // troubleshooting-2: the closing line lists the latest eight commits whose
-  // calls the record does not hold, however many one receipt proves.
-  it.each([
-    [[10], 2],
-    [[30], 22],
-    [[5, 6], 3],
-  ] as const)('troubleshooting-2: lists after the steps the latest eight of the commits of receipts proving %j whose calls the record does not hold, and counts %i earlier', (sizes, earlier) => {
-    const record = new Record();
-    const r = root(ROOT);
-    record.start(r, DESCRIPTIONS);
-    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
-    let made = 0;
-    const receipts = sizes.map((size, at) => {
-      const commits = Array.from({ length: size }, () => (made += 1).toString(16).padStart(2, '0').repeat(20));
-      return {
-        ...boundary(ROOT, `player-${9 + at}`, 'intent', 'coder', at + 1, commits.at(-1)!),
-        physicalReceipt: { classification: 'one-descendant-commit', commitOid: commits.at(-1), commits },
-      } as unknown as PlaybookEffectBoundary;
-    });
-    const all = receipts.flatMap((receipt) => (receipt.physicalReceipt as { commits: string[] }).commits);
-    const text = outline(record, ROOT, ledgerOf(...receipts))!;
-    const lines = text.split('\n');
-    expect(lines[0]).toBe(`${STEP}; no result recorded`);
-    // The latest eight, oldest first, in the lines of the receipts that prove them.
-    const latest = all.slice(-8);
-    const shown = sizes.length === 1
-      ? `✓ ${latest.join(' · ')} ⎇ main`
-      : `✓ ${latest.slice(0, 2).join(' · ')} ⎇ main; ✓ ${latest.slice(2).join(' · ')} ⎇ main`;
-    expect(lines.at(-1)).toBe(`Commits of this run whose calls the record does not hold: ${shown}; ${earlier} earlier left out`);
-    for (const left of all.slice(0, -8)) expect(text).not.toContain(left);
-  });
-
-  // troubleshooting-2: a start names the boundary its exchange ran under, so
-  // a receipt is placed by that name alone, whatever other run records a
-  // call of the same id, state and role.
-  it('troubleshooting-2: lists in each of two runs of different playbooks exactly its own commit on its own step where the starts name their boundaries, one run a chain whose middle source is missing', () => {
-    const X = 'c4'.repeat(20);
-    const B = 'c5'.repeat(20);
-    const record = new Record();
-    const x = root(OTHER, 'review');
-    record.start(x, DESCRIPTIONS);
-    record.player(x, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
-    // TARGET2 adopted TARGET, which adopted SOURCE; neither source is in the
-    // record and the ledger holds no receipt under TARGET: no owner can be named.
-    const b = root(TARGET2);
-    record.start(b, DESCRIPTIONS, { sourceSessionId: TARGET, sourceGenerationId: TARGET, sourceSequence: 3 });
-    record.player(b, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(2));
-    const ledger = ledgerOf(
-      boundary(OTHER, 'player-1', 'intent', 'coder', 1, X, { playbookId: 'review' }),
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 2, B),
-    );
-    for (const [rootSessionId, own, other, closing] of [
-      [OTHER, X, B, []],
-      [TARGET2, B, X, ['The steps before this run was resumed or adopted are missing from the record.']],
-    ] as const) {
-      const view = viewOf(record, rootSessionId, ledger);
-      expect(view.receipts.unplaced).toBe(0);
-      expect(view.lines).toEqual([`✓ ${own} ⎇ main`]);
-      expect(view.receipts.facts[0]!.start?.sessionId).toBe(rootSessionId);
-      expect(view.text).toBe([`${STEP}; no result recorded; commits ✓ ${own} ⎇ main`, ...closing].join('\n'));
-      expect(view.text).not.toContain(other);
-    }
-  });
-
-  it('troubleshooting-2: lists a linked call\'s commit in its own playbook\'s run beside another playbook\'s receipt no start names and a session of that playbook whose owner has no name, and counts that receipt only for its playbook', () => {
-    const A = 'c6'.repeat(20);
-    const B = 'c7'.repeat(20);
-    const run = (linked: boolean) => {
-      const record = new Record();
-      // Playbook `code`: a run whose chain's middle source is missing, its own
-      // call recorded with no boundary named.
-      const a = root(TARGET2);
-      record.start(a, DESCRIPTIONS, { sourceSessionId: TARGET, sourceGenerationId: TARGET, sourceSequence: 3 });
-      record.player(a, 'player-1', 'intent', 'coder', 'dev.coder');
-      // Playbook `review`: the same call id, state and role, fully recorded.
-      const o = root(OTHER, 'review');
-      record.start(o, DESCRIPTIONS);
-      record.player(o, 'player-1', 'intent', 'coder', 'dev.coder', undefined, linked ? boundaryIdOf(2) : undefined);
-      return record;
-    };
-    const ledger = ledgerOf(
-      // `code`'s receipt under its first source, which the record lacks; no start names it.
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 1, A),
-      boundary(OTHER, 'player-1', 'intent', 'coder', 2, B, { playbookId: 'review' }),
-    );
-    const other = viewOf(run(true), OTHER, ledger);
-    expect(other.receipts.unplaced).toBe(0);
-    expect(other.lines).toEqual([`✓ ${B} ⎇ main`]);
-    expect(other.text).toBe(`${STEP}; no result recorded; commits ✓ ${B} ⎇ main`);
-    expect(other.text).not.toContain(A);
-    const adopter = viewOf(run(true), TARGET2, ledger);
-    expect(adopter.receipts.facts).toEqual([]);
-    expect(adopter.receipts.unplaced).toBe(1);
-    expect(adopter.text).toBe(
-      [
-        `${STEP}; no result recorded`,
-        'The steps before this run was resumed or adopted are missing from the record.',
-        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-      ].join('\n'),
-    );
-    for (const commit of [A, B]) expect(adopter.text).not.toContain(commit);
-    // An older record of the `review` call names no boundary: its receipt is
-    // read by its owner, the run's alone, and stated after the steps.
-    const older = viewOf(run(false), OTHER, ledger);
-    expect(older.receipts.unplaced).toBe(0);
-    expect(older.receipts.facts.map(({ fact, start }) => [fact.line, start])).toEqual([[`✓ ${B} ⎇ main`, undefined]]);
-    expect(older.text).toBe(
-      [`${STEP}; no result recorded`, `Commits of this run whose calls the record does not hold: ✓ ${B} ⎇ main`].join('\n'),
-    );
-    expect(viewOf(run(false), TARGET2, ledger).receipts.unplaced).toBe(1);
-  });
-
-  it('troubleshooting-2: states after the steps, on no step, a receipt no start names under an owner only its run records under, whatever another playbook\'s session of unnameable owner', () => {
-    const OWN = 'c8'.repeat(20);
-    const record = new Record();
-    const r = root(OTHER, 'review');
-    record.start(r, DESCRIPTIONS);
-    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
-    // A `code` run whose owner cannot be named.
-    const b = root(TARGET2);
-    record.start(b, DESCRIPTIONS, { sourceSessionId: TARGET, sourceGenerationId: TARGET, sourceSequence: 3 });
-    record.player(b, 'player-1', 'intent', 'coder', 'dev.coder');
-    const ledger = ledgerOf(boundary(OTHER, 'player-1', 'intent', 'coder', 1, OWN, { playbookId: 'review' }));
-    const own = viewOf(record, OTHER, ledger);
-    expect(own.receipts.unplaced).toBe(0);
-    expect(own.receipts.facts.map(({ fact, start }) => [fact.line, start])).toEqual([[`✓ ${OWN} ⎇ main`, undefined]]);
-    expect(own.text).toBe(
-      [`${STEP}; no result recorded`, `Commits of this run whose calls the record does not hold: ✓ ${OWN} ⎇ main`].join('\n'),
-    );
-    // The `code` run neither lists nor counts it.
-    const unnamed = viewOf(record, TARGET2, ledger);
-    expect(unnamed.receipts.facts).toEqual([]);
-    expect(unnamed.receipts.unplaced).toBe(0);
-    expect(unnamed.text).not.toContain(OWN);
-    expect(unnamed.text).not.toContain('may be this run');
-  });
-
-  it('troubleshooting-2: gives an adopted run a receipt whose start in its source is within the capture point, and not one whose start is after it, which stays the source\'s', () => {
-    const BEFORE = 'c9'.repeat(20);
-    const AFTER = 'ca'.repeat(20);
-    const record = new Record();
-    const s = root(SOURCE);
-    record.start(s, DESCRIPTIONS);
-    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
-    record.accept(s, 'intent', 'committed', 'review');
-    const capture = s.sequence;
-    // After the capture point: not the adopter's history.
-    record.player(s, 'player-2', 'review', 'coder', 'dev.coder', undefined, boundaryIdOf(2));
-    const t = root(TARGET);
-    record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: capture });
-    const ledger = ledgerOf(
-      boundary(SOURCE, 'player-1', 'intent', 'coder', 1, BEFORE),
-      boundary(SOURCE, 'player-2', 'review', 'coder', 2, AFTER),
-    );
-    const adopter = viewOf(record, TARGET, ledger);
-    expect(adopter.receipts.unplaced).toBe(0);
-    expect(adopter.lines).toEqual([`✓ ${BEFORE} ⎇ main`]);
-    expect(adopter.text).toBe(`${STEP}; result committed; commits ✓ ${BEFORE} ⎇ main`);
-    expect(adopter.text).not.toContain(AFTER);
-    const source = viewOf(record, SOURCE, ledger);
-    expect(source.receipts.unplaced).toBe(0);
-    expect(source.lines).toEqual([`✓ ${BEFORE} ⎇ main`, `✓ ${AFTER} ⎇ main`]);
-    expect(source.text).toBe(
-      [
-        `${STEP}; result committed; commits ✓ ${BEFORE} ⎇ main`,
-        `- Review the change — role coder, player dev.coder; no result recorded; commits ✓ ${AFTER} ⎇ main`,
-      ].join('\n'),
-    );
-  });
-
   // troubleshooting-5, -8: an adopter may bind the call's role to another
   // player; each exchange is labeled with its own player, the step with its latest.
   it('troubleshooting-5: shows a call an adopter continued under another player as one step with the replacement player, each exchange labeled with its own', () => {
@@ -1507,7 +939,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     answered(record, t);
     record.player(t, 'player-1', 'intent', 'coder', 'dev.replacement', CALL_A);
     record.accept(t, 'intent', 'committed', 'review');
-    const { text, evidence } = viewOf(record, TARGET, EMPTY);
+    const { text, evidence } = viewOf(record, TARGET);
     const line = '- Implement the intent — role coder, player dev.replacement, 2 exchanges; result committed';
     expect(text).toBe(line);
     expect(evidence.text.split('\n')).toEqual([
@@ -1616,7 +1048,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     // The adopter's own ids start afresh: these finishes are of no call it started.
     record.trace(t, 'player.call.finished', { stateId: 'intent', roleId: 'coder', playerId: 'dev.coder', status: 'ok', finalText: 'ADOPTER-FINAL' }, 'player-1');
     record.trace(t, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'intent', status: 'ok', reply: 'ADOPTER-REPLY' }, 'judge-1');
-    const { evidence } = viewOf(record, TARGET, EMPTY);
+    const { evidence } = viewOf(record, TARGET);
     expect(evidence.text.split('\n')).toEqual([
       `${STEP}; no result recorded`,
       '  Player coder (dev.coder) prompt: "SOURCE-PROMPT"',
@@ -1628,146 +1060,6 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
       expect(evidence.text).not.toContain(text);
       expect(evidence.quotable).not.toContain(text);
     }
-  });
-
-  // troubleshooting-2: the latest eight commits after the steps are counted
-  // by commit; a movement of HEAD names none and counts as one.
-  const HEAD_AT = (n: number) => n.toString(16).padStart(2, '0').repeat(20);
-  const steplessRun = (commits: number, last: 'moved' | 'named') => {
-    const record = new Record();
-    const r = root(ROOT);
-    record.start(r, DESCRIPTIONS);
-    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
-    const receipts = Array.from({ length: commits }, (_, at) =>
-      boundary(ROOT, `player-${9 + at}`, 'intent', 'coder', at + 1, HEAD_AT(at + 1)),
-    );
-    const base = 'a'.repeat(40);
-    const lastSequence = commits + 1;
-    const final = last === 'moved'
-      // HEAD moved and no receipt proves the commits: a movement only.
-      ? ({
-          ...boundary(ROOT, 'player-99', 'intent', 'coder', lastSequence, HEAD_AT(lastSequence)),
-          physicalReceipt: { classification: 'observation-ambiguous' },
-        } as unknown as PlaybookEffectBoundary)
-      // The commit named at HEAD, nothing new made.
-      : ({
-          ...boundary(ROOT, 'player-99', 'intent', 'coder', lastSequence, base),
-          dispositions: ['unchanged'],
-          physicalReceipt: { classification: 'unchanged' },
-          namedCommit: HEAD_AT(lastSequence),
-        } as unknown as PlaybookEffectBoundary);
-    const text = outline(record, ROOT, ledgerOf(...receipts, final))!;
-    return { closing: text.split('\n').at(-1)!, text, base, head: HEAD_AT(lastSequence) };
-  };
-
-  it.each([
-    [7, 0],
-    [8, 1],
-    [9, 2],
-  ] as const)('troubleshooting-2: counts a movement of HEAD after %i commits after the steps as one of the latest eight, the latest commits beside it and %i earlier left out', (commits, earlier) => {
-    const { closing, text, base, head } = steplessRun(commits, 'moved');
-    const shown = Array.from({ length: commits }, (_, at) => `✓ ${HEAD_AT(at + 1)} ⎇ main`).slice(-7);
-    expect(closing).toBe(
-      `Commits of this run whose calls the record does not hold: ${[...shown, `✓ ${base} ⟶ ${head} ⎇ main`].join('; ')}${
-        earlier === 0 ? '' : `; ${earlier} earlier left out`
-      }`,
-    );
-    if (earlier === 0) expect(text).not.toContain('left out');
-    else for (let at = 1; at <= earlier; at += 1) expect(text).not.toContain(HEAD_AT(at));
-  });
-
-  it('troubleshooting-2: keeps every step within the outline\'s bound beside many movements of HEAD after them, stating the latest eight and how many earlier it leaves out', () => {
-    const record = new Record();
-    const r = root(ROOT);
-    record.start(r, DESCRIPTIONS);
-    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
-    record.accept(r, 'intent', 'committed', 'review');
-    record.player(r, 'player-2', 'review', 'reviewer', 'dev.reviewer');
-    record.fail(r, 'review', 'no-outcome');
-    // A hundred movements of HEAD on the ledger whose calls the record does not
-    // hold: printed whole, they would outrun the outline's bound.
-    const movements = Array.from({ length: 100 }, (_, at) => ({
-      ...boundary(ROOT, `player-${100 + at}`, 'intent', 'coder', at + 1, HEAD_AT(at + 1)),
-      physicalReceipt: { classification: 'observation-ambiguous' },
-    }) as unknown as PlaybookEffectBoundary);
-    const text = outline(record, ROOT, ledgerOf(...movements))!;
-    expect(text.length).toBeLessThanOrEqual(RUN_OUTLINE_LIMIT);
-    const lines = text.split('\n');
-    expect(lines[0]).toBe('- Implement the intent — role coder, player dev.coder; result committed');
-    expect(lines[1]).toBe('- Review the change — role reviewer, player dev.reviewer; failed: no-outcome');
-    expect(lines).toHaveLength(3);
-    expect(text).not.toContain('No step is recorded.');
-    expect(text).not.toContain('earlier step');
-    const base = 'a'.repeat(40);
-    const shown = Array.from({ length: 8 }, (_, at) => `✓ ${base} ⟶ ${HEAD_AT(93 + at)} ⎇ main`);
-    expect(lines.at(-1)).toBe(
-      `Commits of this run whose calls the record does not hold: ${shown.join('; ')}; 92 earlier left out`,
-    );
-    expect(text).not.toContain(HEAD_AT(92));
-  });
-
-  it('troubleshooting-2: counts a commit named at HEAD after the steps as one of the latest eight', () => {
-    const { closing, head } = steplessRun(8, 'named');
-    const shown = Array.from({ length: 8 }, (_, at) => `✓ ${HEAD_AT(at + 1)} ⎇ main`).slice(-7);
-    expect(closing).toBe(
-      `Commits of this run whose calls the record does not hold: ${[...shown, `✓ = ${head} ⎇ main`].join('; ')}; 1 earlier left out`,
-    );
-  });
-
-  // troubleshooting-4: a step's own commits are bounded as the closing list
-  // is — the latest eight, counted by commit — and the latest step is never
-  // left out of the outline.
-  const OID_AT = (n: number) => n.toString(16).padStart(4, '0').repeat(10);
-  /** One step of `exchanges` exchanges of one call, each linked to its own single-commit receipt. */
-  const linkedRun = (exchanges: number) => {
-    const record = new Record();
-    const r = root(ROOT);
-    record.start(r, DESCRIPTIONS);
-    const receipts: PlaybookEffectBoundary[] = [];
-    for (let n = 1; n <= exchanges; n += 1) {
-      record.player(r, `player-${n}`, 'intent', 'coder', 'dev.coder', CALL_A, boundaryIdOf(n));
-      receipts.push(boundary(ROOT, `player-${n}`, 'intent', 'coder', n, OID_AT(n)));
-    }
-    record.accept(r, 'intent', 'committed', 'review');
-    return outline(record, ROOT, ledgerOf(...receipts))!;
-  };
-
-  it('troubleshooting-4: keeps a one-step run whose step is linked to more commits than the bound holds as that step\'s line, its latest eight commits and how many earlier it leaves out', () => {
-    // Two hundred linked receipts: listed whole, the step's line alone would
-    // outrun the outline's bound and the run would read as no step at all.
-    const text = linkedRun(200);
-    expect(text.length).toBeLessThanOrEqual(RUN_OUTLINE_LIMIT);
-    const lines = text.split('\n');
-    expect(lines).toHaveLength(1);
-    const shown = Array.from({ length: 8 }, (_, at) => `✓ ${OID_AT(193 + at)} ⎇ main`);
-    expect(text).toBe(`${STEP}, 200 exchanges; result committed; commits ${shown.join('; ')}; 192 earlier left out`);
-    expect(text).not.toContain(OID_AT(192));
-    expect(text).not.toContain('earlier step');
-    expect(text).not.toContain('No step is recorded.');
-  });
-
-  it.each([
-    [8, ''],
-    [9, '; 1 earlier left out'],
-  ] as const)('troubleshooting-4: lists on a step linked to %i commits its latest eight%s', (count, trailer) => {
-    const shown = Array.from({ length: count }, (_, at) => `✓ ${OID_AT(at + 1)} ⎇ main`).slice(-8);
-    expect(linkedRun(count)).toBe(`${STEP}, ${count} exchanges; result committed; commits ${shown.join('; ')}${trailer}`);
-  });
-
-  it('troubleshooting-4: lists on a step one receipt proving nine commits as its latest eight and one earlier left out', () => {
-    const record = new Record();
-    const r = root(ROOT);
-    record.start(r, DESCRIPTIONS);
-    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
-    record.accept(r, 'intent', 'committed', 'review');
-    const commits = Array.from({ length: 9 }, (_, at) => OID_AT(at + 1));
-    const receipt = {
-      ...boundary(ROOT, 'player-1', 'intent', 'coder', 1, commits.at(-1)!),
-      physicalReceipt: { classification: 'one-descendant-commit', commitOid: commits.at(-1), commits },
-    } as unknown as PlaybookEffectBoundary;
-    expect(outline(record, ROOT, ledgerOf(receipt))).toBe(
-      `${STEP}; result committed; commits ✓ ${commits.slice(1).join(' · ')} ⎇ main; 1 earlier left out`,
-    );
   });
 
   it('keeps the latest steps within 8192 characters and states how many earlier ones it leaves out', () => {
@@ -1796,7 +1088,6 @@ describe('the run record rendering and the roots within reach (troubleshooting-2
     const index = createRunRecordIndex();
     index.add({ entries: record.entries });
     return renderRunRecord({ entries: record.entries }, scopeRun(index, rootSessionId), {
-      ledger: EMPTY,
       quote,
       ...extra,
     });
@@ -2131,7 +1422,7 @@ describe('the run record rendering and the roots within reach (troubleshooting-2
     record.script(undefined, 'orphan', 2, 'make orphan');
     const index = createRunRecordIndex();
     index.add({ entries: record.entries, incomplete: true });
-    const evidence = renderRunRecord({ entries: record.entries }, scopeRun(index, ROOT), { ledger: EMPTY, quote });
+    const evidence = renderRunRecord({ entries: record.entries }, scopeRun(index, ROOT), { quote });
     expect(evidence.text).toContain(`prompt: (17 earlier characters left out) ${JSON.stringify(long.slice(17))}`);
     expect(evidence.text).toContain('  Player coder (dev.coder) error: "Error: player crashed"');
     expect(evidence.text).toContain('  The engine recorded only the end of this output: its earlier part is missing.');

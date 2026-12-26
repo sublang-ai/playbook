@@ -7,15 +7,15 @@ import { createXStatePlaybookRuntime } from '@sublang/playbook/xstate-runtime';
 import { authoredChildResult, devMachine } from '../../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
 import devRuntime, { _internal as devLink, validateOptions } from '../../../dev/playbooks/dev/dev.playbook/dev.playbook.js';
 import type { DevPlaybookRegistryEntry } from '../../../dev/playbooks/dev/dev.playbook/dev.registry.js';
+import { prMachine } from '../../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 import type { PlaybookCaptainRegistryEntry } from '../playbook-captain.js';
+import { stateOf } from './machine-items.js';
 
 type CallerScenario = 'caller-stop' | 'unrelayed-stop' | 'caller-open';
 export type PrDeliveryFaultScenario = 'nested-stop' | 'open-stop' | 'confirmation-stop' | CallerScenario;
 export const AFTER_PR_MARKER = 'IR126_AFTER_PR';
 
-type PrScriptState = 'updateLocalDefault' | 'waitForChecks' | 'mergePullRequest';
-
-function rejectScriptInvocation(runtime: PlaybookRuntime, stateId: PrScriptState): PlaybookRuntime {
+function beforeScript(runtime: PlaybookRuntime, stateId: string, act: () => void): PlaybookRuntime {
   const withFault = (session: PlaybookSession): PlaybookSession => ({
     ...session,
     ports: {
@@ -23,9 +23,9 @@ function rejectScriptInvocation(runtime: PlaybookRuntime, stateId: PrScriptState
       async recordStep(step, position) {
         await session.ports.recordStep?.(step, position);
         // The shared script actor awaits this port inside its invocation,
-        // before spawning the shell. Its shipped onError arm parks the leaf.
+        // before spawning the shell. On a throw its shipped onError arm parks the leaf.
         if (step.kind === 'script' && step.stateId === stateId && step.result === undefined) {
-          throw new Error(`IR-126 injected invocation failure at ${stateId}.`);
+          act();
         }
       },
     },
@@ -45,24 +45,26 @@ function rejectScriptInvocation(runtime: PlaybookRuntime, stateId: PrScriptState
 
 function createCallerRuntimeFactory(scenario: CallerScenario) {
   const description = 'Analyst records the handoff after the pull request workflow.';
-  const handoffTarget = scenario === 'caller-open' ? 'reportedChildFailure' : 'done';
+  const handoffTarget = scenario === 'caller-open' ? 'stopped' : 'done';
   const { config, implementations } = devMachine;
   const states = config.states!;
-  const openPullRequest = states.openPullRequest!;
-  const invoke = openPullRequest.invoke;
+  const planning = stateOf(devMachine, 'dev-1');
+  const prCall = stateOf(devMachine, 'dev-6');
+  const callState = states[prCall]!;
+  const invoke = callState.invoke;
   if (!invoke || !('src' in invoke) || !Array.isArray(invoke.onDone) || !Array.isArray(invoke.onError)) {
     throw new Error('Expected the DEV pull request call and its completion arms.');
   }
   const authoredPrFailure = invoke.onError.find((arm) =>
-    typeof arm === 'object' && arm.guard === 'authoredPrResult');
+    typeof arm === 'object' && typeof arm.guard === 'object' && arm.guard.type === 'isAuthoredChildFailure');
   if (authoredPrFailure === undefined) throw new Error('Expected the DEV arm for a typed PR failure.');
-  const { playbook: { delivery: _relay, ...playbook }, ...meta } = openPullRequest.meta!;
+  const { playbook: { delivery: _relay, ...playbook }, ...meta } = callState.meta!;
   const machine = createMachine({
     ...config,
     states: {
       ...states,
-      openPullRequest: {
-        ...openPullRequest,
+      [prCall]: {
+        ...callState,
         ...(scenario === 'unrelayed-stop' && { meta: { ...meta, playbook } }),
         invoke: {
           ...invoke,
@@ -82,7 +84,7 @@ function createCallerRuntimeFactory(scenario: CallerScenario) {
               }
             : {
                 onDone: invoke.onDone.map((arm) =>
-                  typeof arm === 'object' && arm.guard === 'prSucceeded' ? { ...arm, target: 'afterPr' } : arm),
+                  typeof arm === 'object' && arm.guard === 'merged' ? { ...arm, target: 'afterPr' } : arm),
               }),
         },
       },
@@ -109,9 +111,9 @@ function createCallerRuntimeFactory(scenario: CallerScenario) {
                 params: { source: 'afterPr', target: handoffTarget, acceptedOutcome: 'handoffRecorded' },
               },
             },
-            { target: 'failed', actions: 'rememberMalformedPlayerOutput' },
+            { target: 'failed', actions: 'rememberMalformedPlanning' },
           ],
-          onError: { target: 'failed', actions: 'rememberActorError' },
+          onError: { target: 'failed', actions: 'rememberPlayerError' },
         },
       },
     },
@@ -119,26 +121,26 @@ function createCallerRuntimeFactory(scenario: CallerScenario) {
 
   // The shipped link keeps its construction spec private. Reuse its exported
   // pieces and declare the original planning contract alongside the fixture step.
-  const planningOutcome = { fields: { planningResult: 'presentation' }, repositoryDisposition: 'unchanged' } as const;
-  const unchangedOutcome = { fields: {}, repositoryDisposition: 'unchanged' } as const;
+  const planningOutcome = { fields: { planningResult: 'presentation' } } as const;
+  const unchangedOutcome = { fields: {} } as const;
   return createXStatePlaybookRuntime(machine, {
     label: 'DEV',
     compat: devRuntime.compat,
-    entryEvent: { type: 'START_DEV', textField: 'developmentRequest', contextField: 'developmentRequest' },
+    entryEvent: { type: 'BOSS_INTENT', textField: 'bossIntent', contextField: 'developmentRequest' },
     bossEvents: [],
     roleStates: {
-      planAnalysis: { role: 'analyst', label: states.planAnalysis!.description! },
+      [planning]: { role: 'analyst', label: states[planning]!.description! },
       afterPr: { role: 'analyst', label: description },
     },
     outcomeAuthority: {
       governedPlayerStates: {
-        planAnalysis: {
+        [planning]: {
           discussionComplete: unchangedOutcome,
           code: planningOutcome,
           decideThenCode: planningOutcome,
           codeViaPullRequest: planningOutcome,
           decideThenCodeViaPullRequest: planningOutcome,
-          needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'unchanged' },
+          needsBossReply: { fields: { question: 'presentation' } },
         },
         afterPr: { handoffRecorded: unchangedOutcome },
       },
@@ -146,34 +148,39 @@ function createCallerRuntimeFactory(scenario: CallerScenario) {
     composePlayerPrompt: devLink.composePlayerPrompt,
     snapshotOptions: validateOptions,
     machineInput: ({ runResults }) => runResults === undefined ? {} : { runResults },
-    transitionEventFields: ['developmentRequest', 'answer', 'questionId'],
+    transitionEventFields: ['bossIntent', 'answer', 'questionId'],
     resumableStateIds: devLink.RESUMABLE_STATE_IDS,
     unfinishedFinalStateIds: devLink.UNFINISHED_FINAL_STATE_IDS,
     verbatimPayloadFields: devLink.VERBATIM_PAYLOAD_FIELDS,
   });
 }
 
-/** Pass the returned function to repositoryEntryFixture's wrapRegistry hook. */
+/** Pass the returned function to repositoryFixture's wrapRegistry hook. */
 export function wrapPrDeliveryRegistry(scenario: PrDeliveryFaultScenario) {
   if (scenario !== 'nested-stop' && scenario !== 'open-stop' && scenario !== 'confirmation-stop') {
     const createRuntime = createCallerRuntimeFactory(scenario);
-    const createDevRuntime: DevPlaybookRegistryEntry['createRuntime'] = (configuredOptions, hostCapabilities) =>
-      createRuntime({ configuredOptions, hostCapabilities });
+    const createDevRuntime: DevPlaybookRegistryEntry['createRuntime'] = (options) => createRuntime(options);
     return <T extends PlaybookCaptainRegistryEntry>(entry: T): T => entry.id === 'dev'
       ? { ...entry, createRuntime: createDevRuntime }
       : entry;
   }
-  const scriptState: Record<typeof scenario, PrScriptState> = {
-    'nested-stop': 'updateLocalDefault',
-    'open-stop': 'waitForChecks',
-    'confirmation-stop': 'mergePullRequest',
-  };
+  const scriptItem = { 'nested-stop': 'pr-7', 'open-stop': 'pr-2', 'confirmation-stop': 'pr-6' } as const;
   return <T extends PlaybookCaptainRegistryEntry>(entry: T): T => entry.id === 'pr'
     ? {
         ...entry,
-        createRuntime(options, hostCapabilities) {
-          return rejectScriptInvocation(entry.createRuntime(options, hostCapabilities), scriptState[scenario]);
+        createRuntime(options) {
+          const stateId = stateOf(prMachine, scriptItem[scenario]);
+          return beforeScript(entry.createRuntime(options), stateId, () => {
+            throw new Error(`IR-126 injected invocation failure at ${stateId}.`);
+          });
         },
       }
+    : entry;
+}
+
+/** Runs `act` after CODE has returned to DEV and before DEV checks HEAD. */
+export function wrapDevHeadCheck(act: () => void) {
+  return <T extends PlaybookCaptainRegistryEntry>(entry: T): T => entry.id === 'dev'
+    ? { ...entry, createRuntime: (options) => beforeScript(entry.createRuntime(options), stateOf(devMachine, 'dev-53'), act) }
     : entry;
 }

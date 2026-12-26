@@ -3,12 +3,10 @@
 // A headless run whose real CODE artifact parks at a coder
 // Boss question must settle durably and release the question as the reply.
 
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFixtureManifest } from './test-support/session-persistence.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import {
   createEvent,
   type AgentAdapter,
@@ -16,6 +14,7 @@ import {
   type AgentOptions,
 } from '@sublang/cligent';
 import { afterEach, describe, expect, it } from 'vitest';
+import { initWorktree } from './test-support/worktree.js';
 import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import type {
   PlaybookRuntime,
@@ -29,7 +28,6 @@ const { runPlaybookCli } = await import(
 );
 
 const tempDirs: string[] = [];
-const execFileAsync = promisify(execFile);
 
 afterEach(async () => {
   await Promise.all(
@@ -46,31 +44,6 @@ function writer() {
     },
     text: () => chunks.join(''),
   };
-}
-
-async function initializeTestRepository(root: string) {
-  const cwd = join(root, 'repository');
-  await mkdir(cwd);
-  await execFileAsync('git', ['init', '--quiet'], { cwd });
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['add', 'tracked.txt'], { cwd });
-  await execFileAsync(
-    'git',
-    [
-      '-c',
-      'user.name=Playbook Test',
-      '-c',
-      'user.email=playbook-test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'baseline',
-    ],
-    { cwd },
-  );
-  return cwd;
 }
 
 class ScriptedAdapter implements AgentAdapter {
@@ -133,7 +106,7 @@ function runtimeSnapshot(
   turns: number,
 ): PlaybookRuntimeSnapshot {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId,
     machine: { value: 'hub', status: 'active' },
     roleResumeTokens: {},
@@ -147,12 +120,6 @@ function runtimeSnapshot(
     },
     state: activeState('hub'),
     pendingBossQuestions: [],
-    effectLedger: {
-      schemaVersion: 1,
-      revision: 0,
-      boundaries: [],
-      logicalOperations: [],
-    },
   } as PlaybookRuntimeSnapshot;
 }
 
@@ -181,7 +148,7 @@ function scriptedCaptainRuntime(inputs: string[]) {
             topic: 'playbook.trace',
             payload: {
               type: 'captain.call.started',
-              payload: { stateId: 'reporting' },
+              payload: { stateId: 'closing', sourceItem: 'captain-3' },
             },
           });
           await session.ports.callCaptain('compose closing reply', signal, {
@@ -214,7 +181,8 @@ describe('headless Boss-question settlement', () => {
   it('settles durably when the real CODE artifact parks at a coder question', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'playbook-bossq-'));
     tempDirs.push(dir);
-    const cwd = await initializeTestRepository(dir);
+    const cwd = join(dir, 'working-directory');
+    initWorktree(cwd);
     const configPath = join(dir, 'playbook.config.yaml');
     await writeFile(
       configPath,

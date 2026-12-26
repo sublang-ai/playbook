@@ -188,14 +188,14 @@ function fixtureRegistryEntry() {
     id: 'code',
     command: 'code',
     intent: 'exercise one durable player',
-    artifactSchema: 3,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
+    artifactSchema: 4,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 },
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [],
     validateOptions(value) {
       return value;
     },
-    createRuntime(_configuredOptions, _hostCapabilities) {
+    createRuntime() {
       let session;
       let turns = 0;
       return {
@@ -224,7 +224,7 @@ function fixtureRegistryEntry() {
           if (!retainParked) return undefined;
           const state = activeState();
           return {
-            schemaVersion: 4,
+            schemaVersion: 5,
             playbookId: 'code',
             machine: { value: state.value, status: state.status },
             roleResumeTokens: session.playerSessions.snapshot(),
@@ -238,7 +238,6 @@ function fixtureRegistryEntry() {
             },
             state,
             pendingBossQuestions: [],
-            effectLedger: emptyEffectLedger(),
           };
         },
         async handleBossInput({ text, signal }) {
@@ -404,7 +403,7 @@ function fixtureCaptainRuntime({ controller }) {
         topic: 'playbook.trace',
         payload: {
           type: 'captain.call.started',
-          payload: { stateId: 'reporting' },
+          payload: { stateId: 'closing', sourceItem: 'captain-3' },
         },
       });
       await session.ports.callCaptain(
@@ -424,7 +423,7 @@ function fixtureCaptainRuntime({ controller }) {
 function runtimeSnapshot(turn) {
   const state = activeState();
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId: 'captain',
     machine: { value: state.value, status: state.status },
     roleResumeTokens: {},
@@ -438,16 +437,6 @@ function runtimeSnapshot(turn) {
     },
     state,
     pendingBossQuestions: [],
-    effectLedger: emptyEffectLedger(),
-  };
-}
-
-function emptyEffectLedger() {
-  return {
-    schemaVersion: 1,
-    revision: 0,
-    boundaries: [],
-    logicalOperations: [],
   };
 }
 

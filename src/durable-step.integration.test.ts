@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createMachine } from 'xstate';
 import { expect, it } from 'vitest';
-import { createXStatePlaybookRuntime, emptyPlaybookEffectLedger, assertPlaybookRuntimeSnapshot } from './xstate-runtime.js';
+import { createXStatePlaybookRuntime, assertPlaybookRuntimeSnapshot } from './xstate-runtime.js';
 import type { PlaybookPorts, PlaybookRuntimeSnapshot, PlaybookStepRecord } from './runtime.js';
 
 it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure', 'nonzero-result'])('preserves script progress across %s', async (failure) => {
@@ -23,7 +23,7 @@ it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure',
         tags: ['playbook.busy'],
         invoke: {
           src: 'script',
-          input: { stateId: 'work', sourceItem: 'TEST-1', command, result: { done: 'Done', failed: 'Failed' } },
+          input: { stateId: 'work', sourceItem: 'TEST-1', command, values: {}, result: { done: 'Done', failed: 'Failed' } },
           onDone: [
             { guard: ({ event }) => authoredFailure || event.output.guard === 'failed', target: 'failed' },
             { target: 'done' },
@@ -34,7 +34,7 @@ it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure',
       failed: { meta: meta('failed'), tags: ['playbook.parked'], on: { START: 'work' } },
       done: { meta: meta('done'), type: 'final' },
     },
-  }), { label: 'test', roleStates: {}, outcomeAuthority: { governedPlayerStates: {} }, compat: { artifactSchema: 3, runtimeAbi: 1 }, entryEvent: { type: 'START', textField: 'text' }, scriptCwd: () => dir, snapshotOptions: () => ({}) });
+  }), { label: 'test', roleStates: {}, outcomeAuthority: { governedPlayerStates: {} }, compat: { artifactSchema: 4, runtimeAbi: 1 }, entryEvent: { type: 'START', textField: 'text' }, snapshotOptions: () => ({}) });
   let saved: PlaybookRuntimeSnapshot | undefined, result: PlaybookStepRecord | undefined;
   const ports: PlaybookPorts = {
     callPlayer: async () => { throw new Error('unexpected player'); },
@@ -47,9 +47,8 @@ it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure',
       else { result = step; throw new Error('Lost process after saving output'); }
     },
   };
-  const capabilities = { effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: async () => emptyPlaybookEffectLedger() } };
-  const session = { sessionId: '89000000-0000-4000-8000-000000000001', rootSessionId: '89000000-0000-4000-8000-000000000001', playbookId: 'test', depth: 0, ports };
-  const first = factory({ configuredOptions: {}, hostCapabilities: capabilities });
+  const session = { sessionId: '89000000-0000-4000-8000-000000000001', rootSessionId: '89000000-0000-4000-8000-000000000001', playbookId: 'test', depth: 0, cwd: dir, ports };
+  const first = factory({});
   let second;
   try {
     await first.init(session);
@@ -79,12 +78,12 @@ it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure',
     ] as const) {
       const invalid = structuredClone(position);
       invalid.recoveryCheckpoint = { ...invalid.recoveryCheckpoint!, ...patch };
-      const rejected = factory({ configuredOptions: {}, hostCapabilities: capabilities });
+      const rejected = factory({});
       await expect(rejected.restore!(session, invalid)).rejects.toThrow(message);
       await rejected.dispose();
       expect(await readFile(join(dir, 'calls'), 'utf8')).toBe('work\n');
     }
-    second = factory({ configuredOptions: {}, hostCapabilities: capabilities });
+    second = factory({});
     await second.restore!(session, position);
     expect(await readFile(join(dir, 'calls'), 'utf8')).toBe('work\n');
     const action = second.describe!().actions.find((item) => item.id.startsWith('retry:'))!;

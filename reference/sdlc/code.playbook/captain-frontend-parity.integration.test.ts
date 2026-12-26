@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -56,8 +55,6 @@ it.each(['SDK', 'CLI', 'legacy'] as const)('continues a Captain conversation sta
   }
   try {
     await mkdir(cwd);
-    execFileSync('git', ['init', '-q'], { cwd });
-    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline'], { cwd });
     const configPath = join(root, 'config.yaml');
     await writeFile(configPath, 'captain: { adapter: claude, model: captain }\nplayers:\n  worker: { adapter: claude, model: worker }\nplaybooks:\n  question-flow:\n    from: mod://question-flow\n    roles: { worker: worker }\n');
     const loadModule = async () => ({ default: questionRegistry });
@@ -114,7 +111,7 @@ it.each(['SDK', 'CLI', 'legacy'] as const)('continues a Captain conversation sta
         delete snapshot.frames[0].request;
         const attemptId = randomUUID();
         await lease.beginTurn({ input: 'legacy fixture', attemptId, attemptedExecutionProjection: config });
-        await lease.settle({ attemptId, snapshot, unresolvedEffects: [], retentionUpdates: [] });
+        await lease.settle({ attemptId, snapshot, retentionUpdates: [] });
         frames = snapshot.frames;
       } finally { await lease.release(); }
     }

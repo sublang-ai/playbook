@@ -61,7 +61,7 @@ function executionProjection(
         manifestCommand: 'code',
         command: 'code',
         intent: 'Implement a requested change.',
-        artifactSchema: 3,
+        artifactSchema: 4,
         requiredRoleIds: ['coder'],
         concurrentRoleSets: [],
         roles: {
@@ -93,20 +93,10 @@ function parkedState(stateId = 'routing') {
 }
 
 
-function effectLedger() {
-  return {
-    schemaVersion: 1,
-    revision: 0,
-    boundaries: [],
-    logicalOperations: [],
-  };
-}
-
-
 function runtimeSnapshot(playbookId = 'captain', turn = 0) {
   const state = parkedState();
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId,
     machine: { value: state.value, status: state.status },
     roleResumeTokens: {},
@@ -120,7 +110,6 @@ function runtimeSnapshot(playbookId = 'captain', turn = 0) {
     },
     state,
     pendingBossQuestions: [],
-    effectLedger: effectLedger(),
   };
 }
 
@@ -138,7 +127,7 @@ function shellSnapshot(
     payload: `turn-${index + 1}`,
   }));
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     captain: {
       sessionId: captainRuntimeId,
       runtime: runtimeSnapshot('captain', turn),
@@ -154,7 +143,6 @@ function shellSnapshot(
     issuedSessionIds: [captainRuntimeId],
     sequences: { turn, journal: journal.length },
     journal,
-    effectLedger: effectLedger(),
     ...(turn === 0
       ? {}
       : { lastAction: 'respond', lastSettlementStatus: 'ok' }),
@@ -291,7 +279,7 @@ describe('shared portable session lifecycle', () => {
   await lease.beginTurn({input:'turn',attemptId,attemptedExecutionProjection:executionProjection()});
   lease.acknowledgeHint('captain','captain-live');lease.acknowledgeHint('dev.coder','player-live',rootRuntimeId);
   const snapshot=engagedSnapshot();
-  await lease.settle({attemptId,snapshot,unresolvedEffects:[]});
+  await lease.settle({attemptId,snapshot});
   const bytes=await readFile(file,'utf8');expect(bytes).not.toContain('captain-live');expect(bytes).not.toContain('player-live');
   const portable=JSON.stringify(await readFixtureManifest(file));expect(portable).not.toContain('captain-live');expect(portable).not.toContain('player-live');
   const hints=await lease.readHints();expect(hints.captain).toEqual({kind:'pinned',token:'captain-live'});expect(hints.jobs[rootRuntimeId]['dev.coder']).toBe('player-live');
@@ -307,12 +295,12 @@ describe('shared portable session lifecycle', () => {
   const {store,id,lease,file}=await fixture();let attemptId=randomUUID();
   await lease.beginTurn({input:'first',attemptId,attemptedExecutionProjection:executionProjection()});
   lease.acknowledgeHint('captain','captain-live');lease.acknowledgeHint('dev.coder','player-unchanged',rootRuntimeId);
-  await lease.settle({attemptId,snapshot:engagedSnapshot(1,'player-unchanged'),unresolvedEffects:[]});await lease.release();
+  await lease.settle({attemptId,snapshot:engagedSnapshot(1,'player-unchanged')});await lease.release();
   const next=await store.acquire(id);
   expect((await next.readHints()).captain).toEqual({kind:'pinned',token:'captain-live'});
   await next.clearHint('captain');
   attemptId=randomUUID();await next.beginTurn({input:'status',attemptId,attemptedExecutionProjection:executionProjection()});
-  await next.settle({attemptId,snapshot:engagedSnapshot(2,'player-unchanged'),unresolvedEffects:[]});await next.release();
+  await next.settle({attemptId,snapshot:engagedSnapshot(2,'player-unchanged')});await next.release();
   const hints=JSON.parse(await readFile(join(store.sessionsDir,`${id}.hints.json`),'utf8'));
   expect(hints.jobs).toEqual({[rootRuntimeId]:{'dev.coder':'player-unchanged'}});expect(hints).not.toHaveProperty('captain');
   expect(hints.checkpointSha256).toBe(createHash('sha256').update(await readFile(file)).digest('hex'));
@@ -409,7 +397,7 @@ describe('shared portable session lifecycle', () => {
  });
  it('skips unsupported earlier records during discovery and fresh adoption',async()=>{
   const f=await fixture();const legacy=await f.lease.read();await f.lease.release();
-  const legacyId=randomUUID();await writeFile(join(f.store.sessionsDir,`${legacyId}.json`),JSON.stringify({...legacy,sessionId:legacyId}),{mode:0o600});
+  const legacyId=randomUUID();await writeFile(join(f.store.sessionsDir,`${legacyId}.json`),JSON.stringify({...legacy,schemaVersion:6,sessionId:legacyId}),{mode:0o600});
   const skipped:any[]=[];expect((await f.store.latest({onLegacyRecord:r=>{skipped.push(r);}})).sessionId).toBe(f.id);
   expect(skipped.find(r=>r.sessionId===legacyId).reason).toContain('session storage schema 6 is unsupported');
   const next=await f.store.acquire(randomUUID());const record=await next.initializeSettledWithPredecessor(freshBoundary() as any);expect(record.state).toBe('settled');await next.release();
@@ -490,7 +478,7 @@ it('checkpoints asset-only accepted input, exports its exact prefix and preserve
  expect(accepted.uncertain).toMatchObject({input:'',attachments:[reference]});
  await lease.append({type:'turn_started',timestamp:1,turnId:1,turn:{id:1,prompt:'',attachments:[reference]}});
  const snapshot:any=shellSnapshot(executionProjection(),1);snapshot.pendingAttachments=[reference];snapshot.journal[0].payload={text:'',attachments:[reference]};
- await lease.settle({attemptId,snapshot,unresolvedEffects:[]});
+ await lease.settle({attemptId,snapshot});
  const manifest=await store.readManifest(id);expect(manifest).toHaveProperty('assets',{version:1,entries:[reference]});
  const provenReplay=await readFixtureReplay(stream);await lease.append({type:'later_uncheckpointed',timestamp:2});
  const bundle=await store.exportBundle(id);
@@ -529,7 +517,7 @@ it('refuses undeclared, absent and corrupt session assets without discarding rea
  const {store,id,lease,file}=await fixture();const reference=await lease.importAsset({bytes:Buffer.from('content'),mimeType:'text/plain'});
  const attemptId=randomUUID();await lease.beginTurn({input:'read evidence',attachments:[reference],attemptId,attemptedExecutionProjection:executionProjection()});
  await lease.append({type:'playbook_evidence',timestamp:1,turnId:1,callId:'call',origin:{kind:'player',actorId:'dev.coder'},asset:reference});
- await lease.settle({attemptId,snapshot:shellSnapshot(executionProjection(),1),unresolvedEffects:[]});await lease.release();
+ await lease.settle({attemptId,snapshot:shellSnapshot(executionProjection(),1)});await lease.release();
  const saved=await readFile(file,'utf8');const manifest=await readFixtureManifest(file);delete manifest.assets;await writeFile(file,JSON.stringify(manifest));
  expect((await store.validate(id)).reasons.join()).toContain('inventory');await expect(store.exportBundle(id)).rejects.toThrow('inventory');
  await writeFile(file,saved);const path=join(store.sessionsDir,`${id}.assets`,reference.assetId.slice(7));await writeFile(path,'corrupt');

@@ -13,26 +13,25 @@ export function executionProjection() {
     players: [{ id: 'dev.coder', adapter: 'codex', model: { kind: 'provider-default' }, effort: { kind: 'value', value: 'high' }, permissions: { fileWrite: 'ask' } }],
     catalog: { code: {
       id: 'code', from: '@sublang/playbook/code/registry', manifestCommand: 'code', command: 'code', intent: 'Implement a requested change.',
-      artifactSchema: 3, requiredRoleIds: ['coder'], concurrentRoleSets: [],
+      artifactSchema: 4, requiredRoleIds: ['coder'], concurrentRoleSets: [],
       roles: { coder: { playerId: 'dev.coder', model: { kind: 'provider-default' }, effort: { kind: 'value', value: 'high' } } }, options: {},
     } },
   };
 }
-export const effectLedger = () => ({ schemaVersion: 1, revision: 0, boundaries: [], logicalOperations: [] });
 export function shellSnapshot(turn = 0, payload = 'next') {
   const structural = projectCaptainSessionStructure(executionProjection() as any);
   const state = { value: 'routing', activeStateIds: ['routing'], tags: ['playbook.parked'], status: 'active', quiescent: true, stateId: 'routing' };
   const journal = Array.from({ length: turn }, (_, index) => ({ seq: index + 1, turnId: index + 1, kind: 'boss', payload }));
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     captain: {
       sessionId: captainRuntimeId,
-      runtime: { schemaVersion: 4, playbookId: 'captain', machine: { value: state.value, status: state.status }, roleResumeTokens: {},
-        sequences: { trace: 0, turn, judgeCall: 0, playerCall: 0, playbookCall: 0, captainCall: 0 }, state, pendingBossQuestions: [], effectLedger: effectLedger() },
+      runtime: { schemaVersion: 5, playbookId: 'captain', machine: { value: state.value, status: state.status }, roleResumeTokens: {},
+        sequences: { trace: 0, turn, judgeCall: 0, playerCall: 0, playbookCall: 0, captainCall: 0 }, state, pendingBossQuestions: [] },
       agent: structural.captain, conversation: turn === 0 ? { kind: 'unopened' } : { kind: 'needsSeeding' },
     },
     playerSessions: Object.fromEntries(structural.players.map(({ id, ...agent }: any) => [id, agent])),
-    issuedSessionIds: [captainRuntimeId], sequences: { turn, journal: journal.length }, journal, effectLedger: effectLedger(),
+    issuedSessionIds: [captainRuntimeId], sequences: { turn, journal: journal.length }, journal,
     ...(turn ? { lastAction: 'respond', lastSettlementStatus: 'ok' } : {}), mode: 'chat',
   };
 }

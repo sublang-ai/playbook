@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEvent, type AgentOptions } from '@sublang/cligent';
@@ -35,7 +34,7 @@ it('preserves attachment-only turns, explicitly relays pending evidence and stor
         expect(options?.browser).toBe(false); expect(options?.mcpServers).toEqual({});
         expect(prompt).toContain('metadata only');
         expect(prompt).toContain('Player \"worker\" reported: \"I inspected the image.\"');
-        expect(prompt).toContain('Only the canonical settlement and receipts establish effects');
+        expect(prompt).toContain('Only the canonical settlement establishes effects');
         result = 'The worker inspected the image; the screenshot shows its observation.';
       } else if (policy.includes('Select exactly one action from the closed set')) {
         expect(options?.browser).toBe(false); expect(options?.mcpServers).toEqual({});
@@ -56,8 +55,7 @@ it('preserves attachment-only turns, explicitly relays pending evidence and stor
     }
   }
   try {
-    await mkdir(cwd); execFileSync('git', ['init', '-q'], { cwd });
-    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline'], { cwd });
+    await mkdir(cwd);
     const configPath = join(root, 'config.yaml');
     const configuration = (browser: boolean) => `captain: { adapter: claude, model: captain, browser: ${browser} }\nplayers:\n  worker: { adapter: claude, model: worker, browser: ${browser} }\nplaybooks:\n  question-flow:\n    from: mod://question-flow\n    roles: { worker: worker }\n`;
     await writeFile(configPath, configuration(true));
@@ -92,7 +90,7 @@ it('preserves attachment-only turns, explicitly relays pending evidence and stor
     controller = await open();
     await controller.handleBossTurn('Inspect an unrelated thing.'); await controller.dispose();
     expect(records.filter(record => record.type === 'playbook_evidence')).toHaveLength(2);
-    expect(execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8' })).toBe('');
+    expect(await readdir(cwd)).toEqual([]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

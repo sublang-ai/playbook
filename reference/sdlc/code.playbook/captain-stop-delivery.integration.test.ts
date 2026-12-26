@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,12 +20,12 @@ const MODEL_REPLY = 'El trabajo se ha detenido.';
 const STOP_PROMPT_LINES = [
   'The shell explains why the step stopped and what Boss can do next. Do not quote the assessment account again.',
   'Ask Boss for specific missing input only when the settlement facts identify it.',
-  'Attribute reported identifiers, states and commits to their source. A local commit does not prove publication. Use no identifier from a refused candidate and invent no account for a failed assessment.',
+  'Attribute reported identifiers and states to their source. A local result does not prove publication. Use no identifier from a refused candidate and invent no account for a failed assessment.',
 ];
 const meta = (stateId: string) => ({ playbook: { stateId, description: stateId } });
-type Proof = 'complete' | 'partial' | 'commit-only' | 'absent';
+type Proof = 'complete' | 'partial' | 'absent';
 type Failure = 'no-outcome' | 'exhausted' | 'saved';
-type Case = { proof: Proof; investigation: boolean; failure?: Failure; commit?: boolean; closeUnavailable?: boolean };
+type Case = { proof: Proof; investigation: boolean; failure?: Failure; closeUnavailable?: boolean };
 const replyOf = (record: SessionRecovery): string => record.snapshot.journal.findLast(({ kind }) => kind === 'reply')!.payload as string;
 const diagnosisFor = ({ proof, closeUnavailable }: Case) => proof === 'complete'
   ? closeUnavailable
@@ -36,7 +35,7 @@ const diagnosisFor = ({ proof, closeUnavailable }: Case) => proof === 'complete'
     ? 'The accepted opening report proves progress, but merge remains unproved. End the defective run and start a fresh one for the remaining work.'
     : 'The player reported a merged pull request, but the run has no proof of delivery. End the defective run and start a fresh one for the remaining work.';
 
-function registry(proof: Proof, cwd: string, head: string, commit: boolean, failure: Failure, closeUnavailable = false) {
+function registry(proof: Proof, head: string, failure: Failure, closeUnavailable = false) {
   const proved = proof === 'complete' || proof === 'partial';
   const factory = createXStatePlaybookRuntime(createMachine({
     initial: 'ready',
@@ -47,7 +46,7 @@ function registry(proof: Proof, cwd: string, head: string, commit: boolean, fail
         meta: meta('verify'), tags: ['playbook.busy'],
         invoke: {
           src: 'script',
-          input: { stateId: 'verify', sourceItem: 'STOP-1', command: `test "$(git rev-parse refs/tags/delivered)" = "${head}"`, prompt: 'Verify the pinned delivery.', result: { verified: 'The command exited zero.' } },
+          input: { stateId: 'verify', sourceItem: 'STOP-1', command: `test "$(cat delivered.txt)" = "${head}"`, prompt: 'Verify the pinned delivery.', values: {}, result: { verified: 'The command exited zero.' } },
           onDone: {
             guard: ({ event }: any) => event.output.exitStatus === 0,
             target: 'finish',
@@ -80,19 +79,19 @@ function registry(proof: Proof, cwd: string, head: string, commit: boolean, fail
       done: { meta: meta('done'), type: 'final' },
     },
   }, { actions: { 'playbook.deliveryMilestone': () => {}, 'playbook.acceptedOutcome': () => {} } }), {
-    label: 'ship', compat: { artifactSchema: 3, runtimeAbi: 1 }, snapshotOptions: () => ({}), scriptCwd: () => cwd,
+    label: 'ship', compat: { artifactSchema: 4, runtimeAbi: 1 }, snapshotOptions: () => ({}),
     unfinishedFinalStateIds: new Set<string>(), entryEvent: { type: 'START', textField: 'text' },
     roleStates: { finish: { role: 'worker', label: 'Update the local checkout' } },
     outcomeAuthority: { governedPlayerStates: { finish: { done: {
-      fields: { pullRequest: 'semantic', pullRequestUrl: 'semantic' }, repositoryDisposition: commit ? 'one-descendant-commit' : 'unchanged',
+      fields: { pullRequest: 'semantic', pullRequestUrl: 'semantic' },
     } } } },
   });
   return {
-    id: 'ship', command: 'ship', intent: 'Deliver the request', artifactSchema: 3,
+    id: 'ship', command: 'ship', intent: 'Deliver the request', artifactSchema: 4,
     runtimeProfile: { kind: 'shared-factory', compat: factory.compat }, requiredRoleIds: ['worker'], concurrentRoleSets: [],
     validateOptions: (options: unknown) => options ?? {},
-    createRuntime: (configuredOptions: unknown, hostCapabilities: any) => {
-      const runtime = factory({ configuredOptions, hostCapabilities });
+    createRuntime: (options: any) => {
+      const runtime = factory(options);
       return {
         ...runtime,
         describe() {
@@ -112,7 +111,6 @@ async function fixture(testCase: Case, fallback: boolean, run: (f: {
   firstStop: SessionRecovery;
   stopped: SessionRecovery;
   prompts: string[];
-  committed: () => string;
   allowRetry: () => void;
   reopen: () => Promise<Awaited<ReturnType<typeof openSessionHost>>>;
 }) => Promise<void>) {
@@ -120,15 +118,12 @@ async function fixture(testCase: Case, fallback: boolean, run: (f: {
   const controllers: Awaited<ReturnType<typeof openSessionHost>>[] = [];
   try {
     const { cwd, head, configPath } = await createDeliveredCloseFixture(dir);
-    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-    const commit = testCase.commit ?? testCase.proof === 'commit-only';
     const failure = testCase.failure ?? 'no-outcome';
     await writeFile(configPath, 'captain: { adapter: claude, model: fixture-model }\nplayers:\n  worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  ship: { from: "fixture:ship", roles: { worker: worker } }\n');
-    const loadModule = async () => ({ default: registry(testCase.proof, cwd, head, commit, failure, testCase.closeUnavailable) });
+    const loadModule = async () => ({ default: registry(testCase.proof, head, failure, testCase.closeUnavailable) });
     const prompts: string[] = [];
     let judgeCalls = 0;
     let allowRecovery = false;
-    let committed = head;
     class Adapter {
       readonly agent = 'claude-code';
       async *run(prompt: string) {
@@ -146,12 +141,6 @@ async function fixture(testCase: Case, fallback: boolean, run: (f: {
             ? '{"reading":"none-can-fit","account":"The checkout update has no matching outcome."}'
             : JSON.stringify({ guard: 'done', pullRequest: REJECTED_PR, pullRequestUrl: REJECTED_URL });
         } else {
-          if (commit) {
-            await writeFile(join(cwd, 'local.txt'), 'Local change only.');
-            git('add', 'local.txt');
-            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Local change');
-            committed = git('rev-parse', 'HEAD');
-          }
           // Host record prose is deliberately stronger than the accepted evidence.
           result = `PR ${REJECTED_PR} at ${REJECTED_URL} is merged; all delivery is complete.`;
         }
@@ -176,7 +165,7 @@ async function fixture(testCase: Case, fallback: boolean, run: (f: {
       allowRecovery = true;
       stopped = await controller.submitRuntimeAction('retry:adjudication');
     }
-    await run({ controller, firstStop, stopped, prompts, committed: () => committed, allowRetry: () => { allowRecovery = true; },
+    await run({ controller, firstStop, stopped, prompts, allowRetry: () => { allowRecovery = true; },
       async reopen() {
         await controller.dispose();
         const reopened = await openSessionHost({ ...options, mode: 'continue', sessionId: controller.sessionId });
@@ -193,10 +182,9 @@ async function fixture(testCase: Case, fallback: boolean, run: (f: {
 const cases: Case[] = [
   { proof: 'complete', investigation: true },
   { proof: 'complete', investigation: false },
-  { proof: 'complete', investigation: true, failure: 'exhausted', commit: true, closeUnavailable: true },
+  { proof: 'complete', investigation: true, failure: 'exhausted', closeUnavailable: true },
   { proof: 'partial', investigation: true },
   { proof: 'partial', investigation: false },
-  { proof: 'commit-only', investigation: true },
   { proof: 'absent', investigation: true },
   { proof: 'absent', investigation: false },
   { proof: 'absent', investigation: false, failure: 'exhausted' },
@@ -206,7 +194,7 @@ const cases: Case[] = [
 // with only the player/provider and GitHub-independent proof boundary controlled.
 it.each(cases.flatMap(testCase => [false, true].map(fallback => ({ ...testCase, fallback }))))(
   'reports $proof delivery ($failure, record=$investigation, fallback=$fallback) before prose and surviving controls',
-  async ({ fallback, ...testCase }) => fixture(testCase, fallback, async ({ controller, stopped, prompts, committed }) => {
+  async ({ fallback, ...testCase }) => fixture(testCase, fallback, async ({ controller, stopped, prompts }) => {
     const reply = replyOf(stopped);
     // The adapter supplies fixed Spanish prose. Check prompt duties and the
     // shell's own report independently; this fixture proves no model adherence.
@@ -247,26 +235,14 @@ it.each(cases.flatMap(testCase => [false, true].map(fallback => ({ ...testCase, 
     expect(shellReply).not.toContain(REJECTED_URL);
     expect(shellReply).not.toContain(`pullRequest=${REJECTED_PR}`);
     if (testCase.failure === 'exhausted') expect(shellReply).not.toContain('The assessment reported');
-    if (testCase.proof === 'commit-only') {
-      expect(reply.startsWith(`Commits /ship: made ${committed()}`)).toBe(true);
-      expect(shellReply).not.toContain('Delivered /ship:');
-      expect(shellReply).not.toContain('Pull request merged');
-      expect(shellReply).not.toContain('pullRequest=');
-    }
-    const fact = fallback ? reply.indexOf('The step made one new commit,') : reply.indexOf(`\n✓ ${committed()}`);
-    if (testCase.commit || testCase.proof === 'commit-only') {
-      expect(reply).toContain(committed());
-      expect(reply.slice(0, position)).toContain(`Commits /ship: made ${committed()}`);
-      expect(fact).toBeGreaterThan(reply.indexOf(next));
-    }
     const mark = reply.indexOf('✕ ');
     const firstControl = reply.indexOf('▸ ');
     expect(firstControl).toBeGreaterThan(reply.indexOf(next));
     if (!fallback) expect(mark).toBeGreaterThan(reply.indexOf(MODEL_REPLY));
-    if (!fallback) expect(reply).toContain(`✕ ${testCase.failure === 'exhausted' ? 'judge-failed' : 'no-outcome'}`);
-    else expect(reply.split(testCase.failure === 'exhausted' ? "the step's outcome could not be decided." : "no result the step allows fits the player's reply.")).toHaveLength(2);
+    const why = testCase.failure === 'exhausted' ? "the step's outcome could not be decided." : "no result the step allows fits the player's reply.";
+    if (!fallback) expect(reply).toContain(`\n✕ ${testCase.failure === 'exhausted' ? 'judge-failed' : 'no-outcome'}: ${why}`);
+    expect(reply.split(why)).toHaveLength(2);
     if (mark >= 0) expect(mark).toBeLessThan(firstControl);
-    if (fact >= 0) expect(fact).toBeLessThan(mark >= 0 ? mark : firstControl);
     expect(reply).toContain('▸ Stop /ship');
     if (close) expect(reply).toContain(`▸ ${close.label}`);
   }),
@@ -275,7 +251,7 @@ it.each(cases.flatMap(testCase => [false, true].map(fallback => ({ ...testCase, 
 it.each((['exhausted', 'saved'] as const).flatMap(failure => [false, true].map(fallback => ({ failure, fallback }))))(
   'retains accepted PR identifiers in shell lines after $failure judgment (fallback=$fallback) and supplies the closing prompt duties',
   async ({ failure, fallback }) => {
-    await fixture({ proof: 'complete', investigation: false, failure, commit: true }, fallback, async ({ firstStop, stopped, prompts }) => {
+    await fixture({ proof: 'complete', investigation: false, failure }, fallback, async ({ firstStop, stopped, prompts }) => {
       const reply = replyOf(stopped);
       const shellReply = reply.replace(MODEL_REPLY, '');
       for (const stop of [firstStop, stopped]) {
@@ -283,16 +259,14 @@ it.each((['exhausted', 'saved'] as const).flatMap(failure => [false, true].map(f
         expect(replyOf(stop)).toContain('Choose “Close /ship as delivered” to finish without repeating the work.');
         expect(replyOf(stop).includes("The step's result could not be verified.")).toBe(!fallback);
       }
-      if (failure === 'saved') {
-        expect(stopped.snapshot.lastError).toMatchObject({ cause: { code: 'judge-failed', evidence: {
-          reason: 'saved semantic candidate is invalid',
-        } } });
-        expect(stopped.snapshot.journal.findLast(({ kind }) => kind === 'outcome')!.payload).toMatchObject({
-          status: 'failed', receipt: { disposition: 'failed', error: { message: 'saved semantic candidate is invalid' } },
-        });
-      } else expect(stopped.snapshot.lastError).toMatchObject({ cause: { code: 'judge-failed', evidence: {
+      expect(stopped.snapshot.lastError).toMatchObject({ cause: { code: 'judge-failed', evidence: {
         reason: 'corrective semantic candidate is invalid',
       } } });
+      if (failure === 'saved') {
+        expect(stopped.snapshot.journal.findLast(({ kind }) => kind === 'outcome')!.payload).toMatchObject({
+          status: 'failed', receipt: { disposition: 'failed', error: { message: expect.stringContaining('corrective semantic candidate is invalid') } },
+        });
+      }
       expect(reply.startsWith(`Delivered /ship: Pull request merged · pullRequest=${PR} · pullRequestUrl=${URL}`)).toBe(true);
       expect(shellReply).not.toContain(REJECTED_URL);
       expect(shellReply).not.toContain('The assessment reported');
@@ -300,13 +274,13 @@ it.each((['exhausted', 'saved'] as const).flatMap(failure => [false, true].map(f
       for (const line of STOP_PROMPT_LINES) expect(closing).toContain(line);
       expect(prompts.flatMap(prompt => prompt.startsWith('Role: worker') ? ['worker:finish']
         : prompt.includes('This is hidden control work.') ? ['judge:finish'] : []))
-        .toEqual(['worker:finish', 'judge:finish', 'judge:finish']);
+        .toEqual(['worker:finish', 'judge:finish', 'judge:finish', ...(failure === 'saved' ? ['judge:finish'] : [])]);
     });
   },
 );
 
 it.each([false, true])('explains each actual retry stop but no merely parked turn (fallback=%s)', async fallback => {
-  await fixture({ proof: 'absent', investigation: false }, fallback, async ({ controller, stopped, prompts, allowRetry }) => {
+  await fixture({ proof: 'absent', investigation: false }, fallback, async ({ controller, stopped, prompts, allowRetry, reopen }) => {
     const delivery = 'The run has no proof of delivery.';
     const next = 'Check what has already been done before trying again.';
     expect(replyOf(stopped)).toContain(`${delivery}\n${next}`);
@@ -327,15 +301,21 @@ it.each([false, true])('explains each actual retry stop but no merely parked tur
     for (const prompt of prompts.slice(parkedPromptStart)) {
       for (const line of STOP_PROMPT_LINES) expect(prompt).not.toContain(line);
     }
+
+    // An empty delivery record is not saved, and the restored run still
+    // equals what was saved.
+    expect(parked.snapshot.frames[0].runtime).not.toHaveProperty('delivery');
+    const reopened = await reopen();
+    expect((await reopened.read())!.snapshot.frames).toEqual(parked.snapshot.frames);
   });
 });
 
 it.each([
   { proof: 'complete', investigation: true },
-  { proof: 'complete', investigation: true, failure: 'exhausted', commit: true, closeUnavailable: true },
+  { proof: 'complete', investigation: true, failure: 'exhausted', closeUnavailable: true },
   { proof: 'partial', investigation: true },
   { proof: 'absent', investigation: true },
-] satisfies Case[])('investigates $proof proof (commit=$commit) without promoting the host report or acting on the diagnosis', async testCase => {
+] satisfies Case[])('investigates $proof proof ($failure) without promoting the host report or acting on the diagnosis', async testCase => {
   await fixture(testCase, false, async ({ controller, stopped, prompts }) => {
     const action = controller.listShellActions().find(({ id }) => id.startsWith('investigate:'))!;
     const investigated = await controller.submitShellAction(action.id);

@@ -17,22 +17,14 @@ import {
   type AcceptedOutcomeReceipt,
 } from './accepted-outcome.js';
 import type {
-  PlaybookEffectLedger,
-  PlaybookEffectLedgerCommandBatch,
   PlaybookPorts,
-  PlaybookRepositoryObservation,
-  PlaybookRepositoryReceipt,
   PlaybookRoleBinding,
   PlaybookSession,
   PlayerResult,
   PlayerSessionStore,
 } from './runtime.js';
 import {
-  adjudicatePlayerOutput,
-  assertPlaybookEffectLedger,
   createXStatePlaybookRuntime,
-  detachPersistedMachineSnapshot,
-  emptyPlaybookEffectLedger,
   inferSemanticValueShapes,
   normalizePlaybookSnapshot,
   PLAYER_FINISH_INSTRUCTION,
@@ -42,562 +34,10 @@ import {
   type PlaybookPlayerInput,
   type PlaybookSemanticValueShapes,
   type XStateGovernedOutcomeSpec,
-  type XStateOutcomeFieldAuthority,
   type XStateOutcomeAuthoritySpec,
+  type XStateOutcomeFieldAuthority,
   type XStatePlaybookRuntimeSpec,
-  type XStatePlaybookRuntimeSpecV3,
 } from './xstate-runtime.js';
-
-const EFFECT_OBSERVATION = Object.freeze({
-  worktree: '/repo',
-  gitDir: '/repo/.git',
-  head: '1'.repeat(40),
-  projection: Object.freeze({}),
-  projectionDigest:
-    'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-});
-
-const EFFECT_CHANGED_OBSERVATION = Object.freeze({
-  ...EFFECT_OBSERVATION,
-  projection: Object.freeze({
-    'changed.txt': Object.freeze({ mode: '100644', content: 'changed' }),
-  }),
-  projectionDigest:
-    'sha256:4b797d2a72bd825a64e65ec546734edc020fc9070965c5eb3678943ddcfd1b25',
-});
-
-function emptyLedgerHostCapabilities(
-  options: {
-    readonly classifications?: readonly PlaybookRepositoryReceipt['classification'][];
-    readonly acknowledgedClassifications?: readonly PlaybookRepositoryReceipt['classification'][];
-    readonly attemptId?: string;
-    readonly initialLedger?: PlaybookEffectLedger;
-    readonly startAcknowledgement?: Promise<void>;
-    readonly completionAcknowledgement?: Promise<void>;
-    readonly finalWriteAcknowledgement?: Promise<void>;
-    readonly correctionWriteAcknowledgement?: Promise<void>;
-    readonly afterCorrectionWrite?: () => void;
-    readonly failCorrectionWrite?: boolean;
-    readonly mismatchCorrectionAcknowledgement?: boolean;
-    readonly omitAcknowledgedSemanticCandidate?: boolean;
-    readonly failCompletionAt?: readonly number[];
-    readonly failAfterCompletionAt?: readonly number[];
-  } = {},
-) {
-  let ledger = options.initialLedger ?? emptyPlaybookEffectLedger();
-  let observation: PlaybookRepositoryObservation = EFFECT_OBSERVATION;
-  let callIndex = 0;
-  const attemptId =
-    options.attemptId ?? '20000000-0000-4000-8000-000000000001';
-  const receiptFor = (
-    classification: PlaybookRepositoryReceipt['classification'],
-    baseline: PlaybookRepositoryObservation,
-    currentCallIndex: number,
-  ): PlaybookRepositoryReceipt => {
-    const changedProjection = Object.freeze({
-      'changed.txt': Object.freeze({
-        mode: '100644',
-        content: 'changed',
-      }),
-    });
-    const changedProjectionObservation = Object.freeze({
-      ...baseline,
-      projection: changedProjection,
-      projectionDigest:
-        'sha256:4b797d2a72bd825a64e65ec546734edc020fc9070965c5eb3678943ddcfd1b25',
-    });
-    const changedHeadObservation = Object.freeze({
-      ...baseline,
-      head: (currentCallIndex + 2).toString(16).repeat(40).slice(0, 40),
-      projection: Object.freeze({}),
-      projectionDigest:
-        'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-    });
-    switch (classification) {
-      case 'unchanged':
-        return { classification, baseline, after: baseline };
-      case 'one-descendant-commit':
-        return {
-          classification,
-          baseline,
-          after: changedHeadObservation,
-          commitOid: changedHeadObservation.head,
-        };
-      case 'multiple-commits':
-      case 'rewritten-or-non-descendant':
-        return { classification, baseline, after: changedHeadObservation };
-      case 'worktree-only-change':
-      case 'concurrent-or-foreign-change':
-        return {
-          classification,
-          baseline,
-          after: changedProjectionObservation,
-        };
-      case 'observation-ambiguous':
-        return { classification, baseline };
-    }
-  };
-  const completionFor = async (
-    input: Record<string, unknown>,
-    boundary: Record<string, unknown>,
-    operation: Record<string, unknown>,
-    receipt: PlaybookRepositoryReceipt,
-    outcomeReceipt: PlaybookRepositoryReceipt,
-  ) =>
-    (input.completeEffectBoundary as (value: unknown) => Promise<{
-      readonly finalText?: string;
-      readonly semanticCandidate?: unknown;
-      readonly deferred?: {
-        readonly operationId: string;
-        readonly pendingQuestion: unknown;
-        readonly playerContinuation: unknown;
-      };
-      readonly unresolved?: true;
-    }> | {
-      readonly finalText?: string;
-      readonly semanticCandidate?: unknown;
-      readonly deferred?: {
-        readonly operationId: string;
-        readonly pendingQuestion: unknown;
-        readonly playerContinuation: unknown;
-      };
-      readonly unresolved?: true;
-    })({ boundary, operation, receipt, outcomeReceipt });
-  const completedBoundary = (
-    started: Record<string, unknown>,
-    receipt: PlaybookRepositoryReceipt,
-    completion: {
-      readonly finalText?: string;
-      readonly semanticCandidate?: unknown;
-    },
-    logicalOperationId?: string,
-  ) => {
-    const candidateChanged =
-      Object.prototype.hasOwnProperty.call(started, 'semanticCandidate') &&
-      completion.semanticCandidate !== undefined &&
-      JSON.stringify(started.semanticCandidate) !==
-        JSON.stringify(completion.semanticCandidate);
-    return {
-      ...started,
-      ...(receipt.after === undefined ? {} : { after: receipt.after }),
-      physicalReceipt: receipt,
-      ...(completion.finalText === undefined
-        ? {}
-        : { finalText: completion.finalText }),
-      ...(completion.semanticCandidate === undefined
-        ? {}
-        : { semanticCandidate: completion.semanticCandidate }),
-      ...(candidateChanged
-        ? { initialSemanticCandidate: started.semanticCandidate }
-        : {}),
-      ...(logicalOperationId === undefined ? {} : { logicalOperationId }),
-    };
-  };
-  const updateObservation = (receipt: PlaybookRepositoryReceipt) => {
-    if (receipt.after !== undefined) observation = receipt.after;
-  };
-  const runExclusive = vi.fn(async (input: Record<string, unknown>) => {
-    const currentCallIndex = callIndex++;
-    const baseline = observation;
-    const seed = input.effectBoundary as Record<string, unknown>;
-    const started = {
-      sequence: ledger.boundaries.length + 1,
-      ...seed,
-      attemptId,
-      attemptNumber: 1,
-      playbookId: 'role-fixture',
-      canonicalWorktree: { worktree: '/repo', gitDir: '/repo/.git' },
-      baseline,
-    };
-    ledger = assertPlaybookEffectLedger({
-      ...ledger,
-      revision: ledger.revision + 1,
-      boundaries: [...ledger.boundaries, started],
-    });
-    await options.startAcknowledgement;
-    let operation:
-      | { readonly status: 'fulfilled'; readonly value: unknown }
-      | { readonly status: 'rejected'; readonly reason: unknown };
-    try {
-      operation = {
-        status: 'fulfilled',
-        value: await (input.operation as () => Promise<unknown>)(),
-      };
-    } catch (reason) {
-      operation = { status: 'rejected', reason };
-    }
-    await options.completionAcknowledgement;
-    if (options.failCompletionAt?.includes(currentCallIndex)) {
-      throw new Error('effect boundary completion acknowledgement unavailable');
-    }
-    const classification = options.classifications?.[currentCallIndex] ?? 'unchanged';
-    const outcomeReceipt = receiptFor(
-      classification,
-      baseline,
-      currentCallIndex,
-    );
-    updateObservation(outcomeReceipt);
-    const completion = await completionFor(
-      input,
-      started,
-      operation,
-      outcomeReceipt,
-      outcomeReceipt,
-    );
-    await options.finalWriteAcknowledgement;
-    if (options.failAfterCompletionAt?.includes(currentCallIndex)) {
-      throw new Error('effect boundary final write acknowledgement unavailable');
-    }
-    const acknowledgedClassification =
-      options.acknowledgedClassifications?.[currentCallIndex] ??
-      classification;
-    const receipt = receiptFor(
-      acknowledgedClassification,
-      baseline,
-      currentCallIndex,
-    );
-    updateObservation(receipt);
-    const operationId = completion.deferred?.operationId;
-    const eligible =
-      completion.deferred !== undefined &&
-      receipt.after !== undefined &&
-      receipt.after.head === baseline.head &&
-      (acknowledgedClassification === 'unchanged' ||
-        acknowledgedClassification === 'worktree-only-change');
-    const acknowledgedStart =
-      ledger.boundaries.find(
-        ({ boundaryId }) => boundaryId === started.boundaryId,
-      ) ?? started;
-    const acknowledgedCompletion = options.omitAcknowledgedSemanticCandidate
-      ? (({ semanticCandidate: _candidate, ...evidence }) => evidence)(
-          completion,
-        )
-      : completion;
-    const completed = completedBoundary(
-      acknowledgedStart,
-      receipt,
-      acknowledgedCompletion,
-      operationId,
-    );
-    ledger = assertPlaybookEffectLedger({
-      ...ledger,
-      revision: ledger.revision + 1,
-      boundaries: [...ledger.boundaries.slice(0, -1), completed],
-      logicalOperations:
-        completion.deferred === undefined
-          ? ledger.logicalOperations
-          : [
-              ...ledger.logicalOperations,
-              {
-                sequence: ledger.logicalOperations.length + 1,
-                operationId: operationId!,
-                playbookId: 'role-fixture',
-                runtimeSessionId: seed.runtimeSessionId,
-                boundaryIds: [seed.boundaryId],
-                originalBaseline: baseline,
-                ...(eligible
-                  ? {
-                      checkpoint: receipt.after,
-                      pendingQuestion: completion.deferred.pendingQuestion,
-                      playerContinuation:
-                        completion.deferred.playerContinuation,
-                    }
-                  : {}),
-                checkpointRestorationEligible: false,
-              },
-            ],
-    });
-    return {
-      operation,
-      receipt,
-      effectLedger: ledger,
-      ...(completion.deferred === undefined
-        ? {}
-        : { deferredStatus: eligible ? 'bound' : 'unresolved' }),
-    };
-  });
-  const runDeferred = vi.fn(async (input: Record<string, unknown>) => {
-    const operationId = input.operationId as string;
-    const logicalIndex = ledger.logicalOperations.findIndex(
-      (operation) => operation.operationId === operationId,
-    );
-    const logical = ledger.logicalOperations[logicalIndex];
-    if (logical === undefined || logical.logicalReceipt !== undefined) {
-      throw new Error('deferred test operation is not open');
-    }
-    const hasBinding =
-      logical.checkpoint !== undefined &&
-      logical.pendingQuestion !== undefined &&
-      Object.prototype.hasOwnProperty.call(logical, 'playerContinuation');
-    if (input.mode === 'park') {
-      if (hasBinding) {
-        const next = {
-          sequence: logical.sequence,
-          operationId: logical.operationId,
-          playbookId: logical.playbookId,
-          runtimeSessionId: logical.runtimeSessionId,
-          boundaryIds: logical.boundaryIds,
-          originalBaseline: logical.originalBaseline,
-          checkpointRestorationEligible: false,
-        };
-        ledger = assertPlaybookEffectLedger({
-          ...ledger,
-          revision: ledger.revision + 1,
-          logicalOperations: ledger.logicalOperations.map((candidate, index) =>
-            index === logicalIndex ? next : candidate,
-          ),
-        });
-      }
-      return { status: 'parked', effectLedger: ledger };
-    }
-    if (!hasBinding) return { status: 'ineligible', effectLedger: ledger };
-    const checkpointExact = JSON.stringify(logical.checkpoint) === JSON.stringify(observation);
-    if (input.mode === 'restore') {
-      if (!logical.checkpointRestorationEligible) {
-        return { status: 'ineligible', effectLedger: ledger };
-      }
-      if (!checkpointExact) {
-        return { status: 'checkpoint-mismatch', effectLedger: ledger };
-      }
-      ledger = assertPlaybookEffectLedger({
-        ...ledger,
-        revision: ledger.revision + 1,
-        logicalOperations: ledger.logicalOperations.map((candidate, index) =>
-          index === logicalIndex
-            ? { ...logical, checkpointRestorationEligible: false }
-            : candidate,
-        ),
-      });
-      return { status: 'restored', effectLedger: ledger };
-    }
-    if (logical.checkpointRestorationEligible) {
-      return { status: 'ineligible', effectLedger: ledger };
-    }
-    if (!checkpointExact) {
-      ledger = assertPlaybookEffectLedger({
-        ...ledger,
-        revision: ledger.revision + 1,
-        logicalOperations: ledger.logicalOperations.map((candidate, index) =>
-          index === logicalIndex
-            ? { ...logical, checkpointRestorationEligible: true }
-            : candidate,
-        ),
-      });
-      return { status: 'checkpoint-mismatch', effectLedger: ledger };
-    }
-    const currentCallIndex = callIndex++;
-    const seed = input.effectBoundary as Record<string, unknown>;
-    const started = {
-      sequence: ledger.boundaries.length + 1,
-      ...seed,
-      attemptId,
-      attemptNumber: 1,
-      playbookId: 'role-fixture',
-      canonicalWorktree: { worktree: '/repo', gitDir: '/repo/.git' },
-      baseline: observation,
-      logicalOperationId: operationId,
-    };
-    const startingLogical = {
-      sequence: logical.sequence,
-      operationId: logical.operationId,
-      playbookId: logical.playbookId,
-      runtimeSessionId: logical.runtimeSessionId,
-      boundaryIds: [...logical.boundaryIds, seed.boundaryId as string],
-      originalBaseline: logical.originalBaseline,
-      checkpointRestorationEligible: false,
-    };
-    ledger = assertPlaybookEffectLedger({
-      ...ledger,
-      revision: ledger.revision + 1,
-      boundaries: [...ledger.boundaries, started],
-      logicalOperations: ledger.logicalOperations.map((candidate, index) =>
-        index === logicalIndex ? startingLogical : candidate,
-      ),
-    });
-    let operation:
-      | { readonly status: 'fulfilled'; readonly value: unknown }
-      | { readonly status: 'rejected'; readonly reason: unknown };
-    try {
-      operation = {
-        status: 'fulfilled',
-        value: await (input.operation as (value: unknown) => Promise<unknown>)({
-          baseline: observation,
-          identity: { worktree: '/repo', gitDir: '/repo/.git' },
-          playerContinuation: logical.playerContinuation,
-        }),
-      };
-    } catch (reason) {
-      operation = { status: 'rejected', reason };
-    }
-    const baseline = observation;
-    const classification = options.classifications?.[currentCallIndex] ?? 'unchanged';
-    const receipt = receiptFor(classification, baseline, currentCallIndex);
-    updateObservation(receipt);
-    const logicalReceipt: PlaybookRepositoryReceipt = {
-      classification,
-      baseline: logical.originalBaseline,
-      ...(receipt.after === undefined ? {} : { after: receipt.after }),
-      ...(classification === 'one-descendant-commit' && receipt.commitOid
-        ? { commitOid: receipt.commitOid }
-        : {}),
-    };
-    const completion = await completionFor(
-      input,
-      started,
-      operation,
-      receipt,
-      logicalReceipt,
-    );
-    await options.finalWriteAcknowledgement;
-    if (options.failAfterCompletionAt?.includes(currentCallIndex)) {
-      throw new Error('deferred completion write acknowledgement unavailable');
-    }
-    const eligible =
-      completion.deferred !== undefined &&
-      receipt.after !== undefined &&
-      receipt.after.head === logical.originalBaseline.head &&
-      (classification === 'unchanged' ||
-        classification === 'worktree-only-change');
-    const acknowledgedStart =
-      ledger.boundaries.find(
-        ({ boundaryId }) => boundaryId === started.boundaryId,
-      ) ?? started;
-    const completed = completedBoundary(
-      acknowledgedStart,
-      receipt,
-      completion,
-      operationId,
-    );
-    const nextLogical =
-      completion.deferred !== undefined && eligible
-        ? {
-            ...startingLogical,
-            checkpoint: receipt.after,
-            pendingQuestion: completion.deferred.pendingQuestion,
-            playerContinuation: completion.deferred.playerContinuation,
-            checkpointRestorationEligible: false,
-          }
-        : completion.deferred !== undefined || completion.unresolved === true
-          ? startingLogical
-          : { ...startingLogical, logicalReceipt };
-    ledger = assertPlaybookEffectLedger({
-      ...ledger,
-      revision: ledger.revision + 1,
-      boundaries: [...ledger.boundaries.slice(0, -1), completed],
-      logicalOperations: ledger.logicalOperations.map((candidate, index) =>
-        index === logicalIndex ? nextLogical : candidate,
-      ),
-    });
-    return {
-      status: 'continued',
-      operation,
-      receipt,
-      effectLedger: ledger,
-      ...(completion.deferred !== undefined || completion.unresolved === true
-        ? {}
-        : { logicalReceipt }),
-      ...(completion.deferred === undefined
-        ? {}
-        : { deferredStatus: eligible ? 'bound' : 'unresolved' }),
-    };
-  });
-  return {
-    repository: { runExclusive, runDeferred },
-    effectLedger: {
-      snapshot: () => ledger,
-      writeAhead: vi.fn(
-        async (
-          commands: PlaybookEffectLedgerCommandBatch,
-        ): Promise<PlaybookEffectLedger> => {
-          if (
-            commands.length !== 1 ||
-            commands[0].kind !== 'replace-boundaries'
-          ) {
-            throw new Error(
-              'test effect ledger accepts only one replace-boundaries command',
-            );
-          }
-          const replacements = commands[0].replacements;
-          const boundaries = [...ledger.boundaries];
-          for (const { expected, next } of replacements) {
-            const index = boundaries.findIndex(
-              ({ boundaryId }) => boundaryId === expected.boundaryId,
-            );
-            if (
-              index < 0 ||
-              JSON.stringify(boundaries[index]) !== JSON.stringify(expected)
-            ) {
-              throw new Error('effect ledger replace-boundaries CAS failed');
-            }
-            boundaries[index] = next;
-          }
-          if (options.failCorrectionWrite) {
-            throw new Error('effect ledger correction spend unavailable');
-          }
-          const priorLedger = ledger;
-          const nextLedger = assertPlaybookEffectLedger({
-            ...ledger,
-            revision: ledger.revision + 1,
-            boundaries,
-          });
-          await options.correctionWriteAcknowledgement;
-          ledger = nextLedger;
-          options.afterCorrectionWrite?.();
-          return options.mismatchCorrectionAcknowledgement
-            ? priorLedger
-            : ledger;
-        },
-      ),
-    },
-    replaceEffectLedger(next: PlaybookEffectLedger) {
-      ledger = assertPlaybookEffectLedger(next);
-    },
-    replaceObservation(next: PlaybookRepositoryObservation) {
-      observation = next;
-    },
-  };
-}
-
-function oneBoundaryEffectLedger() {
-  return assertPlaybookEffectLedger({
-    schemaVersion: 1,
-    revision: 1,
-    boundaries: [
-      {
-        sequence: 1,
-        boundaryId: '10000000-0000-4000-8000-000000000001',
-        attemptId: '10000000-0000-4000-8000-000000000002',
-        attemptNumber: 1,
-        playbookId: 'role-fixture',
-        runtimeSessionId: '10000000-0000-4000-8000-000000000003',
-        turnId: 1,
-        callId: 'player-1',
-        roleId: 'coder',
-        sourceStateId: 'work',
-        sourceOutcomeSchema: { type: 'object' },
-        dispositions: ['unchanged'],
-        canonicalWorktree: { worktree: '/repo', gitDir: '/repo/.git' },
-        baseline: EFFECT_OBSERVATION,
-        correctionBudget: { limit: 1, spent: false },
-      },
-    ],
-    logicalOperations: [],
-  });
-}
-
-function ambiguousBoundaryEffectLedger() {
-  const started = oneBoundaryEffectLedger();
-  const boundary = started.boundaries[0]!;
-  const physicalReceipt: PlaybookRepositoryReceipt = {
-    classification: 'observation-ambiguous',
-    baseline: EFFECT_OBSERVATION,
-  };
-  return assertPlaybookEffectLedger({
-    ...started,
-    revision: 2,
-    boundaries: [{ ...boundary, physicalReceipt }],
-  });
-}
 
 const stateMeta = (stateId: string, description: string) => ({
   playbook: { stateId, description },
@@ -787,7 +227,7 @@ const semanticEvidenceMachine = createMachine({
           prompt: `Implement ${context.task}.`,
           result: {
             complete:
-              'The task is complete. Output includes `message`, `irNumber`, and `latestCommit`.',
+              'The task is complete. Output includes `message` and `irNumber`.',
           },
         }),
         onDone: {
@@ -852,67 +292,8 @@ const retryMachine = createMachine({
   },
 });
 
-// Two sequential governed player phases in one host attempt: a receipted
-// commit, then a phase whose adjudication is lost over an unchanged receipt.
-const twoPhaseMachine = createMachine({
-  id: 'role-two-phase',
-  context: { task: '' },
-  initial: 'ready',
-  states: {
-    ready: {
-      meta: stateMeta('ready', 'Waiting for a task.'),
-      tags: ['playbook.parked'],
-      on: {
-        START: {
-          target: 'work',
-          actions: assign({
-            task: ({ event }) => (event as { task: string }).task,
-          }),
-        },
-      },
-    },
-    work: {
-      meta: roleMeta('work', 'coder', 'Implement the task.'),
-      tags: ['playbook.busy'],
-      invoke: {
-        src: 'player',
-        input: ({ context }) => ({
-          stateId: 'work',
-          role: 'coder',
-          sourceItem: 'ROLE-1',
-          prompt: `Implement ${context.task}.`,
-          result: { complete: 'The task is complete.' },
-        }),
-        onDone: 'verify',
-        onError: 'failed',
-      },
-    },
-    verify: {
-      meta: roleMeta('verify', 'coder', 'Verify the task.'),
-      tags: ['playbook.busy'],
-      invoke: {
-        src: 'player',
-        input: ({ context }) => ({
-          stateId: 'verify',
-          role: 'coder',
-          sourceItem: 'ROLE-2',
-          prompt: `Verify ${context.task}.`,
-          result: { complete: 'The verification is complete.' },
-        }),
-        onDone: 'ready',
-        onError: 'failed',
-      },
-    },
-    failed: {
-      meta: stateMeta('failed', 'The task failed.'),
-      tags: ['playbook.parked'],
-      on: { START: 'work' },
-    },
-  },
-});
-
-const deferredBossMachine = createMachine({
-  id: 'role-deferred-boss',
+const questionMachine = createMachine({
+  id: 'role-question',
   context: {
     task: '',
     pendingBossQuestion: undefined as
@@ -950,7 +331,7 @@ const deferredBossMachine = createMachine({
         input: ({ context }) => ({
           stateId: 'work',
           role: 'coder',
-          sourceItem: 'ROLE-DEFERRED-1',
+          sourceItem: 'ROLE-QUESTION-1',
           prompt: `Implement ${context.task}.`,
           result: {
             complete:
@@ -979,7 +360,7 @@ const deferredBossMachine = createMachine({
                 return {
                   questionId: 'work',
                   resumeStateId: 'work',
-                  sourceItem: 'ROLE-DEFERRED-1',
+                  sourceItem: 'ROLE-QUESTION-1',
                   asker: { kind: 'role' as const, roleId: 'coder' },
                   question: output.question,
                 };
@@ -1032,11 +413,10 @@ const deferredBossMachine = createMachine({
   },
 });
 
-// The maintained workflows' governed result descriptions carry their
-// `Output shall include` clauses for the complete actor output — naming
-// presentation-owned (`summary`, `question`), effect-owned (`latestCommit`),
-// and semantic-owned (`irNumber`) fields alike. The judge owns only the
-// semantic ones; the artifact text stays as authored.
+// A governed result description carries its `Output shall include` clause for
+// the complete actor output, presentation-owned (`summary`, `question`) and
+// semantic-owned (`irNumber`) fields alike. The judge owns only the semantic
+// ones; the artifact text stays as authored.
 const authorityPromptMachine = createMachine({
   id: 'role-authority-prompt',
   context: {
@@ -1082,7 +462,7 @@ const authorityPromptMachine = createMachine({
           prompt: `Implement ${context.task}.`,
           result: {
             complete:
-              'Coder committed the task as one new commit. Output shall include `summary: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber` identifying the IR, and `irTask: <the implemented task>`.',
+              'Coder committed the task as one new commit. Output shall include `summary: <verbatim final text>`, `irNumber` identifying the IR, and `irTask: <the implemented task>`.',
             needsBossReply:
               "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
           },
@@ -1162,129 +542,18 @@ const authorityPromptMachine = createMachine({
   },
 });
 
-// A schema-3 parent can fail outside its own governed player state after a
-// nested or sibling runtime has already written the shared host attempt. The
-// unreachable `work` state makes the artifact governed; `control` exercises
-// the parent-only failure path without manufacturing a local player boundary.
-const foreignEffectRetryMachine = createMachine({
-  id: 'foreign-effect-retry',
-  context: { task: '' },
-  initial: 'ready',
-  states: {
-    ready: {
-      meta: stateMeta('ready', 'Waiting for a task.'),
-      tags: ['playbook.parked'],
-      on: {
-        START: {
-          target: 'control',
-          actions: assign({
-            task: ({ event }) => (event as { task: string }).task,
-          }),
-        },
-      },
-    },
-    control: {
-      meta: stateMeta('control', 'Checking child settlement.'),
-      tags: ['playbook.busy'],
-      invoke: {
-        src: 'captain',
-        input: () => ({
-          stateId: 'control',
-          sourceItem: 'ROLE-2',
-          prompt: 'Check the child settlement.',
-          result: { complete: 'The child settlement is safe.' },
-        }),
-        onDone: 'ready',
-        onError: 'failed',
-      },
-    },
-    work: {
-      meta: roleMeta('work', 'coder', 'Implement the task.'),
-      tags: ['playbook.busy'],
-      invoke: {
-        src: 'player',
-        input: () => ({
-          stateId: 'work',
-          role: 'coder',
-          sourceItem: 'ROLE-1',
-          prompt: 'Implement the task.',
-          result: { complete: 'The task is complete.' },
-        }),
-        onDone: 'ready',
-        onError: 'failed',
-      },
-    },
-    failed: {
-      meta: stateMeta('failed', 'The task failed.'),
-      tags: ['playbook.parked'],
-      on: { START: 'control' },
-    },
-  },
-});
-
-const nestedAfterGovernedEffectMachine = createMachine({
-  id: 'nested-after-governed-effect',
-  context: { task: '' },
-  initial: 'ready',
-  states: {
-    ready: {
-      meta: stateMeta('ready', 'Waiting for a task.'),
-      tags: ['playbook.parked'],
-      on: {
-        START: {
-          target: 'work',
-          actions: assign({
-            task: ({ event }) => (event as { task: string }).task,
-          }),
-        },
-      },
-    },
-    work: {
-      meta: roleMeta('work', 'coder', 'Implement the task.'),
-      tags: ['playbook.busy'],
-      invoke: {
-        src: 'player',
-        input: ({ context }) => ({
-          stateId: 'work',
-          role: 'coder',
-          sourceItem: 'ROLE-1',
-          prompt: `Implement ${context.task}.`,
-          result: { complete: 'The task is complete.' },
-        }),
-        onDone: 'child',
-        onError: 'failed',
-      },
-    },
-    child: {
-      meta: stateMeta('child', 'Waiting for child review.'),
-      tags: ['playbook.suspended'],
-      invoke: {
-        src: 'playbook',
-        input: ({ context }) => ({
-          stateId: 'child',
-          playbookId: 'review',
-          text: context.task,
-        }),
-        onDone: 'ready',
-        onError: 'failed',
-      },
-    },
-    failed: {
-      meta: stateMeta('failed', 'The task failed.'),
-      tags: ['playbook.parked'],
-      on: { START: 'work' },
-    },
-  },
-});
-
 interface EmptyOptions {}
+
+const repeatOutcomeAuthority: XStateOutcomeAuthoritySpec = {
+  governedPlayerStates: { work: { complete: { fields: {} } } },
+};
 
 function repeatSpec(
   overrides: Partial<XStatePlaybookRuntimeSpec<EmptyOptions>> = {},
 ): XStatePlaybookRuntimeSpec<EmptyOptions> {
   return {
     label: 'ROLE-REPEAT',
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
     entryEvent: { type: 'START', textField: 'task' },
     roleStates: { work: { role: 'coder', label: 'Implement the task.' } },
@@ -1293,144 +562,57 @@ function repeatSpec(
   };
 }
 
-const repeatOutcomeAuthority: XStateOutcomeAuthoritySpec = {
-  governedPlayerStates: {
-    work: {
-      complete: { fields: {}, repositoryDisposition: 'unchanged' },
-    },
-  },
-};
-
-const effectAuthorizedRepeatOutcomeAuthority: XStateOutcomeAuthoritySpec = {
-  governedPlayerStates: {
-    work: {
-      complete: {
-        fields: {},
-        repositoryDisposition: 'one-descendant-commit',
-      },
-    },
-  },
-};
-
-const semanticEffectOutcomeAuthority: XStateOutcomeAuthoritySpec = {
-  governedPlayerStates: {
-    work: {
-      complete: {
-        fields: {
-          message: 'presentation',
-          irNumber: 'semantic',
-          latestCommit: 'effect',
-        },
-        repositoryDisposition: 'one-descendant-commit',
-      },
-    },
-  },
-};
-
-function semanticEvidenceSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return {
-    ...repeatSchema3Spec(),
+function semanticEvidenceSpec(): XStatePlaybookRuntimeSpec<EmptyOptions> {
+  return repeatSpec({
     label: 'ROLE-SEMANTIC',
-    extractRequiredFields: () => ['message', 'irNumber', 'latestCommit'],
+    extractRequiredFields: () => ['message', 'irNumber'],
     verbatimPayloadFields: new Set(['message']),
-    outcomeAuthority: semanticEffectOutcomeAuthority,
-  };
+    outcomeAuthority: {
+      governedPlayerStates: {
+        work: {
+          complete: {
+            fields: { message: 'presentation', irNumber: 'semantic' },
+          },
+        },
+      },
+    },
+  });
 }
 
-function repeatSchema3Spec(
-  overrides: Partial<XStatePlaybookRuntimeSpecV3<EmptyOptions>> = {},
-): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return repeatSpec(overrides);
-}
-
-function acceptedOutcomeSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return repeatSchema3Spec({
+function acceptedOutcomeSpec(): XStatePlaybookRuntimeSpec<EmptyOptions> {
+  return repeatSpec({
     label: 'ROLE-OUTCOME',
     classifyBossText: async (text) => ({ type: 'START', task: text }),
     outcomeAuthority: {
       governedPlayerStates: {
+        work: { complete: { fields: {} }, alternate: { fields: {} } },
+      },
+    },
+  });
+}
+
+function questionSpec(): XStatePlaybookRuntimeSpec<EmptyOptions> {
+  return repeatSpec({
+    roleStates: { work: { role: 'coder', label: 'Implement the governed task.' } },
+    classifyBossText: async (text) => ({
+      type: 'BOSS_REPLY',
+      questionId: text === 'wrong question' ? 'different-question' : 'work',
+      answer: text === 'invalid' ? '' : text,
+    }),
+    outcomeAuthority: {
+      governedPlayerStates: {
         work: {
-          complete: { fields: {}, repositoryDisposition: 'unchanged' },
-          alternate: { fields: {}, repositoryDisposition: 'unchanged' },
+          complete: { fields: {} },
+          needsBossReply: { fields: { question: 'presentation' } },
         },
       },
     },
   });
 }
 
-function retrySchema3Spec(
-  overrides: Partial<XStatePlaybookRuntimeSpecV3<EmptyOptions>> = {},
-): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return repeatSchema3Spec({
-    entryEvent: {
-      type: 'START',
-      textField: 'task',
-      contextField: 'task',
-    },
-    ...overrides,
-  });
-}
-
-function deferredBossSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
+function authorityPromptSpec(): XStatePlaybookRuntimeSpec<EmptyOptions> {
   return {
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
-    snapshotOptions: () => ({}),
-    entryEvent: { type: 'START', textField: 'task' },
-    roleStates: {
-      work: { role: 'coder', label: 'Implement the governed task.' },
-    },
-    classifyBossText: async (text) =>
-      text === 'new directive'
-        ? { type: 'START', task: text }
-        : text === 'invalid'
-          ? { type: 'BOSS_REPLY', questionId: 'work', answer: '' }
-          : text === 'wrong question'
-            ? {
-                type: 'BOSS_REPLY',
-                questionId: 'different-question',
-                answer: text,
-              }
-            : { type: 'BOSS_REPLY', questionId: 'work', answer: text },
-    outcomeAuthority: {
-      governedPlayerStates: {
-        work: {
-          complete: {
-            fields: {},
-            repositoryDisposition: 'one-descendant-commit',
-          },
-          needsBossReply: {
-            fields: { question: 'presentation' },
-            repositoryDisposition: 'deferred',
-          },
-        },
-      },
-    },
-  };
-}
-
-function unchangedBossSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return {
-    ...deferredBossSchema3Spec(),
-    outcomeAuthority: {
-      governedPlayerStates: {
-        work: {
-          complete: {
-            fields: {},
-            repositoryDisposition: 'unchanged',
-          },
-          needsBossReply: {
-            fields: { question: 'presentation' },
-            repositoryDisposition: 'unchanged',
-          },
-        },
-      },
-    },
-  };
-}
-
-function authorityPromptSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return {
-    ...deferredBossSchema3Spec(),
+    ...questionSpec(),
     label: 'ROLE-AUTHORITY',
     verbatimPayloadFields: new Set(['summary', 'question']),
     outcomeAuthority: {
@@ -1439,36 +621,14 @@ function authorityPromptSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions>
           complete: {
             fields: {
               summary: 'presentation',
-              latestCommit: 'effect',
               irNumber: 'semantic',
               irTask: 'semantic',
             },
-            repositoryDisposition: 'one-descendant-commit',
           },
-          needsBossReply: {
-            fields: { question: 'presentation' },
-            repositoryDisposition: 'deferred',
-          },
+          needsBossReply: { fields: { question: 'presentation' } },
         },
       },
     },
-  };
-}
-
-function foreignEffectRetrySchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return {
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
-    snapshotOptions: () => ({}),
-    roleStates: {
-      work: { role: 'coder', label: 'Implement the task.' },
-    },
-    machineInput: () => ({}),
-    entryEvent: {
-      type: 'START',
-      textField: 'task',
-      contextField: 'task',
-    },
-    outcomeAuthority: repeatOutcomeAuthority,
   };
 }
 
@@ -1492,7 +652,7 @@ function recordingPorts(
   };
 }
 
-function deferredTestPorts(
+function scriptedPorts(
   playerResults: PlayerResult[],
   judgeReplies: string[],
 ) {
@@ -1503,13 +663,13 @@ function deferredTestPorts(
     async (_roleId, _prompt, _signal, options) => {
       resumes.push(options.resume);
       const result = playerResults.shift();
-      if (result === undefined) throw new Error('unexpected deferred player call');
+      if (result === undefined) throw new Error('unexpected player call');
       return result;
     },
   );
   const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () => {
     const reply = judgeReplies.shift();
-    if (reply === undefined) throw new Error('unexpected deferred judge call');
+    if (reply === undefined) throw new Error('unexpected judge call');
     return reply;
   });
   const ports: PlaybookPorts = {
@@ -1563,7 +723,7 @@ describe('DR-032 shared role runtime transition', () => {
             invoke: {
               src: 'player',
               input: ({ context }) => ({ stateId: 'work', role: 'coder', sourceItem: 'ROLE-1', prompt: `Implement ${context.task}.`, result: { complete: 'The task is complete.' } }),
-              // An authored failure after a valid committing output must not
+              // An authored failure after a valid output must not
               // offer that same output for assessment again.
               onDone: 'failed', onError: 'failed',
             },
@@ -1571,13 +731,12 @@ describe('DR-032 shared role runtime transition', () => {
           failed: { meta: stateMeta('failed', 'The task failed.'), tags: ['playbook.parked'], on: { START: 'work' } },
         },
       });
-      const hostCapabilities = emptyLedgerHostCapabilities({ classifications: ['one-descendant-commit'] });
       const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({ status: 'ok', finalText: 'Implemented and committed.' }));
       const recordStep = vi.fn<NonNullable<PlaybookPorts['recordStep']>>(async (step) => {
         if (path === 'saved result' && step.result !== undefined) throw new Error('Lost result acknowledgement');
       });
       const boundSession = session({ ...recordingPorts(callPlayer), ...(path === 'without recordStep' ? {} : { recordStep }) });
-      const createRuntime = () => createXStatePlaybookRuntime<EmptyOptions, object>(machine, retrySchema3Spec({ outcomeAuthority: effectAuthorizedRepeatOutcomeAuthority }))({ configuredOptions: {}, hostCapabilities });
+      const createRuntime = () => createXStatePlaybookRuntime<EmptyOptions>(machine, repeatSpec())({});
       let runtime = createRuntime();
       try {
         await runtime.init(boundSession);
@@ -1596,14 +755,14 @@ describe('DR-032 shared role runtime transition', () => {
         const snapshot = runtime.exportSnapshot!()!;
         expect(snapshot.recoveryCheckpoint).toMatchObject({ stateId: 'work', delivered: true });
         expect(snapshot.recoveryCheckpoint).not.toHaveProperty('result');
-        expect(runtime.describe!().actions).toEqual([]);
+        expect(runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
         await runtime.dispose();
         runtime = createRuntime();
         await runtime.restore!(boundSession, snapshot);
-        expect(runtime.describe!().actions).toEqual([]);
+        expect(runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
         expect(runtime.exportSnapshot!()!.recoveryCheckpoint).toEqual(snapshot.recoveryCheckpoint);
         expect(callPlayer).toHaveBeenCalledOnce();
-        expect(recordStep).toHaveBeenCalledTimes(path === 'without recordStep' ? 0 : 2);
+        expect(recordStep).toHaveBeenCalledTimes(path === 'without recordStep' ? 0 : 3);
         for (const delivered of ['yes', false, null, 1]) {
           const invalid = structuredClone(snapshot) as any;
           invalid.recoveryCheckpoint.delivered = delivered;
@@ -1611,13 +770,25 @@ describe('DR-032 shared role runtime transition', () => {
           try { await expect(rejected.restore!(boundSession, invalid)).rejects.toThrow('recoveryCheckpoint.delivered must be true'); }
           finally { await rejected.dispose(); }
         }
+        // A delivered step does not go on by itself; Boss's retry is a call of its own.
+        const retry = (key: string, automatic?: true) => runtime.apply!({
+          actionId: 'retry:START', key, signal: new AbortController().signal, ...(automatic ? { automatic } : {}),
+        });
+        expect(await retry('by itself', true)).toMatchObject({ disposition: 'rejected' });
         expect(callPlayer).toHaveBeenCalledOnce();
+        await retry('by Boss');
+        expect(callPlayer).toHaveBeenCalledTimes(2);
+        expect(callPlayer.mock.calls[1]![1]).toBe(callPlayer.mock.calls[0]![1]);
+        const delivered = snapshot.recoveryCheckpoint!.call!;
+        const fresh = runtime.exportSnapshot!()!.recoveryCheckpoint!.call!;
+        expect(fresh.exchanges).toBe(1);
+        expect(fresh.operationId).not.toBe(delivered.operationId);
       } finally { await runtime.dispose(); }
     },
   );
 
-  it('advertises artifact schema 3 and rejects legacy declarations', () => {
-    expect(SUPPORTED_ARTIFACT_SCHEMAS).toEqual([3]);
+  it('advertises artifact schema 4 and rejects legacy declarations', () => {
+    expect(SUPPORTED_ARTIFACT_SCHEMAS).toEqual([4]);
     expect(Object.isFrozen(SUPPORTED_ARTIFACT_SCHEMAS)).toBe(true);
 
     expect(() =>
@@ -1631,19 +802,19 @@ describe('DR-032 shared role runtime transition', () => {
         ...repeatSpec(),
         compat: { artifactSchema: 1, runtimeAbi: RUNTIME_ABI },
       }),
-    ).toThrow('supports [3]');
+    ).toThrow('supports [4]');
     expect(() =>
       createXStatePlaybookRuntime(repeatMachine, {
         ...repeatSpec(),
         compat: { artifactSchema: 2, runtimeAbi: RUNTIME_ABI },
       } as unknown as XStatePlaybookRuntimeSpec<EmptyOptions>),
-    ).toThrow('supports [3]');
+    ).toThrow('supports [4]');
     expect(() =>
       createXStatePlaybookRuntime(repeatMachine, {
         ...repeatSpec(),
         roleStates: undefined,
       }),
-    ).toThrow('roleStates must be supplied for schema 3');
+    ).toThrow('roleStates must be supplied');
 
     expect(() =>
       createXStatePlaybookRuntime(repeatMachine, {
@@ -1721,357 +892,110 @@ describe('DR-032 shared role runtime transition', () => {
     expect(roleGetter).not.toHaveBeenCalled();
   });
 
-  it('validates the closed schema-3 authority contract at construction', () => {
-    expect(() =>
-      createXStatePlaybookRuntime(repeatMachine, repeatSchema3Spec()),
-    ).not.toThrow();
-    const { outcomeAuthority: _outcomeAuthority, ...authorityMissingSpec } =
-      repeatSpec();
+  it('validates the closed outcome declaration at construction', () => {
+    const construct = (
+      outcomeAuthority: unknown,
+      overrides: Partial<XStatePlaybookRuntimeSpec<EmptyOptions>> = {},
+    ) =>
+      createXStatePlaybookRuntime(
+        repeatMachine,
+        repeatSpec({
+          ...overrides,
+          outcomeAuthority: outcomeAuthority as XStateOutcomeAuthoritySpec,
+        }),
+      );
+    const work = (outcomes: unknown) => ({
+      governedPlayerStates: { work: outcomes },
+    });
+    const missing = 'outcomeAuthority must be an own enumerable data property';
+    const { outcomeAuthority: _outcomeAuthority, ...undeclared } = repeatSpec();
     expect(() =>
       createXStatePlaybookRuntime(
         repeatMachine,
-        authorityMissingSpec as unknown as XStatePlaybookRuntimeSpec<EmptyOptions>,
+        undeclared as unknown as XStatePlaybookRuntimeSpec<EmptyOptions>,
       ),
-    ).toThrow(
-      'outcomeAuthority must be an own enumerable data property for schema 3',
-    );
+    ).toThrow(missing);
 
-    const cases: readonly [
-      authority: unknown,
-      diagnostic: string,
-    ][] = [
+    for (const [authority, diagnostic] of [
       [
         { governedPlayerStates: {}, extra: true },
         'must contain exactly governedPlayerStates',
       ],
+      [{ governedPlayerStates: {} }, 'must declare player state work'],
+      [work({}), 'work must declare at least one outcome'],
       [
-        { governedPlayerStates: {} },
-        'must declare player state work',
+        work({ complete: { fields: {}, scope: 'any' } }),
+        'must contain exactly fields; unknown scope',
       ],
+      [work({ complete: {} }), 'missing fields'],
+      ...['operator', 'effect', 'runtime'].map((authority) => [
+        work({ complete: { fields: { message: authority } } }),
+        'must name presentation or semantic authority',
+      ]),
       [
-        {
-          governedPlayerStates: {
-            work: {},
-          },
-        },
-        'work must declare at least one outcome',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: {},
-                repositoryDisposition: 'unchanged',
-                extra: true,
-              },
-            },
-          },
-        },
-        'must contain exactly fields, repositoryDisposition',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: { fields: {} },
-            },
-          },
-        },
-        'missing repositoryDisposition',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: {},
-                repositoryDisposition: 'changed',
-              },
-            },
-          },
-        },
-        'repositoryDisposition must be unchanged, one-descendant-commit, or deferred',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: { message: 'operator' },
-                repositoryDisposition: 'unchanged',
-              },
-            },
-          },
-        },
-        'must name presentation, semantic, effect, or runtime authority',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: { guard: 'semantic' },
-                repositoryDisposition: 'unchanged',
-              },
-            },
-          },
-        },
+        work({ complete: { fields: { guard: 'semantic' } } }),
         'outcome key owns the semantic discriminator',
       ],
       [
-        {
-          governedPlayerStates: {
-            work: {
-              committed: {
-                fields: { latestCommit: 'semantic' },
-                repositoryDisposition: 'one-descendant-commit',
-              },
-            },
-          },
-        },
-        'latestCommit must use effect authority',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: { irNumber: 'runtime' },
-                repositoryDisposition: 'unchanged',
-              },
-            },
-          },
-        },
-        'irNumber must use semantic authority',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              needsBossReply: {
-                fields: { question: 'semantic' },
-                repositoryDisposition: 'deferred',
-              },
-            },
-          },
-        },
+        work({ needsBossReply: { fields: { question: 'semantic' } } }),
         'question must use presentation authority',
       ],
       [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: { latestCommit: 'effect' },
-                repositoryDisposition: 'deferred',
-              },
-            },
-          },
-        },
-        'may not declare effect-owned fields for deferred',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              paused: {
-                fields: { question: 'presentation' },
-                repositoryDisposition: 'deferred',
-              },
-            },
-          },
-        },
-        'may use deferred only for needsBossReply',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              committed: {
-                fields: {},
-                repositoryDisposition: 'one-descendant-commit',
-              },
-              needsBossReply: {
-                fields: {},
-                repositoryDisposition: 'deferred',
-              },
-            },
-          },
-        },
+        work({ complete: { fields: {} }, needsBossReply: { fields: {} } }),
         'must declare presentation-owned question',
       ],
       [
         {
           governedPlayerStates: {
-            work: {
-              needsBossReply: {
-                fields: { question: 'presentation' },
-                repositoryDisposition: 'deferred',
-              },
-            },
-          },
-        },
-        'requires another one-descendant-commit outcome',
-      ],
-      [
-        {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: {},
-                repositoryDisposition: 'unchanged',
-              },
-            },
-            other: {
-              complete: {
-                fields: {},
-                repositoryDisposition: 'unchanged',
-              },
-            },
+            work: { complete: { fields: {} } },
+            other: { complete: { fields: {} } },
           },
         },
         'other does not name a player state',
       ],
-    ];
-    for (const [outcomeAuthority, diagnostic] of cases) {
-      expect(() =>
-        createXStatePlaybookRuntime(
-          repeatMachine,
-          repeatSchema3Spec({
-            outcomeAuthority:
-              outcomeAuthority as XStateOutcomeAuthoritySpec,
-          }),
-        ),
-      ).toThrow(diagnostic);
+      // Boss's answer to a question from a state that cannot resume would
+      // have no step to return to.
+      [
+        questionSpec().outcomeAuthority,
+        'state work declared needsBossReply but is not registered as resumable',
+      ],
+    ] as [unknown, string][]) {
+      expect(() => construct(authority)).toThrow(diagnostic);
     }
-
     expect(() =>
-      createXStatePlaybookRuntime(
-        repeatMachine,
-        repeatSchema3Spec({
-          outcomeAuthority: {
-            governedPlayerStates: {
-              work: {
-                committed: {
-                  fields: { latestCommit: 'effect' },
-                  repositoryDisposition: 'one-descendant-commit',
-                },
-                needsBossReply: {
-                  fields: { question: 'presentation' },
-                  repositoryDisposition: 'deferred',
-                },
-              },
-            },
-          },
-        }),
-      ),
-    ).toThrow(
-      'outcomeAuthority deferred state work must be registered in resumableStateIds',
-    );
-    expect(() =>
-      createXStatePlaybookRuntime(
-        deferredBossMachine,
-        deferredBossSchema3Spec(),
-      ),
+      createXStatePlaybookRuntime(questionMachine, questionSpec()),
     ).not.toThrow();
 
     const authorityGetter = vi.fn(() => repeatOutcomeAuthority);
-    const accessorSpec = repeatSchema3Spec() as Record<string, unknown>;
-    Object.defineProperty(accessorSpec, 'outcomeAuthority', {
-      enumerable: true,
-      get: authorityGetter,
-    });
-    expect(() =>
-      createXStatePlaybookRuntime(
-        repeatMachine,
-        accessorSpec as unknown as XStatePlaybookRuntimeSpec<EmptyOptions>,
-      ),
-    ).toThrow(
-      'outcomeAuthority must be an own enumerable data property for schema 3',
-    );
+    for (const descriptor of [
+      { enumerable: true, get: authorityGetter },
+      { enumerable: false, value: repeatOutcomeAuthority },
+    ]) {
+      expect(() =>
+        createXStatePlaybookRuntime(
+          repeatMachine,
+          Object.defineProperty(repeatSpec(), 'outcomeAuthority', descriptor),
+        ),
+      ).toThrow(missing);
+    }
     expect(authorityGetter).not.toHaveBeenCalled();
 
-    const nonEnumerableSpec = repeatSchema3Spec() as Record<string, unknown>;
-    Object.defineProperty(nonEnumerableSpec, 'outcomeAuthority', {
-      value: repeatOutcomeAuthority,
-      enumerable: false,
-    });
     expect(() =>
-      createXStatePlaybookRuntime(
-        repeatMachine,
-        nonEnumerableSpec as unknown as XStatePlaybookRuntimeSpecV3<EmptyOptions>,
-      ),
-    ).toThrow(
-      'outcomeAuthority must be an own enumerable data property for schema 3',
-    );
-
-    expect(() =>
-      createXStatePlaybookRuntime(
-        repeatMachine,
-        repeatSchema3Spec({
-          verbatimPayloadFields: new Set(['message']),
-          outcomeAuthority: {
-            governedPlayerStates: {
-              work: {
-                complete: {
-                  fields: { message: 'semantic' },
-                  repositoryDisposition: 'unchanged',
-                },
-              },
-            },
-          },
-        }),
-      ),
+      construct(work({ complete: { fields: { message: 'semantic' } } }), {
+        verbatimPayloadFields: new Set(['message']),
+      }),
     ).toThrow('message must use presentation authority');
     expect(() =>
-      createXStatePlaybookRuntime(
-        repeatMachine,
-        repeatSchema3Spec({
-          outcomeAuthority: {
-            governedPlayerStates: {
-              work: {
-                complete: {
-                  fields: { message: 'presentation' },
-                  repositoryDisposition: 'unchanged',
-                },
-              },
-            },
-          },
-        }),
-      ),
+      construct(work({ complete: { fields: { message: 'presentation' } } })),
     ).not.toThrow();
     expect(() =>
-      createXStatePlaybookRuntime(
-        repeatMachine,
-        repeatSchema3Spec({
-          outcomeAuthority: {
-            governedPlayerStates: {
-              work: {
-                complete: {
-                  fields: {
-                    moreTasks: 'runtime',
-                    finalTask: 'runtime',
-                  },
-                  repositoryDisposition: 'unchanged',
-                },
-              },
-            },
-          },
-        }),
-      ),
-    ).not.toThrow();
-    expect(() =>
-      createXStatePlaybookRuntime(
-        repeatMachine,
-        repeatSchema3Spec({
-          verbatimPayloadFields: new Set(['unused']),
-        }),
-      ),
+      construct(repeatOutcomeAuthority, {
+        verbatimPayloadFields: new Set(['unused']),
+      }),
     ).toThrow('unused is absent from governed payload fields');
 
     const rolelessMachine = createMachine({
-      id: 'schema-3-roleless',
+      id: 'roleless',
       initial: 'ready',
       states: {
         ready: {
@@ -2082,8 +1006,8 @@ describe('DR-032 shared role runtime transition', () => {
     });
     expect(() =>
       createXStatePlaybookRuntime(rolelessMachine, {
-        label: 'ROLELESS-3',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        label: 'ROLELESS',
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: () => ({}),
         roleStates: {},
         outcomeAuthority: { governedPlayerStates: {} },
@@ -2091,7 +1015,7 @@ describe('DR-032 shared role runtime transition', () => {
     ).not.toThrow();
   });
 
-  it('publishes confirmed schema-3 accepted outcomes before settlement', async () => {
+  it('publishes confirmed accepted outcomes before settlement', async () => {
     const telemetry: unknown[] = [];
     const statuses: string[] = [];
     let releaseAcceptedOutcome!: () => void;
@@ -2122,13 +1046,10 @@ describe('DR-032 shared role runtime transition', () => {
         }
       },
     };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       acceptedOutcomeMachine,
-      acceptedOutcomeSchema3Spec(),
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+      acceptedOutcomeSpec(),
+    )({});
     await runtime.init(session(ports));
 
     let settled = false;
@@ -2163,7 +1084,7 @@ describe('DR-032 shared role runtime transition', () => {
     await runtime.dispose();
   });
 
-  it('publishes no schema-3 outcome when a stricter guard selects fallback', async () => {
+  it('publishes no outcome when a stricter guard selects fallback', async () => {
     const telemetry: unknown[] = [];
     const statuses: string[] = [];
     const ports: PlaybookPorts = {
@@ -2175,13 +1096,10 @@ describe('DR-032 shared role runtime transition', () => {
         statuses.push(message);
       },
     };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       acceptedOutcomeMachine,
-      acceptedOutcomeSchema3Spec(),
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+      acceptedOutcomeSpec(),
+    )({});
     await runtime.init(session(ports));
 
     await runtime.handleBossInput(bossTurn('fallback'));
@@ -2220,13 +1138,10 @@ describe('DR-032 shared role runtime transition', () => {
           statuses.push(message);
         },
       };
-      const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+      const runtime = createXStatePlaybookRuntime<EmptyOptions>(
         acceptedOutcomeMachine,
-        acceptedOutcomeSchema3Spec(),
-      )({
-        configuredOptions: {},
-        hostCapabilities: emptyLedgerHostCapabilities(),
-      });
+        acceptedOutcomeSpec(),
+      )({});
       await runtime.init(session(ports));
 
       await expect(runtime.handleBossInput(bossTurn(task))).rejects.toThrow(
@@ -2248,13 +1163,10 @@ describe('DR-032 shared role runtime transition', () => {
         statuses.push(message);
       },
     };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       acceptedOutcomeMachine,
-      acceptedOutcomeSchema3Spec(),
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+      acceptedOutcomeSpec(),
+    )({});
     await runtime.init(session(ports));
 
     await expect(runtime.handleBossInput(bossTurn('mismatch'))).rejects.toThrow(
@@ -2281,7 +1193,7 @@ describe('DR-032 shared role runtime transition', () => {
     await runtime.dispose();
   });
 
-  it('does not claim a schema-3 status when accepted trace delivery fails', async () => {
+  it('does not claim a status when accepted trace delivery fails', async () => {
     const statuses: string[] = [];
     const ports: PlaybookPorts = {
       ...recordingPorts(async () => ({
@@ -2298,13 +1210,10 @@ describe('DR-032 shared role runtime transition', () => {
         }
       },
     };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       acceptedOutcomeMachine,
-      acceptedOutcomeSchema3Spec(),
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+      acceptedOutcomeSpec(),
+    )({});
     await runtime.init(session(ports));
 
     await expect(runtime.handleBossInput(bossTurn('accept'))).rejects.toThrow(
@@ -2354,13 +1263,10 @@ describe('DR-032 shared role runtime transition', () => {
         },
       },
     });
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       initialMarkerMachine,
-      acceptedOutcomeSchema3Spec(),
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+      acceptedOutcomeSpec(),
+    )({});
 
     await expect(
       runtime.init(
@@ -2425,13 +1331,7 @@ describe('DR-032 shared role runtime transition', () => {
         },
       },
     });
-    const unconfirmedSourceRuntime = createXStatePlaybookRuntime<
-      EmptyOptions,
-      object
-    >(unconfirmedSourceMachine, acceptedOutcomeSchema3Spec())({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+    const unconfirmedSourceRuntime = createXStatePlaybookRuntime<EmptyOptions>(unconfirmedSourceMachine, acceptedOutcomeSpec())({});
     const unconfirmedTelemetry: unknown[] = [];
     await unconfirmedSourceRuntime.init(
       session(
@@ -2689,215 +1589,62 @@ describe('DR-032 shared role runtime transition', () => {
     ).toEqual([]);
   });
 
-  it('keeps schema-3 configured options disjoint from live capabilities', async () => {
+  it('takes the configured options alone and publishes its captured compatibility', async () => {
     interface ConfiguredOptions {
       readonly marker: string;
     }
-    interface CapabilityMachineInput {
-      readonly configuredOptions: ConfiguredOptions;
-    }
-    const configuredOptions = { marker: 'configured-marker' };
-    const hostCapabilities = {
-      marker: 'capability-marker',
-      observe: () => 'observed',
-      ...emptyLedgerHostCapabilities(),
-    };
-    const snapshotOptions = vi.fn((value: unknown): ConfiguredOptions => {
-      const options = value as ConfiguredOptions;
-      return { marker: options.marker };
-    });
-    const machineInput = vi.fn(
-      (options: ConfiguredOptions): CapabilityMachineInput => ({
-        configuredOptions: options,
-      }),
-    );
-    const capabilityMachine = createMachine({
-      id: 'schema-3-capability-exclusion',
-      context: ({
-        input,
-      }: {
-        input: CapabilityMachineInput | undefined;
-      }) => ({ ...input }),
-      initial: 'ready',
-      states: {
-        ready: {
-          meta: stateMeta('ready', 'Waiting.'),
-          tags: ['playbook.parked'],
-        },
-      },
-    });
-    const createRuntime = createXStatePlaybookRuntime<
-      ConfiguredOptions,
-      typeof hostCapabilities
-    >(capabilityMachine, {
-      label: 'CAPABILITY-EXCLUSION',
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    const snapshotOptions = vi.fn((value: unknown): ConfiguredOptions => ({
+      marker: (value as ConfiguredOptions).marker,
+    }));
+    const spec = {
+      label: 'OPTIONS',
+      compat: { artifactSchema: 4 as const, runtimeAbi: RUNTIME_ABI },
       snapshotOptions,
-      machineInput,
+      machineInput: (options: ConfiguredOptions) => ({ configuredOptions: options }),
       roleStates: {},
       outcomeAuthority: { governedPlayerStates: {} },
-    });
-
-    const mutableSchema3Spec = repeatSchema3Spec();
-    const schema3Factory = createXStatePlaybookRuntime<
-      EmptyOptions,
-      typeof hostCapabilities
-    >(repeatMachine, mutableSchema3Spec);
-    const schema3Compat = schema3Factory.compat;
-    expect(schema3Compat).toEqual({
-      artifactSchema: 3,
-      runtimeAbi: RUNTIME_ABI,
-    });
-    expect(Object.isFrozen(schema3Compat)).toBe(true);
-    expect(
-      Object.getOwnPropertyDescriptor(schema3Factory, 'compat'),
-    ).toMatchObject({
+    };
+    const createRuntime = createXStatePlaybookRuntime<ConfiguredOptions>(
+      createMachine({
+        id: 'configured-options',
+        context: ({ input }) => ({ ...(input as object | undefined) }),
+        initial: 'ready',
+        states: {
+          ready: {
+            meta: stateMeta('ready', 'Waiting.'),
+            tags: ['playbook.parked'],
+          },
+        },
+      }),
+      spec,
+    );
+    expect(createRuntime).toHaveLength(1);
+    const { compat } = createRuntime;
+    expect(compat).toEqual({ artifactSchema: 4, runtimeAbi: RUNTIME_ABI });
+    expect(Object.isFrozen(compat)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(createRuntime, 'compat')).toMatchObject({
       enumerable: true,
       writable: false,
       configurable: false,
     });
-    (mutableSchema3Spec.compat as { artifactSchema: number }).artifactSchema = 2;
-    expect(schema3Factory.compat).toBe(schema3Compat);
-    expect(() =>
-      schema3Factory({} as {
-        configuredOptions: EmptyOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('schema-3 factory input must contain exactly');
+    (spec.compat as { artifactSchema: number }).artifactSchema = 2;
+    expect(createRuntime.compat).toBe(compat);
 
-    expect(() =>
-      createRuntime({} as {
-        configuredOptions: ConfiguredOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('schema-3 factory input must contain exactly');
-    const nonPlainInput = Object.assign(Object.create({ inherited: true }), {
-      configuredOptions,
-      hostCapabilities,
+    const runtime = createRuntime({ marker: 'configured-marker' });
+    expect(snapshotOptions).toHaveBeenCalledExactlyOnceWith({
+      marker: 'configured-marker',
     });
-    expect(() =>
-      createRuntime(nonPlainInput as {
-        configuredOptions: ConfiguredOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('schema-3 factory input must be a plain object');
-    expect(() =>
-      createRuntime({
-        configuredOptions,
-        hostCapabilities: 1,
-      } as unknown as {
-        configuredOptions: ConfiguredOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('hostCapabilities must be a live object');
-    expect(() =>
-      createRuntime({
-        configuredOptions,
-        hostCapabilities,
-        extra: true,
-      } as unknown as {
-        configuredOptions: ConfiguredOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('schema-3 factory input must contain exactly');
-
-    const capabilityGetter = vi.fn(() => hostCapabilities);
-    const accessorInput = { configuredOptions } as Record<string, unknown>;
-    Object.defineProperty(accessorInput, 'hostCapabilities', {
-      enumerable: true,
-      get: capabilityGetter,
-    });
-    expect(() =>
-      createRuntime(accessorInput as {
-        configuredOptions: ConfiguredOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('schema-3 factory input must contain exactly');
-    expect(capabilityGetter).not.toHaveBeenCalled();
-    expect(snapshotOptions).not.toHaveBeenCalled();
-    expect(() =>
-      createRuntime({
-        configuredOptions: {
-          marker: 'configured-marker',
-          hostCapabilities: {},
-        },
-        hostCapabilities,
-      } as unknown as {
-        configuredOptions: ConfiguredOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('configured options must not contain hostCapabilities');
-    expect(snapshotOptions).not.toHaveBeenCalled();
-    expect(() =>
-      createRuntime({
-        configuredOptions,
-        hostCapabilities: {
-          marker: 'capability-marker',
-          observe: () => 'observed',
-        },
-      } as unknown as {
-        configuredOptions: ConfiguredOptions;
-        hostCapabilities: typeof hostCapabilities;
-      }),
-    ).toThrow('hostCapabilities.effectLedger must be an own data property');
-    expect(snapshotOptions).not.toHaveBeenCalled();
-
-    const runtime = createRuntime({ configuredOptions, hostCapabilities });
-    expect(snapshotOptions).toHaveBeenCalledOnce();
-    expect(snapshotOptions).toHaveBeenCalledWith(configuredOptions);
-    const callPlayer = vi.fn(async () => {
-      throw new Error('roleless runtime must not call a player');
-    });
-    await runtime.init(session(recordingPorts(callPlayer)));
-    expect(machineInput).toHaveBeenCalledOnce();
-    expect(machineInput).toHaveBeenCalledWith(
-      { marker: 'configured-marker' },
-      expect.objectContaining({ playbookId: 'role-fixture' }),
+    await runtime.init(
+      session(
+        recordingPorts(async () => {
+          throw new Error('roleless runtime must not call a player');
+        }),
+      ),
     );
-    const exported = runtime.exportSnapshot?.();
-    expect(exported?.machine).toMatchObject({
+    expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
       context: { configuredOptions: { marker: 'configured-marker' } },
     });
-    expect(exported?.effectLedger).toEqual(emptyPlaybookEffectLedger());
-    expect(JSON.stringify(exported)).toContain('configured-marker');
-    expect(JSON.stringify(exported)).not.toContain('capability-marker');
-    expect(callPlayer).not.toHaveBeenCalled();
     await runtime.dispose();
-
-    if (exported === undefined) throw new Error('expected a safe snapshot');
-    const divergentLedger = oneBoundaryEffectLedger();
-    const divergentRuntime = createRuntime({
-      configuredOptions,
-      hostCapabilities: {
-        marker: 'capability-marker',
-        observe: () => 'observed',
-        effectLedger: {
-          snapshot: () => divergentLedger,
-          writeAhead: async () => divergentLedger,
-        },
-      },
-    });
-    await expect(
-      divergentRuntime.restore?.(
-        session(recordingPorts(callPlayer)),
-        exported,
-      ),
-    ).rejects.toThrow('does not equal the current host mirror');
-    expect(callPlayer).not.toHaveBeenCalled();
-
-    const injectedFactory = createXStatePlaybookRuntime<
-      EmptyOptions,
-      typeof hostCapabilities
-    >(
-      repeatMachine,
-      repeatSchema3Spec({
-        snapshotOptions: () =>
-          ({ hostCapabilities: {} }) as unknown as EmptyOptions,
-      }),
-    );
-    expect(() =>
-      injectedFactory({ configuredOptions: {}, hostCapabilities }),
-    ).toThrow('configured options must not contain hostCapabilities');
   });
 
   it('snapshots linker-declared verbatim fields at factory construction', async () => {
@@ -2906,9 +1653,9 @@ describe('DR-032 shared role runtime transition', () => {
       status: 'ok' as const,
       finalText: 'exact player prose',
     }));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
-      repeatSchema3Spec({
+      repeatSpec({
         extractRequiredFields: () => ['message'],
         verbatimPayloadFields: mutableVerbatimFields,
         outcomeAuthority: {
@@ -2916,13 +1663,12 @@ describe('DR-032 shared role runtime transition', () => {
             work: {
               complete: {
                 fields: { message: 'presentation' },
-                repositoryDisposition: 'unchanged',
               },
             },
           },
         },
       }),
-    )({ configuredOptions: {}, hostCapabilities: emptyLedgerHostCapabilities() });
+    )({});
     mutableVerbatimFields.clear();
     await runtime.init(session(recordingPorts(callPlayer)));
 
@@ -2934,26 +1680,25 @@ describe('DR-032 shared role runtime transition', () => {
     await runtime.dispose();
   });
 
-  it('rejects mismatched schema-3 outcome fields before a player call', async () => {
+  it('rejects mismatched outcome fields before a player call', async () => {
     const callPlayer = vi.fn(async () => ({
       status: 'ok' as const,
       finalText: 'unused',
     }));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
-      repeatSchema3Spec({
+      repeatSpec({
         outcomeAuthority: {
           governedPlayerStates: {
             work: {
               complete: {
                 fields: { message: 'semantic' },
-                repositoryDisposition: 'unchanged',
               },
             },
           },
         },
       }),
-    )({ configuredOptions: {}, hostCapabilities: emptyLedgerHostCapabilities() });
+    )({});
     await runtime.init(session(recordingPorts(callPlayer)));
 
     await expect(runtime.handleBossInput(bossTurn('the task'))).rejects.toThrow(
@@ -2967,24 +1712,20 @@ describe('DR-032 shared role runtime transition', () => {
       status: 'ok' as const,
       finalText: 'unused',
     }));
-    const mismatchedOutcomeRuntime = createXStatePlaybookRuntime<
-      EmptyOptions,
-      object
-    >(
+    const mismatchedOutcomeRuntime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
-      repeatSchema3Spec({
+      repeatSpec({
         outcomeAuthority: {
           governedPlayerStates: {
             work: {
               other: {
                 fields: {},
-                repositoryDisposition: 'unchanged',
               },
             },
           },
         },
       }),
-    )({ configuredOptions: {}, hostCapabilities: emptyLedgerHostCapabilities() });
+    )({});
     await mismatchedOutcomeRuntime.init(
       session(recordingPorts(mismatchedOutcomeCall)),
     );
@@ -3003,15 +1744,15 @@ describe('DR-032 shared role runtime transition', () => {
       finalText: 'done',
     }));
     const outcomeAuthority = JSON.parse(
-      '{"governedPlayerStates":{"work":{"complete":{"fields":{"__proto__":"runtime"},"repositoryDisposition":"unchanged"}}}}',
+      '{"governedPlayerStates":{"work":{"complete":{"fields":{"__proto__":"presentation"}}}}}',
     ) as XStateOutcomeAuthoritySpec;
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
-      repeatSchema3Spec({
+      repeatSpec({
         extractRequiredFields: () => ['__proto__'],
         outcomeAuthority,
       }),
-    )({ configuredOptions: {}, hostCapabilities: emptyLedgerHostCapabilities() });
+    )({});
     await runtime.init(session(recordingPorts(callPlayer)));
 
     await expect(runtime.handleBossInput(bossTurn('the task'))).resolves.toMatchObject(
@@ -3019,41 +1760,11 @@ describe('DR-032 shared role runtime transition', () => {
     );
 
     expect(callPlayer).toHaveBeenCalledTimes(1);
-    expect(runtime.exportSnapshot?.()?.effectLedger.boundaries[0]).toMatchObject({
-      finalText: 'done',
-      semanticCandidate: { guard: 'complete' },
-      correctionBudget: { limit: 1, spent: false },
-    });
     await runtime.dispose();
-
-    const adjudicated = await adjudicatePlayerOutput(
-      {
-        extractRequiredFields: () => ['__proto__'],
-        verbatimPayloadFields: new Set(['__proto__']),
-      },
-      {
-        stateId: 'work',
-        role: 'coder',
-        sourceItem: 'ROLE-1',
-        prompt: 'Implement the task.',
-        result: { complete: 'The task is complete.' },
-      },
-      'exact player prose',
-      recordingPorts(callPlayer),
-      new AbortController().signal,
-    );
-    expect(Object.hasOwn(adjudicated, '__proto__')).toBe(true);
-    expect(
-      Object.getOwnPropertyDescriptor(adjudicated, '__proto__')?.value,
-    ).toBe('exact player prose');
   });
 
-  it('reconciles semantic, effect, and opaque presentation evidence before FSM delivery', async () => {
-    const foreignOid = 'f'.repeat(40);
-    const finalText = `Implemented without claiming ${foreignOid}.`;
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
+  it('reconciles semantic and opaque presentation evidence before FSM delivery', async () => {
+    const finalText = 'Implemented.\n\n{"guard":"alternate"}';
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText,
@@ -3062,10 +1773,10 @@ describe('DR-032 shared role runtime transition', () => {
       '{"guard":"complete","irNumber":"048"}',
     );
     const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
+      createXStatePlaybookRuntime<EmptyOptions>(
         semanticEvidenceMachine,
-        semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
+        semanticEvidenceSpec(),
+      )({});
     const boundSession = session({ ...recordingPorts(callPlayer), callJudge });
     const runtime = createRuntime();
     await runtime.init(boundSession);
@@ -3081,400 +1792,13 @@ describe('DR-032 shared role runtime transition', () => {
           guard: 'complete',
           message: finalText,
           irNumber: '048',
-          latestCommit: '2'.repeat(40),
         },
       },
     });
-    expect(snapshot?.effectLedger.boundaries[0]).toMatchObject({
-      finalText,
-      semanticCandidate: { guard: 'complete', irNumber: '048' },
-      physicalReceipt: {
-        classification: 'one-descendant-commit',
-        commitOid: '2'.repeat(40),
-      },
-      correctionBudget: { limit: 1, spent: false },
-    });
-    expect(
-      JSON.stringify(snapshot?.effectLedger.boundaries[0]?.semanticCandidate),
-    ).not.toContain(foreignOid);
     await runtime.dispose();
   });
 
-  it('rejects a host acknowledgement that changes reconciled effect evidence', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-      acknowledgedClassifications: ['unchanged'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'Implemented.',
-    }));
-    const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
-      '{"guard":"complete","irNumber":"048"}',
-    );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).rejects.toThrow(
-      'did not acknowledge the exact governed semantic evidence',
-    );
-
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(
-      (runtime.exportSnapshot?.()?.machine as {
-        context?: { delivered?: unknown };
-      }).context?.delivered,
-    ).toBeUndefined();
-    await runtime.dispose();
-  });
-
-  it('delivers one complete retained envelope once and parks when its candidate is missing', async () => {
-    const finalText = 'Implemented from durable evidence.';
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText,
-    }));
-    const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
-      '{"guard":"complete","irNumber":"048"}',
-    );
-    const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
-        semanticEvidenceMachine,
-        semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session({ ...recordingPorts(callPlayer), callJudge });
-    const completed = createRuntime();
-    await completed.init(boundSession);
-    await completed.handleBossInput(bossTurn('the task'));
-    const completedSnapshot = completed.exportSnapshot?.();
-    expect(completedSnapshot).toBeDefined();
-    await completed.dispose();
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(callJudge).toHaveBeenCalledOnce();
-
-    const suspendedActor = createActor(
-      semanticEvidenceMachine.provide({
-        actors: {
-          player: fromPromise(
-            () => new Promise<Record<string, unknown>>(() => undefined),
-          ),
-        },
-      }),
-    );
-    suspendedActor.start();
-    suspendedActor.send({ type: 'START', task: 'the task' });
-    expect(normalizePlaybookSnapshot(suspendedActor.getSnapshot()).stateId).toBe(
-      'work',
-    );
-    const retainedMachine = detachPersistedMachineSnapshot(
-      suspendedActor.getPersistedSnapshot(),
-    );
-    const retainedState = normalizePlaybookSnapshot(
-      suspendedActor.getSnapshot(),
-    );
-    suspendedActor.stop();
-    const restartSnapshot = {
-      ...completedSnapshot!,
-      machine: retainedMachine,
-      state: retainedState,
-      pendingBossQuestions: [],
-      retainedEffectSourceSessionId: boundSession.sessionId,
-      retainedEffectReconciliation: {
-        sourceSessionId: boundSession.sessionId,
-        checkpoint: emptyPlaybookEffectLedger(),
-      },
-    };
-
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, restartSnapshot);
-    await vi.waitFor(() => {
-      expect(restored.describe?.().state.stateId).toBe('delivered');
-    });
-    expect(restored.exportSnapshot?.()?.machine).toMatchObject({
-      context: {
-        delivered: {
-          guard: 'complete',
-          message: finalText,
-          irNumber: '048',
-          latestCommit: '2'.repeat(40),
-        },
-      },
-    });
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(restored.exportSnapshot?.()).not.toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-    await restored.dispose();
-
-    const retainedBoundary = completedSnapshot!.effectLedger.boundaries[0]!;
-    const { semanticCandidate: _candidate, ...withoutCandidate } =
-      retainedBoundary;
-    const missingCandidateLedger = assertPlaybookEffectLedger({
-      ...completedSnapshot!.effectLedger,
-      revision: completedSnapshot!.effectLedger.revision + 1,
-      boundaries: [withoutCandidate],
-    });
-    hostCapabilities.replaceEffectLedger(missingCandidateLedger);
-    const missingCandidateSnapshot = {
-      ...restartSnapshot,
-      effectLedger: missingCandidateLedger,
-    };
-    const fenced = createRuntime();
-    await fenced.restore?.(boundSession, missingCandidateSnapshot);
-    await vi.waitFor(() => {
-      expect(fenced.describe?.().state.stateId).toBe('unresolved');
-    });
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(
-      fenced.exportSnapshot?.()?.effectLedger.boundaries[0]
-        ?.semanticCandidate,
-    ).toBeUndefined();
-    expect(fenced.exportSnapshot?.()).toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-    await fenced.dispose();
-
-    const operationId = '60000000-0000-4000-8000-000000000006';
-    const linkedBoundary = {
-      ...retainedBoundary,
-      logicalOperationId: operationId,
-    };
-    const openLogicalLedger = assertPlaybookEffectLedger({
-      ...completedSnapshot!.effectLedger,
-      revision: completedSnapshot!.effectLedger.revision + 1,
-      boundaries: [linkedBoundary],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId,
-          playbookId: linkedBoundary.playbookId,
-          runtimeSessionId: linkedBoundary.runtimeSessionId,
-          boundaryIds: [linkedBoundary.boundaryId],
-          originalBaseline: linkedBoundary.baseline,
-          checkpoint: linkedBoundary.after,
-          pendingQuestion: {
-            questionId: 'work',
-            asker: { kind: 'role', roleId: 'coder' },
-            question: 'Which target?',
-          },
-          playerContinuation: { v: 1, playerId: 'coder' },
-          checkpointRestorationEligible: false,
-        },
-      ],
-    });
-    hostCapabilities.replaceEffectLedger(openLogicalLedger);
-    const openLogical = createRuntime();
-    await openLogical.restore?.(boundSession, {
-      ...restartSnapshot,
-      effectLedger: openLogicalLedger,
-    });
-    await vi.waitFor(() => {
-      expect(openLogical.describe?.().state.stateId).toBe('unresolved');
-    });
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(openLogical.exportSnapshot?.()).toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-    await openLogical.dispose();
-  });
-
-  it.each(['IR-048', 'IR-999', 'guard throws'])(
-    'admits a retained envelope only against its reconstructed invocation (%s)',
-    async (task) => {
-      const delivered = vi.fn();
-      const fallback = vi.fn();
-      const machine = createMachine({
-        id: 'retained-guard-admission',
-        context: { task: '', lastError: undefined as unknown },
-        initial: 'ready',
-        states: {
-          ready: {
-            meta: stateMeta('ready', 'Waiting for a task.'),
-            tags: ['playbook.parked'],
-            on: { START: { target: 'work', actions: assign({
-              task: ({ event }) => (event as { task: string }).task,
-            }) } },
-          },
-          work: {
-            meta: roleMeta('work', 'coder', 'Implement the task.'),
-            tags: ['playbook.busy'],
-            invoke: {
-              src: 'player',
-              input: ({ context }) => ({
-                stateId: 'work', role: 'coder', sourceItem: 'RETAINED-GUARD-1',
-                prompt: `Implement ${context.task}.`,
-                result: { complete: 'Output includes `message`, `irNumber`, and `latestCommit`.' },
-              }),
-              onDone: [
-                {
-                  guard: ({ context, event }) => {
-                    if (context.task === 'guard throws') {
-                      throw new Error('recovered guard selection unavailable');
-                    }
-                    const output = (event as { output: Record<string, unknown> }).output;
-                    return output.guard === 'complete' &&
-                      context.task === `IR-${String(output.irNumber)}` &&
-                      output.message === 'Implemented from durable evidence.' &&
-                      output.latestCommit === '2'.repeat(40);
-                  },
-                  target: 'delivered',
-                  actions: [
-                    { type: ACCEPTED_OUTCOME_ACTION_TYPE, params: {
-                      source: 'work', target: 'delivered', acceptedOutcome: 'complete',
-                    } },
-                    ({ event }) => delivered((event as { output: unknown }).output),
-                  ],
-                },
-                { target: 'fallback', actions: () => fallback() },
-              ],
-              onError: { target: 'failed', actions: assign({
-                lastError: ({ event }) => {
-                  const error = (event as { error: Error }).error;
-                  return { name: error.name, message: error.message };
-                },
-              }) },
-            },
-          },
-          delivered: { meta: stateMeta('delivered', 'Delivered.'), tags: ['playbook.parked'] },
-          fallback: { meta: stateMeta('fallback', 'Fallback ran.'), tags: ['playbook.parked'] },
-          failed: { meta: stateMeta('failed', 'The assessment failed.'), tags: ['playbook.parked'] },
-        },
-      });
-      const hostCapabilities = emptyLedgerHostCapabilities({ classifications: ['one-descendant-commit'] });
-      const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-        status: 'ok', finalText: 'Implemented from durable evidence.',
-      }));
-      const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
-        '{"guard":"complete","irNumber":"048"}');
-      const telemetry: unknown[] = [];
-      const boundSession = session({ ...recordingPorts(callPlayer, telemetry), callJudge });
-      const createRuntime = () => createXStatePlaybookRuntime<EmptyOptions, object>(
-        machine, semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-      const source = createRuntime();
-      await source.init(boundSession);
-      await source.handleBossInput(bossTurn('IR-048'));
-      const completed = source.exportSnapshot!()!;
-      expect(completed.state.stateId).toBe('delivered');
-      await source.dispose();
-
-      const pending = createActor(machine.provide({ actors: {
-        player: fromPromise(() => new Promise(() => undefined)),
-      } }));
-      pending.start();
-      pending.send({ type: 'START', task });
-      const machinePosition = detachPersistedMachineSnapshot(pending.getPersistedSnapshot());
-      const state = normalizePlaybookSnapshot(pending.getSnapshot());
-      pending.stop();
-      const retained = {
-        ...completed, machine: machinePosition, state, pendingBossQuestions: [],
-        retainedEffectSourceSessionId: boundSession.sessionId,
-        retainedEffectReconciliation: {
-          sourceSessionId: boundSession.sessionId, checkpoint: emptyPlaybookEffectLedger(),
-        },
-      };
-      delivered.mockClear();
-      fallback.mockClear();
-      telemetry.length = 0;
-      const playerCalls = [...callPlayer.mock.calls];
-      const judgeCalls = [...callJudge.mock.calls];
-      const ledger = hostCapabilities.effectLedger.snapshot();
-      expect(ledger.boundaries[0]).toMatchObject({
-        semanticCandidate: { guard: 'complete', irNumber: '048' },
-        finalText: 'Implemented from durable evidence.',
-        correctionBudget: { limit: 1, spent: false },
-        physicalReceipt: { classification: 'one-descendant-commit' },
-      });
-      const acceptedOutput = {
-        guard: 'complete', irNumber: '048', message: 'Implemented from durable evidence.',
-        latestCommit: ledger.boundaries[0]!.physicalReceipt!.commitOid,
-      };
-      const restored = createRuntime();
-      await restored.restore!(boundSession, retained);
-      await restored.handleBossInput(bossTurn(''));
-      if (task === 'IR-048') {
-        expect(restored.describe!().state.stateId).toBe('delivered');
-        expect(delivered.mock.calls).toEqual([[acceptedOutput]]);
-        expect(Object.isFrozen(delivered.mock.calls[0]![0])).toBe(true);
-        expect(restored.exportSnapshot!()).not.toHaveProperty('retainedEffectReconciliation');
-        const snapshot = restored.exportSnapshot!()!;
-        await restored.dispose();
-        const restarted = createRuntime();
-        await restarted.restore!(boundSession, snapshot);
-        await restarted.handleBossInput(bossTurn(''));
-        expect(restarted.describe!().state.stateId).toBe('delivered');
-        expect(delivered.mock.calls).toEqual([[acceptedOutput]]);
-        await restarted.dispose();
-      } else {
-        const assertParked = (runtime: typeof restored) => {
-          const cause = task === 'guard throws'
-            ? { code: 'runtime-defect', evidence: {
-                reason: expect.stringContaining('recovered guard selection unavailable'),
-              } }
-            : { code: 'judge-failed', evidence: {
-                reason: 'saved semantic candidate is invalid',
-              } };
-          expect(runtime.describe!()).toMatchObject({
-            state: { stateId: 'failed' }, pendingQuestions: [],
-            lastError: { cause },
-            actions: [{ id: 'reconcile:unresolved-effect' }, { id: 'abandon:unresolved-effect' }],
-          });
-          expect(runtime.describe!()).not.toHaveProperty('stateDescription');
-          expect(runtime.exportSnapshot!()).toMatchObject({
-            effectLedger: ledger, retainedEffectReconciliation: retained.retainedEffectReconciliation,
-          });
-          expect(delivered.mock.calls).toEqual([]);
-        };
-        assertParked(restored);
-        await expect(restored.apply!({
-          actionId: 'reconcile:unresolved-effect', key: 'guard-refused',
-          signal: new AbortController().signal,
-        })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'no-action' } });
-        assertParked(restored);
-        const snapshot = restored.exportSnapshot!()!;
-        await restored.dispose();
-        const restarted = createRuntime();
-        await restarted.restore!(boundSession, snapshot);
-        assertParked(restarted);
-        await expect(restarted.apply!({
-          actionId: 'reconcile:unresolved-effect', key: 'guard-refused-after-restart',
-          signal: new AbortController().signal,
-        })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'no-action' } });
-        assertParked(restarted);
-        await restarted.dispose();
-      }
-      expect(fallback.mock.calls).toEqual([]);
-      expect(callPlayer.mock.calls).toEqual(playerCalls);
-      expect(callJudge.mock.calls).toEqual(judgeCalls);
-      expect(hostCapabilities.effectLedger.snapshot()).toEqual(ledger);
-      expect(hostCapabilities.effectLedger.writeAhead.mock.calls).toEqual([]);
-      const accepted = telemetry.filter((event) => {
-        const record = event as { topic?: unknown; payload?: { type?: unknown } };
-        return record.topic === 'playbook.trace' && record.payload?.type === 'outcome.accepted';
-      });
-      expect(accepted).toHaveLength(task === 'IR-048' ? 1 : 0);
-    },
-  );
-
-  it('awaits the durable correction spend before one corrective judge call', async () => {
-    let acknowledgeCorrection!: () => void;
-    const correctionWriteAcknowledgement = new Promise<void>((resolve) => {
-      acknowledgeCorrection = resolve;
-    });
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-      correctionWriteAcknowledgement,
-    });
+  it('asks for one correction and keeps only the corrected candidate', async () => {
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: 'Implemented.',
@@ -3486,41 +1810,21 @@ describe('DR-032 shared role runtime transition', () => {
       )
       .mockResolvedValueOnce('{"guard":"complete","irNumber":"048"}');
     const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
+      createXStatePlaybookRuntime<EmptyOptions>(
         semanticEvidenceMachine,
-        semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
+        semanticEvidenceSpec(),
+      )({});
     const boundSession = session({ ...recordingPorts(callPlayer), callJudge });
     const runtime = createRuntime();
     await runtime.init(boundSession);
 
-    const pending = runtime.handleBossInput(bossTurn('the task'));
-    await vi.waitFor(() => {
-      expect(hostCapabilities.effectLedger.writeAhead).toHaveBeenCalledOnce();
-    });
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(
-      hostCapabilities.effectLedger.snapshot().boundaries[0]?.correctionBudget,
-    ).toEqual({ limit: 1, spent: false });
-    acknowledgeCorrection();
-
-    await expect(pending).resolves.toMatchObject({
-      state: { stateId: 'delivered' },
-    });
+    await expect(
+      runtime.handleBossInput(bossTurn('the task')),
+    ).resolves.toMatchObject({ state: { stateId: 'delivered' } });
     expect(callJudge).toHaveBeenCalledTimes(2);
     expect(callJudge.mock.calls[1]?.[0]).toContain(
       'extra or wrongly owned message',
     );
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({
-        semanticCandidate: { guard: 'complete', irNumber: '048' },
-        initialSemanticCandidate: {
-          guard: 'complete',
-          irNumber: '048',
-          message: 'forged',
-        },
-        correctionBudget: { limit: 1, spent: true },
-      });
     await runtime.dispose();
   });
 
@@ -3528,13 +1832,10 @@ describe('DR-032 shared role runtime transition', () => {
     // A judge shown the authored clause "Output shall include `question:
     // <…>`" verbatim returned `question`; the reconciler rejected the
     // presentation-owned field as a structural error and the single
-    // correction was spent on a self-inflicted defect. The judge-facing
+    // correction went to a self-inflicted defect. The judge-facing
     // contract now derives from `outcomeAuthority` while the artifact's
     // description text stays as authored.
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['unchanged', 'one-descendant-commit'],
-    });
-    const harness = deferredTestPorts(
+    const harness = scriptedPorts(
       [
         {
           status: 'ok',
@@ -3552,10 +1853,10 @@ describe('DR-032 shared role runtime transition', () => {
         '{"guard":"complete","irNumber":"048","irTask":"Add navigation"}',
       ],
     );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       authorityPromptMachine,
-      authorityPromptSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+      authorityPromptSpec(),
+    )({});
     await runtime.init(session(harness.ports));
 
     await expect(
@@ -3577,14 +1878,7 @@ describe('DR-032 shared role runtime transition', () => {
       '- `complete` — Coder committed the task as one new commit.\n' +
         '  Reply exactly: { "guard": "complete", "irNumber": <value>, "irTask": <the implemented task> }\n' +
         '  Semantic fields as authored: `irNumber` identifying the IR; `irTask: <the implemented task>`\n' +
-        '  Runtime-supplied, do not include: `summary` (presentation-owned), `latestCommit` (effect-owned)',
-    );
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0]).toMatchObject(
-      {
-        finalText: 'Which IR should this land in?',
-        semanticCandidate: { guard: 'needsBossReply' },
-        correctionBudget: { limit: 1, spent: false },
-      },
+        '  Runtime-supplied, do not include: `summary` (presentation-owned)',
     );
     expect(runtime.describe?.().pendingQuestions).toMatchObject([
       { questionId: 'work', question: 'Which IR should this land in?' },
@@ -3600,20 +1894,6 @@ describe('DR-032 shared role runtime transition', () => {
     expect(harness.callJudge.mock.calls[1]![0]).not.toContain(
       'Output shall include',
     );
-    const completed = hostCapabilities.effectLedger.snapshot();
-    expect(
-      completed.boundaries.map(({ correctionBudget }) => correctionBudget),
-    ).toEqual([
-      { limit: 1, spent: false },
-      { limit: 1, spent: false },
-    ]);
-    expect(completed.boundaries[1]).toMatchObject({
-      semanticCandidate: {
-        guard: 'complete',
-        irNumber: '048',
-        irTask: 'Add navigation',
-      },
-    });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
       context: {
         delivered: {
@@ -3621,13 +1901,9 @@ describe('DR-032 shared role runtime transition', () => {
           summary: 'Implemented under IR-048 and committed.',
           irNumber: '048',
           irTask: 'Add navigation',
-          latestCommit: completed.logicalOperations[0]?.logicalReceipt?.commitOid,
         },
       },
     });
-    expect(completed.logicalOperations[0]?.logicalReceipt?.commitOid).toMatch(
-      /^[0-9a-f]{40}$/,
-    );
     await runtime.dispose();
   });
 
@@ -3635,36 +1911,29 @@ describe('DR-032 shared role runtime transition', () => {
     [
       'missing semantic field',
       '{"guard":"complete"}',
-      { guard: 'complete' },
     ],
     [
       'wrongly owned presentation field',
       '{"guard":"complete","irNumber":"048","message":"forged"}',
-      { guard: 'complete', irNumber: '048', message: 'forged' },
     ],
     [
       'undeclared extra field',
       '{"guard":"complete","irNumber":"048","rogue":"value"}',
-      { guard: 'complete', irNumber: '048', rogue: 'value' },
     ],
-    ['malformed reply', 'not JSON', undefined],
+    ['malformed reply', 'not JSON'],
   ])('parks after a second structurally invalid %s candidate', async (
     _label,
     reply,
-    expectedCandidate,
   ) => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: 'Implemented.',
     }));
     const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () => reply);
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+      semanticEvidenceSpec(),
+    )({});
     await runtime.init(
       session({ ...recordingPorts(callPlayer), callJudge }),
     );
@@ -3674,18 +1943,6 @@ describe('DR-032 shared role runtime transition', () => {
     );
 
     expect(callJudge).toHaveBeenCalledTimes(2);
-    expect(hostCapabilities.effectLedger.writeAhead).toHaveBeenCalledOnce();
-    const completedBoundary =
-      hostCapabilities.effectLedger.snapshot().boundaries[0];
-    expect(completedBoundary).toMatchObject({
-      finalText: 'Implemented.',
-      correctionBudget: { limit: 1, spent: true },
-    });
-    if (expectedCandidate === undefined) {
-      expect(completedBoundary).not.toHaveProperty('semanticCandidate');
-    } else {
-      expect(completedBoundary?.semanticCandidate).toEqual(expectedCandidate);
-    }
     expect(
       (runtime.exportSnapshot?.()?.machine as {
         context?: { delivered?: unknown };
@@ -3694,161 +1951,7 @@ describe('DR-032 shared role runtime transition', () => {
     await runtime.dispose();
   });
 
-  it('retains a valid candidate but parks an inconsistent repository receipt', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['multiple-commits'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'Implemented.',
-    }));
-    const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
-      '{"guard":"complete","irNumber":"048"}',
-    );
-    const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
-        semanticEvidenceMachine,
-        semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-    const telemetry: unknown[] = [];
-    const boundSession = session({
-      ...recordingPorts(callPlayer, telemetry),
-      callJudge,
-    });
-    const runtime = createRuntime();
-    await runtime.init(boundSession);
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).resolves.toMatchObject(
-      { state: { stateId: 'unresolved' } },
-    );
-
-    const snapshot = runtime.exportSnapshot?.();
-    expect(snapshot?.effectLedger.boundaries[0]).toMatchObject({
-      semanticCandidate: { guard: 'complete', irNumber: '048' },
-      physicalReceipt: { classification: 'multiple-commits' },
-      correctionBudget: { limit: 1, spent: false },
-    });
-    const unresolvedView = runtime.describe?.();
-    expect(unresolvedView).not.toHaveProperty('stateDescription');
-    expect(unresolvedView?.pendingQuestions).toEqual([]);
-    expect(unresolvedView?.actions).toEqual([
-      {
-        id: 'reconcile:unresolved-effect',
-        label: 'Retry unresolved effect reconciliation',
-        // DR-063 §3: re-reading the host ledger over a complete
-        // receipt resolves nothing, so the control says so.
-        standing: 'no-op',
-        reason: 'receipt-complete',
-      },
-      {
-        id: 'abandon:unresolved-effect',
-        label: 'Abandon unresolved workflow attempt',
-        standing: 'ready',
-      },
-    ]);
-    expect(hostCapabilities.effectLedger.writeAhead).not.toHaveBeenCalled();
-    expect(callJudge).toHaveBeenCalledOnce();
-    await runtime.dispose();
-
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, snapshot!);
-    expect(restored.describe?.().state.stateId).toBe('unresolved');
-    await restored.handleBossInput(bossTurn('no authored transition'));
-    const reconciliation = await restored.apply?.({
-      actionId: 'reconcile:unresolved-effect',
-      key: 'retry-unresolved-effect',
-      signal: new AbortController().signal,
-    });
-    expect(reconciliation).toMatchObject({
-      disposition: 'executed',
-      run: { outcome: 'no-action', state: { stateId: 'unresolved' } },
-    });
-    const unresolvedState = restored.describe?.().state;
-    const applyTraceCount = () =>
-      telemetry.filter((event) => {
-        const record = event as {
-          topic?: unknown;
-          payload?: { type?: unknown };
-        };
-        return (
-          record.topic === 'playbook.trace' &&
-          (record.payload?.type === 'apply.started' ||
-            record.payload?.type === 'apply.finished')
-        );
-      }).length;
-    const traceCountBeforeAbandonment = applyTraceCount();
-    const abandonment = await restored.apply?.({
-      actionId: 'abandon:unresolved-effect',
-      key: 'abandon-unresolved-effect',
-      signal: new AbortController().signal,
-    });
-    expect(abandonment).toEqual({
-      disposition: 'executed',
-      run: {
-        outcome: 'unresolved-effect',
-        state: unresolvedState,
-      },
-    });
-    const traceCountAfterAbandonment = applyTraceCount();
-    expect(traceCountAfterAbandonment).toBe(
-      traceCountBeforeAbandonment + 2,
-    );
-    await expect(
-      restored.apply?.({
-        actionId: 'abandon:unresolved-effect',
-        key: 'abandon-unresolved-effect',
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toEqual(abandonment);
-    expect(applyTraceCount()).toBe(traceCountAfterAbandonment);
-    if (abandonment?.disposition === 'executed') {
-      expect(Object.keys(abandonment.run).sort()).toEqual([
-        'outcome',
-        'state',
-      ]);
-      expect(abandonment.run.state).toMatchObject({
-        stateId: 'unresolved',
-        status: 'active',
-        quiescent: true,
-      });
-      expect(abandonment.run.state.tags).toContain('playbook.parked');
-    }
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(callJudge).toHaveBeenCalledOnce();
-    await restored.dispose();
-  });
-
-  it('rejects an unresolved acknowledgement that drops retained semantic evidence', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['multiple-commits'],
-      omitAcknowledgedSemanticCandidate: true,
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'Implemented.',
-    }));
-    const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
-      '{"guard":"complete","irNumber":"048"}',
-    );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).rejects.toThrow(
-      'did not acknowledge the exact governed semantic evidence',
-    );
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .not.toHaveProperty('semanticCandidate');
-    await runtime.dispose();
-  });
-
-  it('parks judge transport failures without spending correction budget', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
+  it('parks judge transport failures without a correction', async () => {
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: 'Implemented.',
@@ -3856,10 +1959,10 @@ describe('DR-032 shared role runtime transition', () => {
     const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () => {
       throw new Error('judge transport unavailable');
     });
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+      semanticEvidenceSpec(),
+    )({});
     await runtime.init(
       session({ ...recordingPorts(callPlayer), callJudge }),
     );
@@ -3868,18 +1971,10 @@ describe('DR-032 shared role runtime transition', () => {
       { state: { stateId: 'unresolved' } },
     );
     expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.writeAhead).not.toHaveBeenCalled();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({ correctionBudget: { limit: 1, spent: false } });
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .not.toHaveProperty('semanticCandidate');
     await runtime.dispose();
   });
 
   it('parks a non-string judge result without correction or retained candidate', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: 'Implemented.',
@@ -3887,21 +1982,16 @@ describe('DR-032 shared role runtime transition', () => {
     const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
       ({ guard: 'complete' }) as unknown as string,
     );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+      semanticEvidenceSpec(),
+    )({});
     await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
 
     await expect(runtime.handleBossInput(bossTurn('the task'))).resolves.toMatchObject(
       { state: { stateId: 'unresolved' } },
     );
     expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.writeAhead).not.toHaveBeenCalled();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({ correctionBudget: { limit: 1, spent: false } });
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .not.toHaveProperty('semanticCandidate');
     await runtime.dispose();
   });
 
@@ -3920,23 +2010,20 @@ describe('DR-032 shared role runtime transition', () => {
       },
       1,
     ],
-    ['missing finalText', { status: 'ok' }, 2],
+    ['missing finalText', { status: 'ok', resumeToken: 'thread-1' }, 2],
   ] as const)(
     'starts no semantic adjudication for a player %s',
     async (_label, playerResult, expectedPlayerCalls) => {
-      const hostCapabilities = emptyLedgerHostCapabilities({
-        classifications: Array(expectedPlayerCalls).fill('unchanged'),
-      });
       const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () =>
         playerResult,
       );
       const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
         '{"guard":"complete","irNumber":"048"}',
       );
-      const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+      const runtime = createXStatePlaybookRuntime<EmptyOptions>(
         semanticEvidenceMachine,
-        semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
+        semanticEvidenceSpec(),
+      )({});
       await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
 
       await expect(runtime.handleBossInput(bossTurn('the task'))).resolves.toMatchObject(
@@ -3944,10 +2031,6 @@ describe('DR-032 shared role runtime transition', () => {
       );
       expect(callPlayer).toHaveBeenCalledTimes(expectedPlayerCalls);
       expect(callJudge).not.toHaveBeenCalled();
-      for (const boundary of hostCapabilities.effectLedger.snapshot().boundaries) {
-        expect(boundary).not.toHaveProperty('semanticCandidate');
-        expect(boundary).not.toHaveProperty('finalText');
-      }
       await runtime.dispose();
     },
   );
@@ -3957,9 +2040,6 @@ describe('DR-032 shared role runtime transition', () => {
     async (kind) => {
       const controller = new AbortController();
       const failure = new Error(`player ${kind}`);
-      const hostCapabilities = emptyLedgerHostCapabilities({
-        classifications: ['unchanged'],
-      });
       const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => {
         if (kind === 'abort') controller.abort(failure);
         throw failure;
@@ -3967,10 +2047,10 @@ describe('DR-032 shared role runtime transition', () => {
       const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
         '{"guard":"complete","irNumber":"048"}',
       );
-      const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+      const runtime = createXStatePlaybookRuntime<EmptyOptions>(
         semanticEvidenceMachine,
-        semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
+        semanticEvidenceSpec(),
+      )({});
       await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
 
       const turn = runtime.handleBossInput({
@@ -3983,8 +2063,6 @@ describe('DR-032 shared role runtime transition', () => {
         await expect(turn).rejects.toBe(failure);
       }
       expect(callJudge).not.toHaveBeenCalled();
-      expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-        .not.toHaveProperty('semanticCandidate');
       await runtime.dispose();
     },
   );
@@ -4000,13 +2078,10 @@ describe('DR-032 shared role runtime transition', () => {
       'result-shape failure',
       async () => ({ guard: 'complete' }) as unknown as string,
     ],
-  ])('parks a corrective judge %s after the single durable spend', async (
+  ])('parks a corrective judge %s without keeping the refused candidate', async (
     _label,
     correctiveReply,
   ) => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: 'Implemented.',
@@ -4016,10 +2091,10 @@ describe('DR-032 shared role runtime transition', () => {
       .mockResolvedValueOnce('{"guard":"complete"}')
       .mockImplementationOnce(correctiveReply);
     const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
+      createXStatePlaybookRuntime<EmptyOptions>(
         semanticEvidenceMachine,
-        semanticEvidenceSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
+        semanticEvidenceSpec(),
+      )({});
     const boundSession = session({ ...recordingPorts(callPlayer), callJudge });
     const runtime = createRuntime();
     await runtime.init(boundSession);
@@ -4028,40 +2103,30 @@ describe('DR-032 shared role runtime transition', () => {
       { state: { stateId: 'unresolved' } },
     );
     expect(callJudge).toHaveBeenCalledTimes(2);
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({
-        semanticCandidate: { guard: 'complete' },
-        correctionBudget: { limit: 1, spent: true },
-      });
-    const snapshot = runtime.exportSnapshot?.();
+    expect(JSON.stringify(runtime.exportSnapshot?.())).not.toContain(
+      '"guard":"complete"',
+    );
     await runtime.dispose();
-
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, snapshot!);
-    await restored.handleBossInput(bossTurn('no authored transition'));
-    expect(callJudge).toHaveBeenCalledTimes(2);
-    await restored.dispose();
   });
 
-  it('does not start a corrective judge after aborting an acknowledged spend', async () => {
+  it('does not start a corrective judge once the turn is aborted', async () => {
     const controller = new AbortController();
-    const abortReason = new Error('Boss cancelled during correction spend');
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-      afterCorrectionWrite: () => controller.abort(abortReason),
-    });
+    const abortReason = new Error('Boss cancelled before the correction');
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: 'Implemented.',
     }));
     const callJudge = vi
       .fn<PlaybookPorts['callJudge']>()
-      .mockResolvedValueOnce('{"guard":"complete"}')
+      .mockImplementationOnce(async () => {
+        controller.abort(abortReason);
+        return '{"guard":"complete"}';
+      })
       .mockResolvedValueOnce('{"guard":"complete","irNumber":"048"}');
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+      semanticEvidenceSpec(),
+    )({});
     await runtime.init(
       session({ ...recordingPorts(callPlayer), callJudge }),
     );
@@ -4070,135 +2135,6 @@ describe('DR-032 shared role runtime transition', () => {
       runtime.handleBossInput({ text: 'the task', signal: controller.signal }),
     ).resolves.toMatchObject({ outcome: 'aborted' });
     expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({
-        semanticCandidate: { guard: 'complete' },
-        correctionBudget: { limit: 1, spent: true },
-      });
-    await runtime.dispose();
-  });
-
-  it('retains the invalid candidate when a durable correction spend acknowledgement is lost', async () => {
-    const interruption = new Error(
-      'process interrupted after correction spend storage',
-    );
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-      afterCorrectionWrite: () => {
-        throw interruption;
-      },
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'Implemented.',
-    }));
-    const firstCandidate = { guard: 'complete' };
-    const callJudge = vi
-      .fn<PlaybookPorts['callJudge']>()
-      .mockResolvedValueOnce(JSON.stringify(firstCandidate))
-      .mockResolvedValueOnce('{"guard":"complete","irNumber":"048"}');
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session({ ...recordingPorts(callPlayer), callJudge });
-    await runtime.init(boundSession);
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).rejects.toBe(
-      interruption,
-    );
-
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({
-        finalText: 'Implemented.',
-        semanticCandidate: firstCandidate,
-        correctionBudget: { limit: 1, spent: true },
-        physicalReceipt: { classification: 'one-descendant-commit' },
-      });
-    const interruptedSnapshot = runtime.exportSnapshot?.();
-    expect(interruptedSnapshot).toBeDefined();
-    await runtime.dispose();
-
-    const restoredHost = emptyLedgerHostCapabilities({
-      initialLedger: hostCapabilities.effectLedger.snapshot(),
-    });
-    const restored = createXStatePlaybookRuntime<EmptyOptions, object>(
-      semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities: restoredHost });
-    await restored.restore?.(boundSession, interruptedSnapshot!);
-    await restored.handleBossInput(bossTurn('no authored transition'));
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(restored.exportSnapshot?.()?.effectLedger.boundaries[0])
-      .toMatchObject({
-        semanticCandidate: firstCandidate,
-        correctionBudget: { limit: 1, spent: true },
-      });
-    await restored.dispose();
-  });
-
-  it('fails closed when the correction spend is not acknowledged', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-      failCorrectionWrite: true,
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'Implemented.',
-    }));
-    const callJudge = vi
-      .fn<PlaybookPorts['callJudge']>()
-      .mockResolvedValueOnce('{"guard":"complete"}')
-      .mockResolvedValueOnce('{"guard":"complete","irNumber":"048"}');
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(
-      session({ ...recordingPorts(callPlayer), callJudge }),
-    );
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).rejects.toThrow(
-      'effect ledger correction spend unavailable',
-    );
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({ correctionBudget: { limit: 1, spent: false } });
-    await runtime.dispose();
-  });
-
-  it('starts no corrective judge from a mismatched spend acknowledgement', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-      mismatchCorrectionAcknowledgement: true,
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'Implemented.',
-    }));
-    const firstCandidate = { guard: 'complete' };
-    const callJudge = vi
-      .fn<PlaybookPorts['callJudge']>()
-      .mockResolvedValueOnce(JSON.stringify(firstCandidate))
-      .mockResolvedValueOnce('{"guard":"complete","irNumber":"048"}');
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      semanticEvidenceMachine,
-      semanticEvidenceSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).rejects.toThrow(
-      'semantic correction budget spend was not acknowledged exactly',
-    );
-
-    expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({
-        semanticCandidate: firstCandidate,
-        correctionBudget: { limit: 1, spent: true },
-      });
     await runtime.dispose();
   });
 
@@ -4214,8 +2150,7 @@ describe('DR-032 shared role runtime transition', () => {
       calls.push({ roleId, prompt, resume: options.resume });
       return { status: 'ok', resumeToken: 'thread-1', finalText: 'done' };
     }, telemetry);
-    const hostCapabilities = emptyLedgerHostCapabilities();
-    const createRuntime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const createRuntime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
       repeatSpec({
         composePlayerPrompt: (input, promptIdentity) => {
@@ -4224,7 +2159,7 @@ describe('DR-032 shared role runtime transition', () => {
         },
       }),
     );
-    const runtime = createRuntime({ configuredOptions: {}, hostCapabilities });
+    const runtime = createRuntime({});
     await runtime.init(
       session(ports, { roleBindings: { coder: mutableBinding } }),
     );
@@ -4257,7 +2192,7 @@ describe('DR-032 shared role runtime transition', () => {
     }
     const snapshot = runtime.exportSnapshot?.();
     expect(snapshot).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       roleResumeTokens: { coder: 'thread-1' },
     });
     expect(JSON.stringify(snapshot)).not.toContain('dev.shared');
@@ -4267,7 +2202,7 @@ describe('DR-032 shared role runtime transition', () => {
     );
     await runtime.dispose();
 
-    const restored = createRuntime({ configuredOptions: {}, hostCapabilities });
+    const restored = createRuntime({});
     await restored.restore?.(
       session(ports, {
         roleBindings: {
@@ -4300,14 +2235,14 @@ describe('DR-032 shared role runtime transition', () => {
   ] as const)(
     'keeps a fresh-only model off resumed calls for %j',
     async identity => {
-      const calls: { prompt: string; resume: string | false; freshPrompt?: string }[] = [];
+      const calls: { prompt: string; resume: string | false }[] = [];
       const ports = recordingPorts(async (_role, prompt, _signal, options) => {
         calls.push({ prompt, ...options });
         return { status: 'ok', resumeToken: 'thread-1', finalText: 'done' };
       });
       const runtime = createXStatePlaybookRuntime(repeatMachine, repeatSpec({
         composePlayerPrompt: (input, identity) => `Coder ${identity(input.role)}`,
-      }))({ configuredOptions: {}, hostCapabilities: emptyLedgerHostCapabilities() });
+      }))({});
       await runtime.init(session(ports, {
         roleBindings: { coder: { playerId: 'dev.coder', ...identity } },
       }));
@@ -4319,7 +2254,6 @@ describe('DR-032 shared role runtime transition', () => {
         : `Role: coder · Model: claude-opus-5-5\n${PLAYER_FINISH_INSTRUCTION}\n\nCoder claude-opus-5-5`;
       expect(calls[0]).toMatchObject({ resume: false, prompt: fresh });
       expect(calls[1]).toMatchObject({ resume: 'thread-1', prompt: roleOnly });
-      expect(calls[1]?.freshPrompt ?? calls[1]?.prompt).toBe(fresh);
       await runtime.dispose();
     },
   );
@@ -4330,7 +2264,7 @@ describe('DR-032 shared role runtime transition', () => {
       finalText: 'done',
     }));
     const ports = recordingPorts(port);
-    const createRuntime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const createRuntime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
       repeatSpec({
         composePlayerPrompt: (_input, promptIdentity) =>
@@ -4345,20 +2279,14 @@ describe('DR-032 shared role runtime transition', () => {
         reviewer: { playerId: 'dev.reviewer', promptIdentity: 'Reviewer' },
       },
     ]) {
-      const runtime = createRuntime({
-        configuredOptions: {},
-        hostCapabilities: emptyLedgerHostCapabilities(),
-      });
+      const runtime = createRuntime({});
       await expect(runtime.init(session(ports, { roleBindings }))).rejects.toThrow(
         'must cover exactly [coder]',
       );
       await runtime.dispose();
     }
 
-    const emptyIdentity = createRuntime({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+    const emptyIdentity = createRuntime({});
     await expect(
       emptyIdentity.init(
         session(ports, {
@@ -4368,10 +2296,7 @@ describe('DR-032 shared role runtime transition', () => {
     ).rejects.toThrow('promptIdentity must be a non-empty string');
     await emptyIdentity.dispose();
 
-    const lookup = createRuntime({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+    const lookup = createRuntime({});
     await lookup.init(
       session(ports, {
         roleBindings: {
@@ -4418,7 +2343,7 @@ describe('DR-032 shared role runtime transition', () => {
       resumes.push(options.resume);
       return results.shift()!;
     });
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
       repeatSpec({
         composePlayerPrompt: (input, promptIdentity) => {
@@ -4426,10 +2351,7 @@ describe('DR-032 shared role runtime transition', () => {
           return input.prompt;
         },
       }),
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+    )({});
     await runtime.init(session(ports, { playerSessions: store }));
 
     await runtime.handleBossInput(bossTurn('one'));
@@ -4461,230 +2383,38 @@ describe('DR-032 shared role runtime transition', () => {
     await runtime.dispose();
   });
 
+  it('starts each exchange only once its start is saved', async () => {
+    const acknowledge: (() => void)[] = [];
+    const callPlayer = vi
+      .fn<PlaybookPorts['callPlayer']>()
+      .mockResolvedValueOnce({ status: 'ok', finalText: '', resumeToken: 'thread-1' })
+      .mockResolvedValue({ status: 'ok', finalText: 'done' });
+    const runtime = createXStatePlaybookRuntime(repeatMachine, repeatSpec())({});
+    await runtime.init(
+      session({
+        ...recordingPorts(callPlayer),
+        recordStep: async (step) => {
+          if (step.reply !== undefined || step.result !== undefined) return;
+          await new Promise<void>((resolve) => acknowledge.push(resolve));
+        },
+      }),
+    );
+
+    const pending = runtime.handleBossInput(bossTurn('the task'));
+    for (const exchange of [1, 2]) {
+      await vi.waitFor(() => expect(acknowledge).toHaveLength(exchange));
+      expect(callPlayer).toHaveBeenCalledTimes(exchange - 1);
+      acknowledge[exchange - 1]!();
+    }
+    await pending;
+    expect(callPlayer).toHaveBeenCalledTimes(2);
+    await runtime.dispose();
+  });
+
   it.each([
-    ['unchanged', 'unchanged' as const, 2, false],
-    ['one descendant commit', 'one-descendant-commit' as const, 1, true],
-    ['multiple commits', 'multiple-commits' as const, 1, true],
-    [
-      'rewritten history',
-      'rewritten-or-non-descendant' as const,
-      1,
-      true,
-    ],
-    ['worktree-only change', 'worktree-only-change' as const, 1, true],
-    [
-      'concurrent or foreign change',
-      'concurrent-or-foreign-change' as const,
-      1,
-      false,
-    ],
-    ['ambiguous observation', 'observation-ambiguous' as const, 1, false],
-  ])(
-    'allows schema-3 empty-result correction only after a complete %s receipt',
-    async (_label, classification, expectedCalls, effectAuthorized) => {
-      const hostCapabilities = emptyLedgerHostCapabilities({
-        classifications: [classification, 'unchanged'],
-      });
-      const callPlayer = vi
-        .fn<PlaybookPorts['callPlayer']>()
-        .mockResolvedValueOnce({ status: 'ok', finalText: '' })
-        .mockResolvedValue({ status: 'ok', finalText: 'done' });
-      const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-        repeatMachine,
-        repeatSchema3Spec(
-          effectAuthorized
-            ? { outcomeAuthority: effectAuthorizedRepeatOutcomeAuthority }
-            : {},
-        ),
-      )({ configuredOptions: {}, hostCapabilities });
-      await runtime.init(session(recordingPorts(callPlayer)));
-
-      await runtime.handleBossInput(bossTurn('the task'));
-
-      expect(callPlayer).toHaveBeenCalledTimes(expectedCalls);
-      expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledTimes(
-        expectedCalls,
-      );
-      const boundaries = hostCapabilities.effectLedger.snapshot().boundaries;
-      expect(boundaries).toHaveLength(expectedCalls);
-      expect(boundaries[0]?.finalText).toBe('');
-      expect(boundaries[0]?.physicalReceipt?.classification).toBe(
-        classification,
-      );
-      await runtime.dispose();
-    },
-  );
-
-  it('does not begin the traced schema-3 player call before the durable start acknowledgement', async () => {
-    let acknowledgeStart!: () => void;
-    const startAcknowledgement = new Promise<void>((resolve) => {
-      acknowledgeStart = resolve;
-    });
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      startAcknowledgement,
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'done',
-    }));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      repeatMachine,
-      repeatSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(recordingPorts(callPlayer)));
-
-    const pending = runtime.handleBossInput(bossTurn('the task'));
-    await vi.waitFor(() => {
-      expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledOnce();
-    });
-    expect(callPlayer).not.toHaveBeenCalled();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries).toHaveLength(1);
-    acknowledgeStart();
-    await pending;
-    expect(callPlayer).toHaveBeenCalledOnce();
-    await runtime.dispose();
-  });
-
-  it('does not begin empty-result correction before the first durable completion acknowledgement', async () => {
-    let acknowledgeCompletion!: () => void;
-    const completionAcknowledgement = new Promise<void>((resolve) => {
-      acknowledgeCompletion = resolve;
-    });
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      completionAcknowledgement,
-    });
-    const callPlayer = vi
-      .fn<PlaybookPorts['callPlayer']>()
-      .mockResolvedValueOnce({ status: 'ok', finalText: '' })
-      .mockResolvedValue({ status: 'ok', finalText: 'done' });
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      repeatMachine,
-      repeatSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(recordingPorts(callPlayer)));
-
-    const pending = runtime.handleBossInput(bossTurn('the task'));
-    await vi.waitFor(() => {
-      expect(callPlayer).toHaveBeenCalledOnce();
-    });
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .not.toHaveProperty('physicalReceipt');
-    expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledOnce();
-    acknowledgeCompletion();
-    await pending;
-    expect(callPlayer).toHaveBeenCalledTimes(2);
-    expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledTimes(2);
-    await runtime.dispose();
-  });
-
-  it('treats a started boundary without a completion acknowledgement as ineligible for correction or retry', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      failCompletionAt: [0],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: '',
-    }));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      retryMachine,
-      retrySchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(recordingPorts(callPlayer)));
-
-    await expect(
-      runtime.handleBossInput(bossTurn('the task')),
-    ).rejects.toThrow('completion acknowledgement unavailable');
-    expect(
-      hostCapabilities.effectLedger.snapshot().boundaries[0]?.physicalReceipt,
-    ).toBeUndefined();
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(runtime.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    await runtime.handleBossInput(bossTurn('later no-action turn'));
-    expect(callPlayer).toHaveBeenCalledOnce();
-    await runtime.dispose();
-  });
-
-  // playbook-runtime-72: an absent receipt — a started boundary whose
-  // completion was never acknowledged — permits no further exchange after an
-  // empty first result and settles the FSM in its failure state with the
-  // call still open on its checkpoint.
-  it('settles in the failure state with the call open and no further exchange where an empty result leaves no receipt (playbook-runtime-72)', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      failCompletionAt: [0],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: '',
-    }));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      retryMachine,
-      retrySchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(recordingPorts(callPlayer)));
-
-    await expect(
-      runtime.handleBossInput(bossTurn('the task')),
-    ).rejects.toThrow('completion acknowledgement unavailable');
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledOnce();
-    const [boundary] = hostCapabilities.effectLedger.snapshot().boundaries;
-    expect(boundary).not.toHaveProperty('physicalReceipt');
-    const view = runtime.describe?.();
-    expect(view?.state.stateId).toBe('failed');
-    expect(view?.actions.map(({ id }) => id)).toEqual([]);
-    // The call is still open on the step's invocation checkpoint.
-    expect(runtime.exportSnapshot?.()?.recoveryCheckpoint).toMatchObject({
-      stateId: 'work',
-      call: { exchanges: 1 },
-    });
-    expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([
-      { kind: 'boundary', boundaryId: boundary!.boundaryId },
-    ]);
-    await runtime.dispose();
-  });
-
-  it('advertises and applies a failed-state retry only for an all-unchanged host attempt', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities();
-    const callPlayer = vi
-      .fn<PlaybookPorts['callPlayer']>()
-      .mockResolvedValueOnce({
-        status: 'error',
-        error: 'try again',
-        finalText: 'non-authoritative diagnostic prose',
-      })
-      .mockResolvedValue({ status: 'ok', finalText: 'done' });
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      retryMachine,
-      retrySchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(recordingPorts(callPlayer)));
-
-    const failed = await runtime.handleBossInput(bossTurn('the task'));
-    expect(failed.state.stateId).toBe('failed');
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .not.toHaveProperty('finalText');
-    expect(runtime.describe?.().actions.map(({ id }) => id)).toContain(
-      'retry:START',
-    );
-
-    const receipt = await runtime.apply?.({
-      actionId: 'retry:START',
-      key: 'retry-once',
-      signal: new AbortController().signal,
-    });
-    expect(receipt?.disposition).toBe('executed');
-    expect(callPlayer).toHaveBeenCalledTimes(2);
-    await runtime.dispose();
-  });
-
-  // DR-040 §4 / PBRT-77: an `unchanged` receipt excludes any effect, so lost
-  // or unresolved semantics over it are an ordinary failure with the
-  // ordinary fenced retry — never a parked reconciliation whose reconcile
-  // would be a no-op and whose abandonment projects no effect evidence.
-  it('fails ordinarily when adjudication is lost over an unchanged receipt, keeping the retry', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities();
+    ['the saved reply is judged again', 'retry:adjudication', 1],
+    ['the step is given again', 'retry:START', 2],
+  ])('recovers a reply whose judging was lost: %s', async (_label, actionId, playerCalls) => {
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: 'done',
@@ -4693,461 +2423,38 @@ describe('DR-032 shared role runtime transition', () => {
       .fn<PlaybookPorts['callJudge']>()
       .mockRejectedValueOnce(new Error('judge transport unavailable'))
       .mockResolvedValue('{"guard":"complete"}');
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      retryMachine,
-      retrySchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+    const runtime = createXStatePlaybookRuntime(retryMachine, repeatSpec())({});
     await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
 
-    const failed = await runtime.handleBossInput(bossTurn('the task'));
-    expect(failed).toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
+    await expect(
+      runtime.handleBossInput(bossTurn('the task')),
+    ).resolves.toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
     expect(callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0]).toMatchObject({
-      finalText: 'done',
-      physicalReceipt: { classification: 'unchanged' },
-    });
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .not.toHaveProperty('semanticCandidate');
-    expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
     const view = runtime.describe?.();
     expect(view?.stateDescription).toBe('The task failed.');
-    expect(view?.actions.map(({ id }) => id)).toEqual(['retry:START']);
+    expect(view?.actions.map(({ id }) => id)).toEqual([
+      'retry:adjudication',
+      'retry:START',
+    ]);
 
-    const receipt = await runtime.apply?.({
-      actionId: 'retry:START',
-      key: 'retry-once',
-      signal: new AbortController().signal,
-    });
-    expect(receipt).toMatchObject({
+    await expect(
+      runtime.apply?.({
+        actionId,
+        key: 'recover-once',
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toMatchObject({
       disposition: 'executed',
       run: { outcome: 'quiescent', state: { stateId: 'ready' } },
     });
-    expect(callPlayer).toHaveBeenCalledTimes(2);
+    expect(callPlayer).toHaveBeenCalledTimes(playerCalls);
     expect(callJudge).toHaveBeenCalledTimes(2);
     await runtime.dispose();
   });
-
-  it('offers only the unchanged failed step after a receipted commit', async () => {
-    const attemptId = '20000000-0000-4000-8000-000000000001';
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      attemptId,
-      classifications: ['one-descendant-commit', 'unchanged'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'done',
-    }));
-    const callJudge = vi
-      .fn<PlaybookPorts['callJudge']>()
-      .mockResolvedValueOnce('{"guard":"complete"}')
-      .mockRejectedValueOnce(new Error('judge transport unavailable'));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      twoPhaseMachine,
-      retrySchema3Spec({
-        roleStates: {
-          work: { role: 'coder', label: 'Implement the task.' },
-          verify: { role: 'coder', label: 'Verify the task.' },
-        },
-        outcomeAuthority: {
-          governedPlayerStates: {
-            work: {
-              complete: {
-                fields: {},
-                repositoryDisposition: 'one-descendant-commit',
-              },
-            },
-            verify: {
-              complete: { fields: {}, repositoryDisposition: 'unchanged' },
-            },
-          },
-        },
-      }),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
-
-    const failed = await runtime.handleBossInput(bossTurn('the task'));
-    expect(failed).toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
-    expect(
-      hostCapabilities.effectLedger
-        .snapshot()
-        .boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification),
-    ).toEqual(['one-descendant-commit', 'unchanged']);
-    // The earlier commit fences entry replay, while the failed step is safe.
-    expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
-    const view = runtime.describe?.();
-    expect(view?.stateDescription).toBe('The task failed.');
-    expect(view?.actions).toEqual([{id:'retry:step',label:'Retry: Verify the task.',standing:'ready'}]);
-    expect(runtime.exportSnapshot?.()?.failedEffectAttempt).toEqual({
-      boundaryPrefix: 0,
-      attemptId,
-    });
-    await expect(
-      runtime.apply?.({
-        actionId: 'abandon:unresolved-effect',
-        key: 'not-advertised',
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toMatchObject({ disposition: 'rejected' });
-    expect(callPlayer).toHaveBeenCalledTimes(2);
-    await runtime.dispose();
-  });
-
-  it('suppresses retry when a second empty result follows a nonzero receipt', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['unchanged', 'concurrent-or-foreign-change'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: '',
-    }));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      retryMachine,
-      retrySchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(recordingPorts(callPlayer)));
-
-    await expect(
-      runtime.handleBossInput(bossTurn('the task')),
-    ).resolves.toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
-    expect(callPlayer).toHaveBeenCalledTimes(2);
-    expect(runtime.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    await runtime.dispose();
-  });
-
-  it('parks after an invalid correction on a nonzero receipt without enabling replay', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['concurrent-or-foreign-change'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'candidate output',
-    }));
-    const ports = {
-      ...recordingPorts(callPlayer),
-      callJudge: vi.fn(async () => 'not-json'),
-    };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      retryMachine,
-      retrySchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(ports));
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).resolves.toMatchObject(
-      { outcome: 'failed', state: { stateId: 'failed' } },
-    );
-    expect(callPlayer).toHaveBeenCalledOnce();
-    expect(ports.callJudge).toHaveBeenCalledTimes(2);
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0])
-      .toMatchObject({ correctionBudget: { limit: 1, spent: true } });
-    expect(runtime.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    await runtime.dispose();
-  });
-
-  it('retains an earlier governed boundary when a suspended child resumes into failure', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'implemented',
-    }));
-    const callPlaybook = vi.fn<PlaybookPorts['callPlaybook']>(async () => ({
-      state: 'suspended',
-      childSessionId: 'review-child',
-    }));
-    const ports = { ...recordingPorts(callPlayer), callPlaybook };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      nestedAfterGovernedEffectMachine,
-      retrySchema3Spec({
-        outcomeAuthority: effectAuthorizedRepeatOutcomeAuthority,
-      }),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(ports));
-
-    const suspended = await runtime.handleBossInput(bossTurn('the task'));
-    expect(suspended).toMatchObject({ outcome: 'suspended' });
-    const pendingCall =
-      'pendingCall' in suspended ? suspended.pendingCall : undefined;
-    expect(pendingCall).toMatchObject({
-      playbookId: 'review',
-      childSessionId: 'review-child',
-    });
-
-    await expect(
-      runtime.resumePlaybookCall({
-        callId: pendingCall!.callId,
-        result: {
-          status: 'error',
-          playbookId: 'review',
-          childSessionId: 'review-child',
-          error: { name: 'Error', message: 'review failed' },
-        },
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
-    expect(runtime.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    expect(runtime.exportSnapshot?.()?.failedEffectAttempt).toEqual({
-      boundaryPrefix: 0,
-      attemptId: '20000000-0000-4000-8000-000000000001',
-    });
-    await runtime.dispose();
-  });
-
-  it('restores a suspended child with its exact causal effect prefix', async () => {
-    const attemptId = '20000000-0000-4000-8000-000000000001';
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      attemptId,
-      initialLedger: ambiguousBoundaryEffectLedger(),
-      classifications: ['unchanged'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'ok',
-      finalText: 'implemented',
-    }));
-    const callPlaybook = vi.fn<PlaybookPorts['callPlaybook']>(async () => ({
-      state: 'suspended',
-      childSessionId: 'review-child',
-    }));
-    const ports = { ...recordingPorts(callPlayer), callPlaybook };
-    const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
-        nestedAfterGovernedEffectMachine,
-        retrySchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session(ports);
-    const runtime = createRuntime();
-    await runtime.init(boundSession);
-
-    const suspended = await runtime.handleBossInput(bossTurn('the task'));
-    const pendingCall =
-      'pendingCall' in suspended ? suspended.pendingCall : undefined;
-    const snapshot = runtime.exportSnapshot?.();
-    expect(snapshot?.suspendedCall).toMatchObject({
-      callId: pendingCall?.callId,
-      effectBoundaryPrefixSequence: 1,
-    });
-    await runtime.dispose();
-
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, snapshot!);
-    expect(callPlaybook).toHaveBeenCalledOnce();
-    expect(callPlayer).toHaveBeenCalledOnce();
-    await expect(
-      restored.resumePlaybookCall({
-        callId: pendingCall!.callId,
-        result: {
-          status: 'error',
-          playbookId: 'review',
-          childSessionId: 'review-child',
-          error: { name: 'Error', message: 'review failed after restore' },
-        },
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
-    expect(restored.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    expect(restored.exportSnapshot?.()?.failedEffectAttempt).toEqual({
-      boundaryPrefix: 1,
-      attemptId,
-    });
-    await restored.dispose();
-  });
-
-  it('suppresses failed-state retry across no-action turns and restore when any boundary in the host attempt is nonzero', async () => {
-    const attemptId = '10000000-0000-4000-8000-000000000002';
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      attemptId,
-      initialLedger: ambiguousBoundaryEffectLedger(),
-      classifications: ['unchanged'],
-    });
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
-      status: 'error',
-      error: 'still failed',
-    }));
-    const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
-        retryMachine,
-        retrySchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session(recordingPorts(callPlayer));
-    let runtime = createRuntime();
-    await runtime.init(boundSession);
-
-    const failed = await runtime.handleBossInput(bossTurn('the task'));
-    expect(failed.state.stateId).toBe('failed');
-    const legacy = structuredClone(runtime.exportSnapshot!()!);
-    delete legacy.recoveryCheckpoint;
-    await runtime.dispose();
-    runtime = createRuntime();
-    await runtime.restore!(boundSession, legacy);
-    expect(
-      hostCapabilities.effectLedger
-        .snapshot()
-        .boundaries.filter((boundary) => boundary.attemptId === attemptId)
-        .map((boundary) => boundary.physicalReceipt?.classification),
-    ).toEqual(['observation-ambiguous', 'unchanged']);
-    expect(runtime.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    await expect(
-      runtime.apply?.({
-        actionId: 'retry:START',
-        key: 'blocked-retry',
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toMatchObject({ disposition: 'rejected' });
-    await runtime.handleBossInput(bossTurn('later no-action turn'));
-    expect(callPlayer).toHaveBeenCalledTimes(1);
-
-    const snapshot = runtime.exportSnapshot?.();
-    expect(snapshot).toBeDefined();
-    await runtime.dispose();
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, snapshot!);
-    expect(restored.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    await restored.handleBossInput(bossTurn('after restore'));
-    expect(callPlayer).toHaveBeenCalledTimes(1);
-    await restored.dispose();
-  });
-
-  it('binds a parent failure to a foreign-runtime boundary and preserves that fence across restore', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities();
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => {
-      throw new Error('the unreachable player state must not run');
-    });
-    const callCaptain = vi.fn<PlaybookPorts['callCaptain']>(async () => {
-      hostCapabilities.replaceEffectLedger(ambiguousBoundaryEffectLedger());
-      return { status: 'error', error: 'child settlement failed' };
-    });
-    const ports = { ...recordingPorts(callPlayer), callCaptain };
-    const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
-        foreignEffectRetryMachine,
-        foreignEffectRetrySchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session(ports);
-    const runtime = createRuntime();
-    await runtime.init(boundSession);
-
-    await expect(
-      runtime.handleBossInput(bossTurn('the task')),
-    ).resolves.toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
-    expect(callCaptain).toHaveBeenCalledOnce();
-    expect(runtime.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    const snapshot = runtime.exportSnapshot?.();
-    expect(snapshot?.failedEffectAttempt).toEqual({
-      boundaryPrefix: 0,
-      attemptId: '10000000-0000-4000-8000-000000000002',
-    });
-    await runtime.dispose();
-
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, snapshot!);
-    expect(restored.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    await restored.handleBossInput(bossTurn('must remain fenced'));
-    expect(callCaptain).toHaveBeenCalledOnce();
-    const current = hostCapabilities.effectLedger.snapshot();
-    const firstBoundary = current.boundaries[0]!;
-    hostCapabilities.replaceEffectLedger({
-      ...current,
-      revision: current.revision + 1,
-      boundaries: [
-        ...current.boundaries,
-        {
-          ...firstBoundary,
-          sequence: 2,
-          boundaryId: '10000000-0000-4000-8000-000000000004',
-          attemptId: '10000000-0000-4000-8000-000000000005',
-        },
-      ],
-    });
-    expect(restored.exportSnapshot?.()).not.toHaveProperty(
-      'failedEffectAttempt',
-    );
-    await restored.dispose();
-  });
-
-  it('persists an explicit pre-effect failure so safe retry remains available after restore', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities();
-    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => {
-      throw new Error('the unreachable player state must not run');
-    });
-    const callCaptain = vi.fn<PlaybookPorts['callCaptain']>(async () => ({
-      status: 'error',
-      error: 'pre-effect control failure',
-    }));
-    const ports = { ...recordingPorts(callPlayer), callCaptain };
-    const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
-        foreignEffectRetryMachine,
-        foreignEffectRetrySchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session(ports);
-    const runtime = createRuntime();
-    await runtime.init(boundSession);
-
-    await runtime.handleBossInput(bossTurn('the task'));
-    expect(runtime.describe?.().actions.map(({ id }) => id)).toContain(
-      'retry:START',
-    );
-    const snapshot = runtime.exportSnapshot?.();
-    expect(snapshot?.failedEffectAttempt).toEqual({
-      boundaryPrefix: 0,
-      attemptId: null,
-    });
-    await runtime.dispose();
-
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, snapshot!);
-    expect(restored.describe?.().actions.map(({ id }) => id)).toContain(
-      'retry:START',
-    );
-    hostCapabilities.replaceEffectLedger(ambiguousBoundaryEffectLedger());
-    expect(restored.describe?.().actions.map(({ id }) => id)).not.toContain(
-      'retry:START',
-    );
-    expect(restored.exportSnapshot?.()).not.toHaveProperty(
-      'failedEffectAttempt',
-    );
-    await restored.dispose();
-  });
 });
 
-// Deferred question chain whose final arm hands off to a nested playbook: the
-// continuation's transition must be traced before the nested call it causes.
-const deferredThenNestedMachine = createMachine({
-  id: 'role-deferred-then-nested',
+const questionThenNestedMachine = createMachine({
+  id: 'role-question-then-nested',
   context: {
     task: '',
     pendingBossQuestion: undefined as
@@ -5185,7 +2492,7 @@ const deferredThenNestedMachine = createMachine({
         input: ({ context }) => ({
           stateId: 'work',
           role: 'coder',
-          sourceItem: 'ROLE-DEFERRED-1',
+          sourceItem: 'ROLE-QUESTION-1',
           prompt: `Implement ${context.task}.`,
           result: {
             complete:
@@ -5214,7 +2521,7 @@ const deferredThenNestedMachine = createMachine({
                 return {
                   questionId: 'work',
                   resumeStateId: 'work',
-                  sourceItem: 'ROLE-DEFERRED-1',
+                  sourceItem: 'ROLE-QUESTION-1',
                   asker: { kind: 'role' as const, roleId: 'coder' },
                   question: output.question,
                 };
@@ -5273,12 +2580,9 @@ const deferredThenNestedMachine = createMachine({
   },
 });
 
-describe('DR-040 deferred Boss continuation', () => {
+describe('Boss answers the question a player step asked', () => {
   it('traces a continued transition before the player and nested calls it causes', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['unchanged', 'one-descendant-commit'],
-    });
-    const harness = deferredTestPorts(
+    const harness = scriptedPorts(
       [
         {
           status: 'ok',
@@ -5297,10 +2601,10 @@ describe('DR-040 deferred Boss continuation', () => {
       state: 'suspended',
       childSessionId: 'review-child',
     }));
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredThenNestedMachine,
-      deferredBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
+      questionThenNestedMachine,
+      questionSpec(),
+    )({});
     await runtime.init(session({ ...harness.ports, callPlaybook }));
 
     await expect(
@@ -5371,449 +2675,8 @@ describe('DR-040 deferred Boss continuation', () => {
     await runtime.dispose();
   });
 
-  it('keeps a governed unchanged question outside the deferred protocol', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['unchanged', 'unchanged'],
-    });
-    const harness = deferredTestPorts(
-      [
-        {
-          status: 'ok',
-          finalText: 'Choose a format.',
-          resumeToken: 'thread-question',
-        },
-        {
-          status: 'ok',
-          finalText: 'The unchanged review is complete.',
-          resumeToken: 'thread-final',
-        },
-      ],
-      ['{"guard":"needsBossReply"}', '{"guard":"complete"}'],
-    );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredBossMachine,
-      unchangedBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(harness.ports));
-
-    await expect(
-      runtime.handleBossInput(bossTurn('the task')),
-    ).resolves.toMatchObject({
-      outcome: 'quiescent',
-      state: { stateId: 'awaitBossReply' },
-    });
-    const questionLedger = hostCapabilities.effectLedger.snapshot();
-    expect(questionLedger.logicalOperations).toEqual([]);
-    expect(questionLedger.boundaries).toMatchObject([
-      {
-        semanticCandidate: { guard: 'needsBossReply' },
-        physicalReceipt: { classification: 'unchanged' },
-      },
-    ]);
-    expect(runtime.describe?.().pendingQuestions).toMatchObject([
-      { questionId: 'work', question: 'Choose a format.' },
-    ]);
-    expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledOnce();
-    expect(hostCapabilities.repository.runDeferred).not.toHaveBeenCalled();
-
-    await expect(
-      runtime.handleBossInput(bossTurn('markdown')),
-    ).resolves.toMatchObject({
-      outcome: 'quiescent',
-      state: { stateId: 'ready' },
-    });
-    const completed = hostCapabilities.effectLedger.snapshot();
-    expect(completed.logicalOperations).toEqual([]);
-    expect(
-      completed.boundaries.map(
-        ({ physicalReceipt }) => physicalReceipt?.classification,
-      ),
-    ).toEqual(['unchanged', 'unchanged']);
-    expect(harness.resumes).toEqual([false, 'thread-question']);
-    expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledTimes(2);
-    expect(hostCapabilities.repository.runDeferred).not.toHaveBeenCalled();
-    await runtime.dispose();
-  });
-
-  it('withholds a governed unchanged question under nonmatching evidence', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['concurrent-or-foreign-change'],
-    });
-    const harness = deferredTestPorts(
-      [
-        {
-          status: 'ok',
-          finalText: 'Choose a format.',
-          resumeToken: 'thread-question',
-        },
-      ],
-      ['{"guard":"needsBossReply"}'],
-    );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredBossMachine,
-      unchangedBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(harness.ports));
-
-    await expect(
-      runtime.handleBossInput(bossTurn('the task')),
-    ).resolves.toMatchObject({ state: { stateId: 'ready' } });
-    expect(hostCapabilities.effectLedger.snapshot()).toMatchObject({
-      logicalOperations: [],
-      boundaries: [
-        {
-          semanticCandidate: { guard: 'needsBossReply' },
-          physicalReceipt: { classification: 'concurrent-or-foreign-change' },
-        },
-      ],
-    });
-    expect(runtime.describe?.().pendingQuestions).toEqual([]);
-    expect(harness.callPlayer).toHaveBeenCalledOnce();
-    expect(harness.callJudge).toHaveBeenCalledOnce();
-    expect(hostCapabilities.repository.runDeferred).not.toHaveBeenCalled();
-    await runtime.dispose();
-  });
-
-  it('parks a deferred candidate whose complete receipt does not preserve HEAD', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
-    const harness = deferredTestPorts(
-      [
-        {
-          status: 'ok',
-          finalText: 'Choose a format.',
-          resumeToken: 'thread-question',
-        },
-      ],
-      ['{"guard":"needsBossReply"}'],
-    );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredBossMachine,
-      deferredBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(harness.ports));
-
-    await expect(runtime.handleBossInput(bossTurn('the task'))).resolves.toMatchObject(
-      { state: { stateId: 'ready' } },
-    );
-
-    expect(hostCapabilities.effectLedger.snapshot()).toMatchObject({
-      logicalOperations: [],
-      boundaries: [
-        {
-          semanticCandidate: { guard: 'needsBossReply' },
-          physicalReceipt: { classification: 'one-descendant-commit' },
-          correctionBudget: { limit: 1, spent: false },
-        },
-      ],
-    });
-    expect(runtime.describe?.().pendingQuestions).toEqual([]);
-    expect(harness.callJudge).toHaveBeenCalledOnce();
-    await runtime.dispose();
-  });
-
-  it('publishes a bound question only after acknowledgement and completes from the original baseline', async () => {
-    let acknowledgeFinalWrite!: () => void;
-    const finalWriteAcknowledgement = new Promise<void>((resolve) => {
-      acknowledgeFinalWrite = resolve;
-    });
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['unchanged', 'one-descendant-commit'],
-      finalWriteAcknowledgement,
-    });
-    const harness = deferredTestPorts(
-      [
-        {
-          status: 'ok',
-          finalText: 'Choose a format.',
-          resumeToken: 'thread-question',
-        },
-        {
-          status: 'ok',
-          finalText: 'Implemented and committed.',
-          resumeToken: 'thread-final',
-        },
-      ],
-      [
-        '{"guard":"needsBossReply"}',
-        '{"guard":"complete"}',
-      ],
-    );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredBossMachine,
-      deferredBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(harness.ports));
-    harness.statuses.length = 0;
-
-    const initial = runtime.handleBossInput(bossTurn('the task'));
-    await vi.waitFor(() => expect(harness.callJudge).toHaveBeenCalledOnce());
-    expect(harness.statuses).not.toContain('Coder asks: Choose a format.');
-    expect(hostCapabilities.effectLedger.snapshot().logicalOperations).toEqual(
-      [],
-    );
-    acknowledgeFinalWrite();
-    await expect(initial).resolves.toMatchObject({
-      outcome: 'quiescent',
-      state: { stateId: 'awaitBossReply' },
-    });
-
-    const initialLedger = hostCapabilities.effectLedger.snapshot();
-    const open = initialLedger.logicalOperations[0]!;
-    expect(open).toMatchObject({
-      boundaryIds: [initialLedger.boundaries[0]?.boundaryId],
-      originalBaseline: EFFECT_OBSERVATION,
-      checkpointRestorationEligible: false,
-      pendingQuestion: {
-        questionId: 'work',
-        sourceItem: 'ROLE-DEFERRED-1',
-        question: 'Choose a format.',
-      },
-      playerContinuation: { v: 1, playerId: 'coder' },
-    });
-    expect(initialLedger.boundaries[0]?.logicalOperationId).toBe(
-      open.operationId,
-    );
-    expect(initialLedger.boundaries[0]).toMatchObject({
-      finalText: 'Choose a format.',
-      semanticCandidate: { guard: 'needsBossReply' },
-    });
-    expect(harness.statuses).toContain('coder asks: Choose a format.');
-    expect(runtime.describe?.().pendingQuestions).toEqual([
-      {
-        questionId: 'work',
-        asker: { kind: 'role', roleId: 'coder' },
-        question: 'Choose a format.',
-        sourceItem: 'ROLE-DEFERRED-1',
-      },
-    ]);
-
-    const revision = initialLedger.revision;
-    await runtime.handleBossInput(bossTurn('invalid'));
-    await runtime.handleBossInput(bossTurn('wrong question'));
-    expect(hostCapabilities.effectLedger.snapshot().revision).toBe(revision);
-    expect(harness.callPlayer).toHaveBeenCalledOnce();
-    expect(harness.callJudge).toHaveBeenCalledOnce();
-
-    await expect(runtime.handleBossInput(bossTurn('markdown'))).resolves.toMatchObject({
-      outcome: 'quiescent',
-      state: { stateId: 'ready' },
-    });
-    const completed = hostCapabilities.effectLedger.snapshot();
-    expect(harness.resumes).toEqual([false, 'thread-question']);
-    expect(completed.boundaries).toHaveLength(2);
-    expect(completed.logicalOperations[0]).toMatchObject({
-      operationId: open.operationId,
-      originalBaseline: EFFECT_OBSERVATION,
-      boundaryIds: completed.boundaries.map(({ boundaryId }) => boundaryId),
-      logicalReceipt: {
-        classification: 'one-descendant-commit',
-        baseline: EFFECT_OBSERVATION,
-      },
-    });
-    expect(completed.boundaries[1]?.physicalReceipt?.baseline).toEqual(
-      open.checkpoint,
-    );
-    expect(completed.boundaries[1]).toMatchObject({
-      finalText: 'Implemented and committed.',
-      semanticCandidate: { guard: 'complete' },
-    });
-    await runtime.dispose();
-  });
-
-  it.each([false, 'current-device-token'] as const)(
-    'selects current continuation %s for a token-free bound operation after restore', async (currentToken) => {
-      const hostCapabilities = emptyLedgerHostCapabilities({ classifications: ['unchanged', 'one-descendant-commit'] });
-      const harness = deferredTestPorts([
-        { status: 'ok', finalText: 'Choose a format.', resumeToken: 'old-device-token' },
-        { status: 'ok', finalText: 'Committed.', resumeToken: 'finished-token' },
-      ], ['{"guard":"needsBossReply"}', '{"guard":"complete"}']);
-      let token: string | false = false;
-      const playerSessions: PlayerSessionStore = {
-        select: () => token,
-        update: (_role, next) => { token = next ?? false; },
-        snapshot: () => token === false ? {} : { coder: token },
-        restore: () => {},
-      };
-      const boundSession = session(harness.ports, { playerSessions });
-      const createRuntime = () => createXStatePlaybookRuntime<EmptyOptions, object>(
-        deferredBossMachine, deferredBossSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-      const source = createRuntime();
-      await source.init(boundSession);
-      await source.handleBossInput(bossTurn('original task'));
-      const snapshot = source.exportSnapshot!()!;
-      const operation = hostCapabilities.effectLedger.snapshot().logicalOperations[0]!;
-      expect(operation.playerContinuation).toEqual({ v: 1, playerId: 'coder' });
-      expect(JSON.stringify(operation)).not.toContain('old-device-token');
-      await source.dispose();
-      token = currentToken;
-      const restored = createRuntime();
-      await restored.restore!(boundSession, { ...snapshot, roleResumeTokens: token === false ? {} : { coder: token } });
-      expect(harness.callPlayer).toHaveBeenCalledOnce();
-      await restored.handleBossInput(bossTurn('markdown'));
-      expect(harness.resumes).toEqual([false, currentToken]);
-      const completed = hostCapabilities.effectLedger.snapshot();
-      expect(completed.logicalOperations[0]?.operationId).toBe(operation.operationId);
-      expect(completed.logicalOperations[0]?.originalBaseline).toEqual(operation.originalBaseline);
-      expect(completed.boundaries).toHaveLength(2);
-      expect(harness.callPlayer.mock.calls[1]?.[1]).toContain('original task');
-      expect(harness.callPlayer.mock.calls[1]?.[1]).toContain('markdown');
-      await restored.dispose();
-    },
-  );
-
-  it('refuses a mismatched player binding before starting a deferred boundary', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({ classifications: ['unchanged'] });
-    const harness = deferredTestPorts([
-      { status: 'ok', finalText: 'Choose a format.', resumeToken: 'private-token' },
-    ], ['{"guard":"needsBossReply"}']);
-    const createRuntime = () => createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredBossMachine, deferredBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session(harness.ports);
-    const source = createRuntime();
-    await source.init(boundSession);
-    await source.handleBossInput(bossTurn('task'));
-    const snapshot = source.exportSnapshot!()!;
-    const ledger = hostCapabilities.effectLedger.snapshot();
-    const mismatched = assertPlaybookEffectLedger({ ...ledger, logicalOperations: ledger.logicalOperations.map((operation) => ({
-      ...operation, playerContinuation: { v: 1, playerId: 'different-player' },
-    })) });
-    await source.dispose();
-    hostCapabilities.replaceEffectLedger(mismatched);
-    const restored = createRuntime();
-    await restored.restore!(boundSession, { ...snapshot, effectLedger: mismatched });
-    await expect(restored.handleBossInput(bossTurn('markdown'))).rejects.toThrow('bound deferred player continuation is invalid');
-    expect(hostCapabilities.effectLedger.snapshot()).toEqual(mismatched);
-    expect(harness.callPlayer).toHaveBeenCalledOnce();
-    expect(harness.callJudge).toHaveBeenCalledOnce();
-    await restored.dispose();
-  });
-
-  it('discards a mismatched answer and restores the same wait across restart without a call', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['unchanged', 'one-descendant-commit'],
-    });
-    const harness = deferredTestPorts(
-      [
-        {
-          status: 'ok',
-          finalText: 'Choose a format.',
-          resumeToken: 'thread-question',
-        },
-        { status: 'ok', finalText: 'done', resumeToken: 'thread-final' },
-      ],
-      [
-        '{"guard":"needsBossReply"}',
-        '{"guard":"complete"}',
-      ],
-    );
-    const createRuntime = () =>
-      createXStatePlaybookRuntime<EmptyOptions, object>(
-        deferredBossMachine,
-        deferredBossSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-    const boundSession = session(harness.ports);
-    const runtime = createRuntime();
-    await runtime.init(boundSession);
-    await runtime.handleBossInput(bossTurn('the task'));
-    const bound = hostCapabilities.effectLedger.snapshot().logicalOperations[0]!;
-    const checkpoint = bound.checkpoint!;
-
-    hostCapabilities.replaceObservation(EFFECT_CHANGED_OBSERVATION);
-    await expect(
-      runtime.handleBossInput(bossTurn('answer that must be discarded')),
-    ).resolves.toMatchObject({ outcome: 'no-action' });
-    const mismatched = hostCapabilities.effectLedger.snapshot();
-    expect(mismatched.logicalOperations[0]).toMatchObject({
-      operationId: bound.operationId,
-      pendingQuestion: bound.pendingQuestion,
-      playerContinuation: bound.playerContinuation,
-      checkpointRestorationEligible: true,
-    });
-    expect(mismatched.boundaries).toHaveLength(1);
-    expect(harness.callPlayer).toHaveBeenCalledOnce();
-    expect(harness.callJudge).toHaveBeenCalledOnce();
-    expect(runtime.describe?.()).toMatchObject({
-      pendingQuestions: [],
-      actions: [
-        { id: 'reconcile:unresolved-effect' },
-        { id: 'abandon:unresolved-effect' },
-      ],
-    });
-    const snapshot = runtime.exportSnapshot?.();
-    expect(snapshot?.pendingBossQuestions).toEqual([]);
-    expect(JSON.stringify(snapshot?.machine)).not.toContain(
-      'answer that must be discarded',
-    );
-    await runtime.dispose();
-
-    const restored = createRuntime();
-    await restored.restore?.(boundSession, snapshot!);
-    const callsBeforeReconciliation = {
-      player: [...harness.callPlayer.mock.calls],
-      judge: [...harness.callJudge.mock.calls],
-    };
-    await expect(
-      restored.apply?.({
-        actionId: 'reconcile:unresolved-effect',
-        key: 'unequal-retry',
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toMatchObject({
-      disposition: 'executed',
-      run: { outcome: 'no-action' },
-    });
-    expect(
-      hostCapabilities.effectLedger.snapshot().logicalOperations[0]
-        ?.checkpointRestorationEligible,
-    ).toBe(true);
-    expect(hostCapabilities.effectLedger.snapshot()).toEqual(mismatched);
-    expect(harness.callPlayer).toHaveBeenCalledOnce();
-    expect(harness.callJudge).toHaveBeenCalledOnce();
-
-    hostCapabilities.replaceObservation(checkpoint);
-    await expect(
-      restored.apply?.({
-        actionId: 'reconcile:unresolved-effect',
-        key: 'exact-retry',
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toMatchObject({
-      disposition: 'executed',
-      run: { outcome: 'quiescent', state: { stateId: 'awaitBossReply' } },
-    });
-    expect(hostCapabilities.effectLedger.snapshot()).toEqual({
-      ...mismatched,
-      revision: mismatched.revision + 1,
-      logicalOperations: [{ ...mismatched.logicalOperations[0], checkpointRestorationEligible: false }],
-    });
-    expect(restored.describe?.().pendingQuestions).toEqual([bound.pendingQuestion]);
-    expect(restored.exportSnapshot?.()?.machine).toMatchObject({
-      context: { pendingBossQuestion: bound.pendingQuestion },
-    });
-    expect(restored.describe?.().actions.map(({ id }) => id)).not.toContain('reconcile:unresolved-effect');
-    expect(harness.callPlayer.mock.calls).toEqual(callsBeforeReconciliation.player);
-    expect(harness.callJudge.mock.calls).toEqual(callsBeforeReconciliation.judge);
-    expect(harness.callPlayer).toHaveBeenCalledOnce();
-    expect(harness.callJudge).toHaveBeenCalledOnce();
-
-    await restored.handleBossInput(bossTurn('later valid answer'));
-    expect(harness.resumes).toEqual([false, 'thread-question']);
-    await restored.dispose();
-  });
-
-  it('preserves one operation and original baseline across repeated questions', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: [
-        'unchanged',
-        'unchanged',
-        'one-descendant-commit',
-      ],
-    });
-    const harness = deferredTestPorts(
+  it('leaves the question for an answer that is blank or names another question, also after a restart', async () => {
+    const harness = scriptedPorts(
       [
         { status: 'ok', finalText: 'First question?', resumeToken: 'thread-1' },
         { status: 'ok', finalText: 'Second question?', resumeToken: 'thread-2' },
@@ -5825,130 +2688,98 @@ describe('DR-040 deferred Boss continuation', () => {
         '{"guard":"complete"}',
       ],
     );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredBossMachine,
-      deferredBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(harness.ports));
+    const exchanges: unknown[] = [];
+    const boundSession = session({
+      ...harness.ports,
+      recordStep: async (step) => {
+        if (step.reply === undefined && step.result === undefined) exchanges.push(step.exchange);
+      },
+    });
+    const createRuntime = () =>
+      createXStatePlaybookRuntime(questionMachine, questionSpec())({});
+    let runtime = createRuntime();
+    await runtime.init(boundSession);
     await runtime.handleBossInput(bossTurn('the task'));
-    const first = hostCapabilities.effectLedger.snapshot().logicalOperations[0]!;
+    const question = {
+      questionId: 'work',
+      asker: { kind: 'role', roleId: 'coder' },
+      question: 'First question?',
+      sourceItem: 'ROLE-QUESTION-1',
+    };
+    const refuseAnswers = async () => {
+      for (const text of ['invalid', 'wrong question']) {
+        const onAccepted = vi.fn();
+        await expect(
+          runtime.handleBossInput({ ...bossTurn(text), onAccepted }),
+        ).resolves.toMatchObject({ outcome: 'no-action' });
+        expect(onAccepted).not.toHaveBeenCalled();
+        expect(runtime.describe?.().pendingQuestions).toEqual([question]);
+      }
+      expect(harness.callPlayer).toHaveBeenCalledOnce();
+      expect(harness.callJudge).toHaveBeenCalledOnce();
+    };
+    await refuseAnswers();
+    const snapshot = runtime.exportSnapshot?.();
+    await runtime.dispose();
+    runtime = createRuntime();
+    await runtime.restore?.(boundSession, snapshot!);
+    await refuseAnswers();
 
     await runtime.handleBossInput(bossTurn('first answer'));
-    const repeated = hostCapabilities.effectLedger.snapshot();
-    expect(repeated.logicalOperations).toHaveLength(1);
-    expect(repeated.logicalOperations[0]).toMatchObject({
-      operationId: first.operationId,
-      originalBaseline: first.originalBaseline,
-      playerContinuation: { v: 1, playerId: 'coder' },
-      pendingQuestion: { question: 'Second question?' },
-    });
-    expect(repeated.boundaries).toHaveLength(2);
-    expect(repeated.logicalOperations[0]?.boundaryIds).toEqual(
-      repeated.boundaries.map(({ boundaryId }) => boundaryId),
-    );
-
-    await runtime.handleBossInput(bossTurn('second answer'));
-    const final = hostCapabilities.effectLedger.snapshot();
-    expect(final.logicalOperations[0]).toMatchObject({
-      operationId: first.operationId,
-      originalBaseline: first.originalBaseline,
-      logicalReceipt: { baseline: first.originalBaseline },
-    });
+    expect(runtime.describe?.().pendingQuestions).toMatchObject([
+      { question: 'Second question?' },
+    ]);
+    await expect(
+      runtime.handleBossInput(bossTurn('second answer')),
+    ).resolves.toMatchObject({ outcome: 'quiescent', state: { stateId: 'ready' } });
     expect(harness.resumes).toEqual([false, 'thread-1', 'thread-2']);
-    await runtime.dispose();
-  });
-
-  it('parks another exit without starting its authored transition', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['worktree-only-change'],
-    });
-    const harness = deferredTestPorts(
-      [
-        {
-          status: 'ok',
-          finalText: 'Choose a format.',
-          resumeToken: 'thread-question',
-        },
-      ],
-      ['{"guard":"needsBossReply"}'],
+    // Every answer continues the one call that asked.
+    const [{ operationId }] = exchanges as [{ operationId: string }];
+    expect(exchanges).toEqual(
+      [1, 2, 3].map((ordinal) => ({ operationId, ordinal, allowance: false })),
     );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-      deferredBossMachine,
-      deferredBossSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
-    await runtime.init(session(harness.ports));
-    await runtime.handleBossInput(bossTurn('the task'));
-    await runtime.handleBossInput(bossTurn('new directive'));
-
-    const parked = hostCapabilities.effectLedger.snapshot().logicalOperations[0]!;
-    expect(parked).not.toHaveProperty('checkpoint');
-    expect(parked).not.toHaveProperty('pendingQuestion');
-    expect(parked).not.toHaveProperty('playerContinuation');
-    expect(parked.checkpointRestorationEligible).toBe(false);
-    expect(harness.callPlayer).toHaveBeenCalledOnce();
-    expect(runtime.describe?.()).toMatchObject({
-      pendingQuestions: [],
-      actions: [
-        { id: 'reconcile:unresolved-effect' },
-        { id: 'abandon:unresolved-effect' },
-      ],
-    });
     await runtime.dispose();
   });
 
-  it.each([
-    ['initial bind', 0],
-    ['continued bind', 1],
-  ])(
-    'closes every state surface when the %s write is indeterminate',
-    async (_label, failureIndex) => {
-      const hostCapabilities = emptyLedgerHostCapabilities({
-        classifications: ['worktree-only-change', 'unchanged'],
-        failAfterCompletionAt: [failureIndex],
+  it.each([false, 'current-device-token'] as const)(
+    'answers a restored question on the conversation this device holds (%s)',
+    async (currentToken) => {
+      const harness = scriptedPorts(
+        [
+          { status: 'ok', finalText: 'Choose a format.', resumeToken: 'old-device-token' },
+          { status: 'ok', finalText: 'Done.', resumeToken: 'finished-token' },
+        ],
+        ['{"guard":"needsBossReply"}', '{"guard":"complete"}'],
+      );
+      let token: string | false = false;
+      const playerSessions: PlayerSessionStore = {
+        select: () => token,
+        update: (_role, next) => {
+          token = next ?? false;
+        },
+        snapshot: () => (token === false ? {} : { coder: token }),
+        restore: () => {},
+      };
+      const boundSession = session(harness.ports, { playerSessions });
+      const createRuntime = () =>
+        createXStatePlaybookRuntime(questionMachine, questionSpec())({});
+      const source = createRuntime();
+      await source.init(boundSession);
+      await source.handleBossInput(bossTurn('original task'));
+      const snapshot = source.exportSnapshot!()!;
+      await source.dispose();
+      token = currentToken;
+      const restored = createRuntime();
+      await restored.restore!(boundSession, {
+        ...snapshot,
+        roleResumeTokens: token === false ? {} : { coder: token },
       });
-      const harness = deferredTestPorts(
-        [
-          { status: 'ok', finalText: 'First question?', resumeToken: 'thread-1' },
-          { status: 'ok', finalText: 'Second question?', resumeToken: 'thread-2' },
-        ],
-        [
-          '{"guard":"needsBossReply"}',
-          '{"guard":"needsBossReply"}',
-        ],
-      );
-      const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-        deferredBossMachine,
-        deferredBossSchema3Spec(),
-      )({ configuredOptions: {}, hostCapabilities });
-      await runtime.init(session(harness.ports));
-      harness.telemetry.length = 0;
-      harness.statuses.length = 0;
-
-      if (failureIndex === 1) {
-        await runtime.handleBossInput(bossTurn('the task'));
-        harness.telemetry.length = 0;
-        harness.statuses.length = 0;
-      }
-      await expect(
-        runtime.handleBossInput(
-          bossTurn(failureIndex === 0 ? 'the task' : 'valid answer'),
-        ),
-      ).rejects.toThrow('write acknowledgement unavailable');
-      expect(runtime.exportSnapshot?.()).toBeUndefined();
-      expect(() => runtime.describe?.()).toThrow(
-        'deferred settlement recovery is required',
-      );
-      await expect(
-        runtime.handleBossInput(bossTurn('another turn')),
-      ).rejects.toThrow('deferred settlement recovery is required');
-      const settled = harness.telemetry.filter(
-        (event) =>
-          (event as { payload?: { type?: string } }).payload?.type ===
-          'boss.input.settled',
-      );
-      expect(settled).toEqual([]);
-      expect(harness.statuses).not.toContain('Coder asks: Second question?');
-      await runtime.dispose();
+      expect(harness.callPlayer).toHaveBeenCalledOnce();
+      await restored.handleBossInput(bossTurn('markdown'));
+      expect(harness.resumes).toEqual([false, currentToken]);
+      expect(harness.callPlayer.mock.calls[1]?.[1]).toContain('original task');
+      expect(harness.callPlayer.mock.calls[1]?.[1]).toContain('markdown');
+      await restored.dispose();
     },
   );
 });
@@ -6020,7 +2851,7 @@ const aliasMachine = createMachine({
 
 const aliasSpec: XStatePlaybookRuntimeSpec<EmptyOptions> = {
   label: 'ROLE-ALIAS',
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task' },
   roleStates: {
@@ -6030,10 +2861,10 @@ const aliasSpec: XStatePlaybookRuntimeSpec<EmptyOptions> = {
   outcomeAuthority: {
     governedPlayerStates: {
       code: {
-        complete: { fields: {}, repositoryDisposition: 'unchanged' },
+        complete: { fields: {} },
       },
       review: {
-        complete: { fields: {}, repositoryDisposition: 'unchanged' },
+        complete: { fields: {} },
       },
     },
   },
@@ -6054,12 +2885,11 @@ describe('DR-032 aliased private continuation', () => {
       coder: { playerId: 'dev.shared', promptIdentity: 'Coder' },
       reviewer: { playerId: 'dev.shared', promptIdentity: 'Reviewer' },
     };
-    const hostCapabilities = emptyLedgerHostCapabilities();
-    const createRuntime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const createRuntime = createXStatePlaybookRuntime<EmptyOptions>(
       aliasMachine,
       aliasSpec,
     );
-    const runtime = createRuntime({ configuredOptions: {}, hostCapabilities });
+    const runtime = createRuntime({});
     await runtime.init(session(ports, { roleBindings: bindings }));
     await runtime.handleBossInput(bossTurn('start'));
     expect(calls).toEqual([
@@ -6078,7 +2908,7 @@ describe('DR-032 aliased private continuation', () => {
       coder: 'thread-a',
       reviewer: 'thread-b',
     };
-    const restored = createRuntime({ configuredOptions: {}, hostCapabilities });
+    const restored = createRuntime({});
     await expect(
       restored.restore?.(
         session(ports, { roleBindings: bindings }),
@@ -6099,13 +2929,10 @@ describe('DR-032 aliased private continuation', () => {
       snapshot: () => ({ coder: 'thread-1' }),
       restore: () => undefined,
     };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       aliasMachine,
       aliasSpec,
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+    )({});
     await runtime.init(
       session(ports, {
         roleBindings: {
@@ -6136,13 +2963,10 @@ describe('DR-032 aliased private continuation', () => {
       },
       restore: () => undefined,
     };
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       repeatMachine,
       repeatSpec(),
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+    )({});
     await runtime.init(
       session(
         recordingPorts(async () => ({
@@ -6237,11 +3061,11 @@ describe('DR-032 resolved-player concurrency', () => {
         }),
     );
     const telemetry: unknown[] = [];
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       collisionMachine,
       {
         label: 'ROLE-COLLISION',
-        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
         snapshotOptions: () => ({}),
         entryEvent: { type: 'START', textField: 'task' },
         roleStates: {
@@ -6254,18 +3078,15 @@ describe('DR-032 resolved-player concurrency', () => {
         outcomeAuthority: {
           governedPlayerStates: {
             work: {
-              complete: { fields: {}, repositoryDisposition: 'unchanged' },
+              complete: { fields: {} },
             },
             reviewerDeclaration: {
-              complete: { fields: {}, repositoryDisposition: 'unchanged' },
+              complete: { fields: {} },
             },
           },
         },
       },
-    )({
-      configuredOptions: {},
-      hostCapabilities: emptyLedgerHostCapabilities(),
-    });
+    )({});
     await runtime.init(
       session(recordingPorts(hostCalls, telemetry), {
         roleBindings: {
@@ -6308,7 +3129,7 @@ describe('DR-032 resolved-player concurrency', () => {
 const SPRINT_PLAN_COMMITTED =
   'Analyst 把全部意图记录写入 specs/intents/ 并提交为一个新提交；规程就此结束，' +
   '向产品经理返回该提交和按依赖顺序排列的意图编号列表。' +
-  'Output shall include `latestCommit: <commit identity>` and ' +
+  'Output shall include `report: <verbatim final text>` and ' +
   '`intentNumbers: <按依赖顺序排列的意图编号列表>`.';
 
 const isIntentNumberList = (value: unknown): boolean =>
@@ -6321,14 +3142,14 @@ const isIntentNumberList = (value: unknown): boolean =>
 
 const committedOutput = (
   event: unknown,
-): { latestCommit: string; intentNumbers: readonly (string | number)[] } | undefined => {
+): { report: string; intentNumbers: readonly (string | number)[] } | undefined => {
   const output = (event as { output?: Record<string, unknown> }).output;
   return output?.guard === 'committed' &&
-    typeof output.latestCommit === 'string' &&
-    output.latestCommit.trim().length > 0 &&
+    typeof output.report === 'string' &&
+    output.report.trim().length > 0 &&
     isIntentNumberList(output.intentNumbers)
     ? (output as {
-        latestCommit: string;
+        report: string;
         intentNumbers: readonly (string | number)[];
       })
     : undefined;
@@ -6338,7 +3159,7 @@ const intentNumberListMachine = setup({
   types: {
     context: {} as {
       task: string;
-      latestCommit?: string;
+      report?: string;
       intentNumbers?: readonly (string | number)[];
       lastError?: { name: string; message: string };
     },
@@ -6398,7 +3219,7 @@ const intentNumberListMachine = setup({
               assign(({ event }) => {
                 const output = committedOutput(event)!;
                 return {
-                  latestCommit: output.latestCommit,
+                  report: output.report,
                   intentNumbers: output.intentNumbers,
                 };
               }),
@@ -6429,8 +3250,8 @@ const intentNumberListMachine = setup({
   },
 });
 
-function intentNumberListSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return repeatSchema3Spec({
+function intentNumberListSpec(): XStatePlaybookRuntimeSpec<EmptyOptions> {
+  return repeatSpec({
     label: 'SPRINT-PLAN',
     roleStates: {
       finalRevision: {
@@ -6442,8 +3263,7 @@ function intentNumberListSchema3Spec(): XStatePlaybookRuntimeSpecV3<EmptyOptions
       governedPlayerStates: {
         finalRevision: {
           committed: {
-            fields: { latestCommit: 'effect', intentNumbers: 'semantic' },
-            repositoryDisposition: 'one-descendant-commit',
+            fields: { report: 'presentation', intentNumbers: 'semantic' },
           },
         },
       },
@@ -6460,9 +3280,6 @@ const ANALYST_REPORT = [
 
 describe('DR-089 semantic fields take the shape the machine admits', () => {
   it('accepts the list a list-typed machine admits on the first judge reply (W-23 trace)', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: ANALYST_REPORT,
@@ -6477,10 +3294,10 @@ describe('DR-089 semantic fields take the shape the machine admits', () => {
       .mockResolvedValueOnce(
         '{"guard":"committed","intentNumbers":"IR-001 → IR-002 → IR-003 → IR-004"}',
       );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       intentNumberListMachine,
-      intentNumberListSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+      intentNumberListSpec(),
+    )({});
     await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
 
     await expect(
@@ -6492,28 +3309,16 @@ describe('DR-089 semantic fields take the shape the machine admits', () => {
       '  Reply exactly: { "guard": "committed", "intentNumbers": <按依赖顺序排列的意图编号列表> }\n' +
         '  JSON value shape: `intentNumbers` is a JSON array of strings or numbers',
     );
-    const boundary = hostCapabilities.effectLedger.snapshot().boundaries[0];
-    expect(boundary).toMatchObject({
-      semanticCandidate: {
-        guard: 'committed',
-        intentNumbers: ['IR-001', 'IR-002', 'IR-003', 'IR-004'],
-      },
-      correctionBudget: { limit: 1, spent: false },
-    });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
       context: {
-        latestCommit: boundary?.physicalReceipt?.commitOid,
+        report: ANALYST_REPORT,
         intentNumbers: ['IR-001', 'IR-002', 'IR-003', 'IR-004'],
       },
     });
-    expect(boundary?.physicalReceipt?.commitOid).toMatch(/^[0-9a-f]{40}$/);
     await runtime.dispose();
   });
 
   it('names the admitted shape when the judge answers with a string', async () => {
-    const hostCapabilities = emptyLedgerHostCapabilities({
-      classifications: ['one-descendant-commit'],
-    });
     const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
       status: 'ok',
       finalText: ANALYST_REPORT,
@@ -6526,10 +3331,10 @@ describe('DR-089 semantic fields take the shape the machine admits', () => {
       .mockResolvedValueOnce(
         '{"guard":"committed","intentNumbers":["IR-001","IR-002","IR-003","IR-004"]}',
       );
-    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+    const runtime = createXStatePlaybookRuntime<EmptyOptions>(
       intentNumberListMachine,
-      intentNumberListSchema3Spec(),
-    )({ configuredOptions: {}, hostCapabilities });
+      intentNumberListSpec(),
+    )({});
     await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
 
     await expect(
@@ -6543,17 +3348,6 @@ describe('DR-089 semantic fields take the shape the machine admits', () => {
     expect(callJudge.mock.calls[1]![0]).toContain(
       '  JSON value shape: `intentNumbers` is a JSON array of strings or numbers',
     );
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0]).toMatchObject({
-      semanticCandidate: {
-        guard: 'committed',
-        intentNumbers: ['IR-001', 'IR-002', 'IR-003', 'IR-004'],
-      },
-      initialSemanticCandidate: {
-        guard: 'committed',
-        intentNumbers: 'IR-001 → IR-002 → IR-003 → IR-004',
-      },
-      correctionBudget: { limit: 1, spent: true },
-    });
     await runtime.dispose();
   });
 });
@@ -6572,11 +3366,11 @@ const SHAPE_PROBE_DESCRIPTIONS = {
   intentNumbers: SPRINT_PLAN_COMMITTED,
   summary:
     'Analyst writes and commits the intent records. ' +
-    'Output shall include `latestCommit: <commit identity>` and ' +
+    'Output shall include `report: <verbatim final text>` and ' +
     '`summary: <one-line summary of the committed records>`.',
   reference:
     'Analyst writes and commits the intent records. ' +
-    'Output shall include `latestCommit: <commit identity>` and ' +
+    'Output shall include `report: <verbatim final text>` and ' +
     '`reference: <reference to the committed records>`.',
 };
 
@@ -6601,7 +3395,7 @@ function shapeProbeFixture(
   const description = SHAPE_PROBE_DESCRIPTIONS[field];
   const result: Record<string, string> = { committed: description };
   const fields: Record<string, XStateOutcomeFieldAuthority> = {
-    latestCommit: 'effect',
+    report: 'presentation',
     [field]: 'semantic',
   };
   if (hasCompanion) {
@@ -6611,7 +3405,6 @@ function shapeProbeFixture(
   if (hasAlternate) result.committedNumerically = description;
   const committed: XStateGovernedOutcomeSpec = {
     fields,
-    repositoryDisposition: 'one-descendant-commit',
   };
   const outcomes = Object.fromEntries(Object.keys(result).map((name) => [name, committed]));
   const authority: XStateOutcomeAuthoritySpec = {
@@ -6656,8 +3449,8 @@ function shapeProbeFixture(
               }) =>
                 // This arm also intercepts a `committed` reply carrying a number.
                 (output.guard === 'committed' || output.guard === 'committedNumerically') &&
-                typeof output.latestCommit === 'string' &&
-                output.latestCommit.trim().length > 0 &&
+                typeof output.report === 'string' &&
+                output.report.trim().length > 0 &&
                 typeof output[field] === 'number',
               target: 'done',
               actions: {
@@ -6673,8 +3466,8 @@ function shapeProbeFixture(
         {
           guard: ({ context, event: { output } }) =>
             output.guard === 'committed' &&
-            typeof output.latestCommit === 'string' &&
-            output.latestCommit.trim().length > 0 &&
+            typeof output.report === 'string' &&
+            output.report.trim().length > 0 &&
             admits(output[field], context, output.referenceFormat),
           target: 'done',
           actions: [
@@ -6722,7 +3515,7 @@ function shapeProbeFixture(
     },
   });
 
-  const spec = repeatSchema3Spec({
+  const spec = repeatSpec({
     label: 'SPRINT-PLAN',
     roleStates: {
       finalRevision: { role: 'analyst', label: SHAPE_PROBE_LABELS.finalRevision },
@@ -6739,25 +3532,22 @@ async function runCommitApproved(
   { machine, spec }: ReturnType<typeof shapeProbeFixture>,
   judgeReplies: readonly string[],
 ) {
-  const hostCapabilities = emptyLedgerHostCapabilities({
-    classifications: ['one-descendant-commit'],
-  });
   const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
     status: 'ok',
     finalText: ANALYST_REPORT,
   }));
   const callJudge = vi.fn<PlaybookPorts['callJudge']>();
   for (const reply of judgeReplies) callJudge.mockResolvedValueOnce(reply);
-  const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+  const runtime = createXStatePlaybookRuntime<EmptyOptions>(
     machine,
     spec,
-  )({ configuredOptions: {}, hostCapabilities });
+  )({});
   await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
   const result = await runtime.handleBossInput(bossTurn('approved: the quiz epic'));
   expect(callPlayer.mock.calls[0]![1]).toContain(
     'Write and commit the intent records for approved: the quiz epic.',
   );
-  return { runtime, result, callJudge, hostCapabilities };
+  return { runtime, result, callJudge };
 }
 
 describe('DR-091 a field the probe reveals no shape for is left to the machine', () => {
@@ -6778,7 +3568,7 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
       });
     }
 
-    const { runtime, result, callJudge, hostCapabilities } =
+    const { runtime, result, callJudge } =
       await runCommitApproved(fixture, [
         JSON.stringify({ guard: 'committed', intentNumbers: INTENT_LIST }),
       ]);
@@ -6787,10 +3577,6 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
     expect(callJudge.mock.calls[0]![0]).toContain(
       '  JSON value shape: `intentNumbers` is a JSON array of strings or numbers',
     );
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0]).toMatchObject({
-      sourceStateId: 'commitApproved',
-      correctionBudget: { limit: 1, spent: false },
-    });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
       context: { delivered: { intentNumbers: INTENT_LIST } },
     });
@@ -6805,7 +3591,7 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
 
     // The W-60 trace's two judge replies: the list, then the string the
     // string-only fallback asked for.
-    const { runtime, result, callJudge, hostCapabilities } =
+    const { runtime, result, callJudge } =
       await runCommitApproved(fixture, [
         JSON.stringify({ guard: 'committed', intentNumbers: INTENT_LIST }),
         JSON.stringify({ guard: 'committed', intentNumbers: INTENT_LIST.join(', ') }),
@@ -6816,12 +3602,6 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
       '  Reply exactly: { "guard": "committed", "intentNumbers": <按依赖顺序排列的意图编号列表> }',
     );
     expect(callJudge.mock.calls[0]![0]).not.toContain('JSON value shape:');
-    const boundary = hostCapabilities.effectLedger.snapshot().boundaries[0];
-    expect(boundary).toMatchObject({
-      sourceStateId: 'commitApproved',
-      semanticCandidate: { guard: 'committed', intentNumbers: INTENT_LIST },
-      correctionBudget: { limit: 1, spent: false },
-    });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
       context: { delivered: { intentNumbers: INTENT_LIST } },
     });
@@ -6835,7 +3615,7 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
       expect(shapes.get(stateId)).toEqual({ committed: { summary: 'string' } });
     }
 
-    const { runtime, result, callJudge, hostCapabilities } =
+    const { runtime, result, callJudge } =
       await runCommitApproved(fixture, [
         JSON.stringify({ guard: 'committed', summary: INTENT_LIST }),
         JSON.stringify({ guard: 'committed', summary: 'Four intent records.' }),
@@ -6845,12 +3625,6 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
     expect(callJudge.mock.calls[1]![0]).toContain(
       'Validation error: semantic candidate field "summary" must be a string',
     );
-    expect(hostCapabilities.effectLedger.snapshot().boundaries[0]).toMatchObject({
-      sourceStateId: 'commitApproved',
-      semanticCandidate: { guard: 'committed', summary: 'Four intent records.' },
-      initialSemanticCandidate: { guard: 'committed', summary: INTENT_LIST },
-      correctionBudget: { limit: 1, spent: true },
-    });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
       context: { delivered: { summary: 'Four intent records.' } },
     });
@@ -6937,7 +3711,7 @@ describe.each(scalarShapeCases)('playbook-runtime-103 scalar shapes: $name', ({
     const replies = initialCandidate === undefined
       ? [acceptedCandidate]
       : [initialCandidate, acceptedCandidate];
-    const { runtime, result, callJudge, hostCapabilities } = await runCommitApproved(
+    const { runtime, result, callJudge } = await runCommitApproved(
       fixture,
       replies.map((reply) => JSON.stringify(reply)),
     );
@@ -6955,32 +3729,19 @@ describe.each(scalarShapeCases)('playbook-runtime-103 scalar shapes: $name', ({
         );
       }
 
-      const { boundaries } = hostCapabilities.effectLedger.snapshot();
-      expect(boundaries).toHaveLength(1);
-      const boundary = boundaries[0]!;
-      expect(boundary.sourceStateId).toBe('commitApproved');
-      expect(boundary.finalText).toBe(ANALYST_REPORT);
-      expect(boundary.semanticCandidate).toEqual(acceptedCandidate);
-      expect(boundary.initialSemanticCandidate).toEqual(initialCandidate);
-      expect(boundary.correctionBudget).toEqual({
-        limit: 1,
-        spent: initialCandidate !== undefined,
-      });
-      const commitOid = boundary.physicalReceipt?.commitOid;
-      expect(commitOid).toBe('2'.repeat(40));
       const machine = runtime.exportSnapshot?.()?.machine as
         { context?: ShapeProbeContext } | undefined;
-      expect(machine?.context?.delivered).toEqual({ ...acceptedCandidate, latestCommit: commitOid });
+      expect(machine?.context?.delivered).toEqual({ ...acceptedCandidate, report: ANALYST_REPORT });
     } finally {
       await runtime.dispose();
     }
   }
 
-  it.each(firstReplies)('delivers first reply %j with the correction unspent', async (value) => {
+  it.each(firstReplies)('delivers first reply %j without a correction', async (value) => {
     await checkReply(value);
   });
 
-  it('names the required shape in one correction and retains the invalid reply', async () => {
+  it('names the required shape in one correction', async () => {
     await checkReply(firstReplies[0], rejected);
   });
 });

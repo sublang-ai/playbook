@@ -38,7 +38,6 @@ export default defineConfig({
     },
   ],
   test: {
-    setupFiles: ['./scripts/test-support/repository-entry.ts'],
     // These suites spawn real CLI/Git processes and sync durable storage.
     // CPU-count parallelism oversubscribes their shared filesystem; retain
     // parallel files without stretching any operation or test deadline.

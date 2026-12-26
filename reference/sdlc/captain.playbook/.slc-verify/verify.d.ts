@@ -1,14 +1,16 @@
+import { type ControllerCompletionContract } from './controller-contract-value.js';
 import { type CoverageBudget } from './verify-coverage.js';
 /** A GEARS spec item with its acting prompt and optional source-owned results. */
 export interface GearsItem {
     id: string;
-    /** Source-spelled delegated participant; schema 3 canonicalizes it as a role. */
+    /** Source-spelled delegated participant; the current generation canonicalizes it as a role. */
     player: string;
     prompt: string;
     /**
-     * Direct Captain work, delegated player work, or an optimizer-introduced
-     * script item (`Captain shall run:`); absent for playbook calls and for
-     * declarative (requirement or test) items, which carry no `Captain shall`.
+     * Direct Captain work, delegated player work, or a script item (`Captain
+     * shall run:`) carrying a command the Source states; absent for playbook
+     * calls and for declarative (requirement or test) items, which carry no
+     * `Captain shall`.
      */
     actor?: 'captain' | 'player' | 'script';
     /** Target id when this item invokes another playbook rather than a player. */
@@ -28,15 +30,11 @@ export interface GearsItem {
 export interface CaptainState {
     stateId: string;
     sourceItem: string;
-    /**
-     * Semantic actor kind after preserving legacy `captain` + player bindings.
-     * `script` appears only in coverage-driving views built from script states,
-     * never in captain-binding enumeration or pins.
-     */
-    actor: 'captain' | 'player' | 'script';
+    /** Semantic actor kind after preserving legacy captain + player bindings. */
+    actor: 'captain' | 'player';
     /** Immutable schema-1 delegated-player binding. */
     player: string;
-    /** Canonical schema-3 local-role binding. */
+    /** Canonical local-role binding of the current generation. */
     role?: string;
     prompt: string;
     /** The state's per-state guard contract: result key to description. */
@@ -46,12 +44,16 @@ export interface CaptainState {
     /** Malformed binding details retained for fail-closed conformance reporting. */
     bindingFindings?: string[];
 }
-/** A script-actor invocation recovered from an FSM state (DR-013). */
+/** A script-actor invocation recovered from an FSM state (DR-077). */
 export interface ScriptInvocationState {
     stateId: string;
     sourceItem: string;
-    /** The item's blockquoted shell script, verbatim. */
+    /** The item's blockquoted shell command, its placeholders unbound. */
     command: string;
+    /** The placeholder names it supplies values for, when `values` is valid. */
+    values?: string[];
+    /** Whether the runtime keeps the command's standard output. */
+    keepStdout: boolean;
     /** The two declared exit-status guards, zero-exit first. */
     result: Record<string, string>;
     /** Dot-separated config path, present only for a nested state node. */
@@ -102,11 +104,18 @@ export interface PlaybookRuntimeDeclaration {
     supportedArtifactSchemas: unknown;
 }
 /**
- * True when the declaration admits the roleless schema-3 `composed-v3`
- * generation: `RUNTIME_ABI` is exactly `1` and `SUPPORTED_ARTIFACT_SCHEMAS`
- * contains `3` (DR-028).
+ * The Playbook artifact schema SLC emits and checks (DR-077). It lives here so
+ * the artifact-local verifier copy carries it (verification-12).
  */
-export declare function declaresComposedV3(declaration: PlaybookRuntimeDeclaration): boolean;
+export declare const ARTIFACT_SCHEMA = 4;
+/** The current schema, or the historical one of a `Players:` source. */
+export type ArtifactSchema = 1 | typeof ARTIFACT_SCHEMA;
+/**
+ * True when the declaration admits the `current`
+ * generation: `RUNTIME_ABI` is exactly `1` and `SUPPORTED_ARTIFACT_SCHEMAS`
+ * contains {@link ARTIFACT_SCHEMA} (DR-028, DR-077).
+ */
+export declare function declaresCurrentContract(declaration: PlaybookRuntimeDeclaration): boolean;
 /** Names a declaration for fail-closed diagnostics. */
 export declare function describeRuntimeDeclaration(declaration: PlaybookRuntimeDeclaration): string;
 /**
@@ -115,7 +124,7 @@ export declare function describeRuntimeDeclaration(declaration: PlaybookRuntimeD
  * schema through the installed engine's declaration instead
  * ({@link resolveArtifactSchemaForVerification}).
  */
-export declare function artifactSchemaForPlaybookProvenance(provenance: unknown): 1 | 3 | undefined;
+export declare function artifactSchemaForPlaybookProvenance(provenance: unknown): 1 | undefined;
 /**
  * Returns the Playbook package provenance that owns an invocation's concrete
  * link target. The first package manifest above the target owns the file; a
@@ -171,67 +180,97 @@ export declare function initialStateTarget(initial: MachineConfigLike['initial']
  * blockquoted acting prompt, and optional ordered `Results:` metadata.
  */
 export declare function parseGearsItems(gears: string): GearsItem[];
+/** One delivery milestone a GEARS requirement item declares. */
+export interface GearsMilestone {
+    id: string;
+    /** The action item whose outcome establishes it. */
+    source: string;
+    /** The declared guard named; a nested call states its condition in words. */
+    outcome?: string;
+    key: string;
+    complete: boolean;
+    meaning: string;
+    identifiers: string[];
+}
+/**
+ * The delivery milestones a GEARS package declares and the nested calls whose
+ * milestones it relays, each the statement of an item of its own
+ * (verification-25, verification-95; DR-077).
+ */
+export declare function gearsMilestones(gears: string): {
+    milestones: GearsMilestone[];
+    relays: Array<{
+        id: string;
+        source: string;
+    }>;
+};
+/** What a milestone declares, wherever it is declared. */
+export declare function milestoneText(milestone: Pick<GearsMilestone, 'key' | 'complete' | 'meaning' | 'identifiers'>): string;
 /** Existing GEARS result-parser findings, without requiring a consumer FSM. */
 export declare function checkGearsResultContract(gears: string): string[];
 /** GEARS actor-clause findings, without changing parser classification. */
 export declare function checkGearsActorContract(gears: string): string[];
 /** The source generation and canonical role/cohort declaration of one GEARS artifact. */
 export interface GearsRoleContract {
-    generation: 'schema-1' | 'schema-3' | 'unspecified';
+    generation: 'schema-1' | 'current' | 'unspecified';
     names: string[];
     roleIds: string[];
     concurrentRoleSets: string[][];
     findings: string[];
 }
-/** Canonical lowercase local-role id used by schema-3 artifacts. */
+/** Canonical lowercase local-role id used by current artifacts. */
 export declare function canonicalRoleId(name: string): string;
 /** Parses Roles/Players plus source-derived concurrent role sets without host bindings. */
 export declare function inspectGearsRoleContract(gears: string): GearsRoleContract;
-interface StateNodeRef {
-    key: string;
-    path: readonly string[];
-    statePath: string;
-    state: StateLike;
-}
-interface PlaybookBinding {
-    state: PlaybookInvocationState;
-    node: StateNodeRef;
-    invoke: InvokeLike;
-}
 /**
  * Enumerates a machine's direct-Captain and delegated-player states, reading
  * `invoke.input` under a stub context to recover the static source binding.
  */
 export declare function enumerateCaptainStates(config: MachineConfigLike): CaptainState[];
-/** Enumerates typed `playbook` actor calls across the complete state tree. */
+/** Reads typed `playbook` actor bindings for structural introspection. */
 export declare function enumeratePlaybookStates(config: MachineConfigLike): PlaybookInvocationState[];
 /**
  * Enumerates typed `script` actor calls across the complete state tree
- * (gears2fsm.md "Setup"; DR-013). A script state carries `stateId`,
- * `sourceItem`, the verbatim `command`, and exactly two exit-status guards; it
- * is not agent-invoking, so `needsBossReply` in its result map is malformed.
+ * (gears2fsm.md "Setup"; DR-077). A script state carries `stateId`,
+ * `sourceItem`, the `command` as written, the retained `values` its
+ * placeholders name, `keepStdout` where it keeps the output, and exactly two
+ * exit-status guards; it is not agent-invoking, so `needsBossReply` in its
+ * result map is malformed.
  */
 export declare function enumerateScriptStates(config: MachineConfigLike): ScriptInvocationState[];
+/**
+ * A declarative item — a requirement or a test — has no unquoted `Captain
+ * shall` line, so the parser assigns it no actor and no nested call; it maps to
+ * no leaf (verification-71; DR-065).
+ */
+export declare function isDeclarativeItem(item: GearsItem): boolean;
 /**
  * Package-form findings that need no consumer FSM: item IDs equal ignoring
  * ASCII letter case and declarative items carrying action syntax. Run at the
  * producer boundary so the phase that can still edit the GEARS repairs them
- * (verification-68; DR-062).
+ * (verification-68; DR-065).
  */
 export declare function checkGearsPackageContract(gears: string): string[];
-/** Module-level schema-3 declarations needed beside the machine config. */
+/** Module-level declarations of the current generation needed beside the machine config. */
 export interface GearsFsmConformanceOptions {
     concurrentRoleSets?: unknown;
     /** Reviewed artifact schema for roleless non-controller machines. */
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
+    /** Exact source supplied by the artifact loader for this machine revision. */
+    sourceText?: string;
 }
-/** Conservative synchronous check; no reached-context evidence is assumed. */
+/** Return only demonstrated conformance defects. */
 export declare function checkGearsFsmConformance(gears: string, config: MachineConfigLike, options?: GearsFsmConformanceOptions): string[];
-/** Structural findings plus binding-local work for the shared bounded replay. */
+/** Classify conformance defects independently of unproved literal relays. */
 export declare function prepareGearsFsmConformance(gears: string, config: MachineConfigLike, options?: GearsFsmConformanceOptions): {
     findings: string[];
-    literalChecks: ReachedLiteralChildChecks;
+    advisories: string[];
 };
+/** Check literal relays at a supplied-FSM boundary without rechecking GEARS conformance. */
+export declare function checkGearsFsmChildRelays(gears: string, fsm: unknown, options?: {
+    sourceText?: string;
+    onAdvisory?: (finding: string) => void;
+}): string[];
 /** Exact action guards of Playbook 10's controller decision result. */
 export declare const CONTROLLER_ACTION_GUARDS: readonly ['respond', 'resume', 'start', 'switch', 'dismiss', 'deliver', 'runtime'];
 /** Exact legacy or recovery-capable controller domain. */
@@ -287,7 +326,7 @@ export interface IntrospectionPins {
         actor?: 'captain' | 'player';
         sourceItem: string;
         player: string;
-        /** Canonical schema-3 role; absent for historical schema-1 pins. */
+        /** Canonical current role; absent for historical schema-1 pins. */
         role?: string;
         resultKeys: string[];
         onDone: TransitionArm[];
@@ -343,7 +382,7 @@ export interface PromptContractRow {
     state: string;
     sourceItem: string;
     player: string;
-    /** Canonical schema-3 role; absent for historical schema-1 rows. */
+    /** Canonical current role; absent for historical schema-1 rows. */
     role?: string;
     /** Context fields the state's input thunk reads. */
     reads: string[];
@@ -379,14 +418,14 @@ export declare function deriveSubstitutions(config: MachineConfigLike, compose: 
 /** The shared runtime selects its keyed profile from direct root children. */
 export declare function usesKeyedBossQuestionContext(config: MachineConfigLike): boolean;
 /** Known-schema FSM input checks, without requiring a linked composer. */
-export declare function checkFsmContinuationInputs(config: MachineConfigLike, artifactSchema: 1 | 3): string[];
+export declare function checkFsmContinuationInputs(config: MachineConfigLike, artifactSchema: ArtifactSchema): string[];
 /**
  * Checks the linked composer against the link contract for every captain state
  * (verification-5), returning findings (empty when conformant): the prompt body is
  * preserved modulo substituted placeholders, the adjudicator-facing Boss-reply
  * contract never leaks into a player prompt, no continuation appears on an
  * ordinary turn, and a Boss-reply continuation turn opens with a supported exact
- * prefix. Only an explicitly resumed schema-3 player may omit the question.
+ * prefix. Only an explicitly resumed current player may omit the question.
  */
 export declare function checkPromptComposition(opts: {
     config: MachineConfigLike;
@@ -394,23 +433,12 @@ export declare function checkPromptComposition(opts: {
     /** Restricts the check to the states served by the matching composer. */
     actor?: CaptainState['actor'];
     /** Grounded linked-artifact schema for otherwise ambiguous direct Captain states. */
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
     /** Collects observations that degrade the probe without failing the contract. */
     diagnostics?: string[];
 }): string[];
 type PromptIdentity = (roleId: string) => string;
 type PromptComposer = (input: unknown, promptIdentity: PromptIdentity, resuming?: boolean) => string;
-/** Invocation object identity prevents evidence sharing between sibling calls. */
-export declare class ReachedLiteralChildChecks {
-    private readonly work;
-    check(item: GearsItem, binding: PlaybookBinding, initial: Record<string, unknown> | undefined): string | undefined;
-    pending(): boolean;
-    needs(invoke: object): boolean;
-    private proved;
-    private mapped;
-    observe(invoke: object, context: Record<string, unknown>, actual: Record<string, unknown>): void;
-    findings(): string[];
-}
 /**
  * Package-export default for direct emitter callers. Full reserved-pipeline
  * runs override it with the artifact-local verifier support module.
@@ -424,7 +452,7 @@ export declare const VERIFY_MODULE = "@sublang/slc/verify";
  * @throws when the module exports no such machine.
  */
 export declare function findMachineConfig(fsmModule: unknown): MachineConfigLike;
-/** Reads the schema-3 cohort declaration from an imported FSM module. */
+/** Reads the current cohort declaration from an imported FSM module. */
 export declare function findConcurrentRoleSets(fsmModule: unknown): unknown;
 /**
  * Builds a per-artifact vitest module that fails when the compiled FSM drifts
@@ -439,13 +467,14 @@ export declare function generateGearsFsmConformanceTest(opts: {
     fsmModule: string;
     /** Path to the `gears` artifact, relative to the test. */
     gearsFile: string;
-    /** Source text used by the same bounded entry search as coverage. */
+    /** Checked FSM revision containing the child input declarations. */
     fsmSourceFile?: string;
     /** Import specifier for this checker, relative to the test. */
     verifyModule: string;
     /** Reviewed schema baked into roleless artifact checks when available. */
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
     coverage?: CoverageBudget;
+    controllerCompletionContract?: ControllerCompletionContract;
     /** Emission-time schema evidence that must remain empty for a valid artifact. */
     schemaFindings?: readonly string[];
 }): string;
@@ -464,8 +493,9 @@ export declare function emitGearsFsmConformanceTest(opts: {
     /** Checker import specifier; defaults to {@link VERIFY_MODULE}. */
     verifyModule?: string;
     /** Reviewed schema baked into roleless artifact checks when available. */
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
     coverage?: CoverageBudget;
+    controllerCompletionContract?: ControllerCompletionContract;
     /** Emission-time schema evidence that must remain empty for a valid artifact. */
     schemaFindings?: readonly string[];
     write?: (path: string, content: string) => Promise<void>;
@@ -515,7 +545,7 @@ export declare function generatePromptContractTest(opts: {
     verifyModule: string;
     rows: PromptContractRow[];
     /** Grounded artifact schema baked into continuation probes when available. */
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
     /** Emission-time schema evidence that must remain empty for a valid artifact. */
     schemaFindings?: readonly string[];
     /** Present when the linked module beside the artifacts exposes its composer. */
@@ -530,13 +560,13 @@ export declare function generatePromptContractTest(opts: {
  * (verification-21). Reviewed provenance is evidence through its exact
  * historical map; any other provenance is evidence only through the engine
  * declaration read from the link target's installed package — `RUNTIME_ABI`
- * `1` with artifact schema `3` — and is otherwise reported unsupported
+ * `1` with {@link ARTIFACT_SCHEMA} — and is otherwise reported unsupported
  * (DR-028).
  */
 export declare function resolveArtifactSchemaForVerification(opts: {
     /** Conformance before linking has no continuation composer to classify. */
     requireContinuationSchema?: boolean;
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
     provenance?: unknown;
     /** The link target's installed engine declaration, when the caller read it. */
     runtimeDeclaration?: PlaybookRuntimeDeclaration;
@@ -545,7 +575,7 @@ export declare function resolveArtifactSchemaForVerification(opts: {
         default?: unknown;
     };
 }): {
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
     findings: string[];
 };
 /**
@@ -586,7 +616,7 @@ export declare function emitPromptContractTest(opts: {
     basename: string;
     verifyModule?: string;
     /** Reviewed schema when the FSM shape alone cannot distinguish generations. */
-    artifactSchema?: 1 | 3;
+    artifactSchema?: ArtifactSchema;
     /** Declared engine target provenance, not proof of the artifact's origin. */
     provenance?: unknown;
     /** The full-link target's installed engine declaration, when read (DR-028). */
