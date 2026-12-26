@@ -26,7 +26,7 @@ Expose DEV's actual runtime prompt-composition seam to verification under [[play
 The published two-argument private helper interprets the canonical identity lookup as truthy resume state, so correct verification reports a missing question on a fresh turn.
 The runtime specification already wraps that helper with the canonical three-argument signature.
 The regression calls the exported seam with an identity function and each supported resume mode, while existing DEV runtime cases verify actual fresh and resumed calls.
-All 30 cases in the [prompt](../../reference/sdlc/dev.playbook/dev.prompt-contract.test.ts), [runtime](../../reference/sdlc/dev.playbook/dev.playbook.test.ts), and [factory-contract](../../reference/sdlc/dev.playbook/dev.playbook.contract.test.ts) suites pass, as do the package build and strict standalone prompt-test type check.
+All 30 cases in the prompt, [runtime](../../reference/sdlc/dev.playbook/dev.playbook.test.ts), and [factory-contract](../../reference/sdlc/dev.playbook/dev.playbook.contract.test.ts) suites pass, as do the package build and strict standalone prompt-test type check.
 The current SLC composition gate reports no findings for the corrected linked module.
 The emitted JavaScript runtime specification is byte-identical before and after the correction; the FSM, workflow source, runtime implementation, and dependencies are unchanged.
 Spex reports zero errors with 233 existing advisory warnings, and all 2,777 relative links resolve.

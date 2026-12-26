@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted; revised (2026-12-25).
 
 ## Context
 
@@ -22,7 +22,6 @@ Each phase definition — `text2gears.md`, `gears2fsm.md`, and `link.md` — dec
 - The phase host supplies the placeholder's value as the exact bytes of the definition file the request names — the same content interpreted execution embeds — through the compiled phase's configured options as the single option `definition`, never through a Boss turn or a judge-copied field.
 - A consumer verifying that a bundle preserves the section compares prompt lines after the documented Markdown unescaping, so a Source-escaped `\<definition\>` matches the compiled `<definition>`.
 - The transformation rules remain normative in the definition body for both execution paths; nothing about compiling ordinary Sources changes.
-- `optimize.md` gains no section: no compiled pass bundle exists.
 
 ## Consequences
 

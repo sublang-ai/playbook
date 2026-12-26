@@ -23,17 +23,17 @@ The helper shall accept only schema `sublang.playbook.link.v1`, profiles `flat-d
 
 ### link-materialization-4
 
-The descriptor shall carry the exact erased and authored metadata through these required members, including the source-derived outcome authorities and repository dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
+The descriptor shall carry the exact erased and authored metadata through these required members, including the source-derived outcome authorities [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
 
 | Member | Shape |
 | --- | --- |
 | `schema`, `profile` | Exactly `sublang.playbook.link.v1` and one of the profiles in [[link-materialization-3](#link-materialization-3)]. |
 | `machineExport`, `label` | Exported JavaScript identifier and nonblank diagnostic label. |
 | `options` | Option-name map of `{ type: 'string' \| 'boolean' \| 'number', required: boolean }`; constrained primitive types require ordinary linking. |
-| `inputMapping` | FSM input-field to declared option-name map; every non-`cwd` option is mapped. |
+| `inputMapping` | FSM input-field to declared option-name map; every option is mapped. |
 | `entryEvent` | `{ type, textField, contextField? }` strings, or explicit null. |
 | `bossEvents` | Exact additional event contracts with `type` and optional `fields` mapping each field to `{ source: 'judge' \| 'text', required?: boolean, values?: string[] }`. |
-| `outcomeAuthority` | `{ governedPlayerStates: { [state]: { [outcome]: { fields, repositoryDisposition } } } }` with the existing schema-3 authorities and dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]. |
+| `outcomeAuthority` | `{ governedPlayerStates: { [state]: { [outcome]: { fields } } } }`, where `fields` maps each payload field to `presentation` or `semantic`, and nothing else is accepted ([DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md)). |
 | `placeholderFields` | Authored placeholder-token to input-field string map. |
 | `resumableStateIds` | Explicit duplicate-free delegated-player state ids allowed to suspend for and resume from a Boss reply, according to the FSM's resumption registry or `BOSS_REPLY` branches, independently of its interrupt targets. |
 | `transitionEventFields`, `verbatimPayloadFields`, `unfinishedFinalStateIds`, `controlContextFields` | Explicit duplicate-free string arrays, including empty arrays. |
@@ -45,15 +45,11 @@ When validating metadata, the helper shall reject unknown descriptor members wit
 
 ### link-materialization-6
 
-When materializing an accepted descriptor, the helper shall derive the emitted module's player identities, roles and labels from every player-invoking state of the loaded FSM, keyed by its stable state id and including parallel region leaves, schema-3 compatibility from the installed engine [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], and option types, immutable JSON validation with the public validator and identical snapshot binding of [[compiler-entry-options-1](compiler-entry-options.md#compiler-entry-options-1)] and [[compiler-entry-options-2](compiler-entry-options.md#compiler-entry-options-2)], input mappings, factory wiring and applicable default-composer verification exports from the validated descriptor.
-
-### link-materialization-7
-
-Where the FSM declares a script actor, the helper shall include optional string `cwd` independently of option-to-input mappings.
+When materializing an accepted descriptor, the helper shall derive the emitted module's player identities, roles and labels from every player-invoking state of the loaded FSM, keyed by its stable state id and including parallel region leaves, artifact schema `4` with the installed engine's ABI, refusing an engine that does not list that schema ([DR-022](../decisions/022-runtime-compatibility-contract.md)), and option types, immutable JSON validation with the public validator and identical snapshot binding of [[compiler-entry-options-1](compiler-entry-options.md#compiler-entry-options-1)] and [[compiler-entry-options-2](compiler-entry-options.md#compiler-entry-options-2)], input mappings, factory wiring and applicable default-composer verification exports from the validated descriptor.
 
 ### link-materialization-8
 
-The generated construction type shall require opaque live authority alongside shared repository and effect-ledger capabilities [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], without defining a host-specific type or synthesizing a capability value.
+The generated factory type shall take the declared options alone [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)].
 
 ### link-materialization-9
 
@@ -129,12 +125,13 @@ Where that profile encounters a nested `playbook` invocation, the helper shall l
 
 ### link-materialization-17
 
-Where the real CLI emits an ordinary workflow against the actual shared engine, the integration suite shall load and exercise the result to verify factory compatibility, exact labels, option validation, default prompt composition and strict interface type checking [[link-materialization-1](#link-materialization-1)] [[link-materialization-4](#link-materialization-4)] [[link-materialization-6](#link-materialization-6)] [[link-materialization-7](#link-materialization-7)] [[link-materialization-8](#link-materialization-8)] [[link-materialization-9](#link-materialization-9)].
+Where the real CLI emits an ordinary workflow against the actual shared engine, the integration suite shall load and exercise the result to verify factory compatibility, exact labels, option validation, default prompt composition and strict interface type checking [[link-materialization-1](#link-materialization-1)] [[link-materialization-4](#link-materialization-4)] [[link-materialization-6](#link-materialization-6)] [[link-materialization-8](#link-materialization-8)] [[link-materialization-9](#link-materialization-9)].
 
 ### link-materialization-18
 
-When the integration suite invokes the real CLI over supported and unsupported source loading, profile, topology, actor, option shape, invalid metadata and output failure cases, it shall verify each diagnostic and existing-target preservation [[link-materialization-2](#link-materialization-2)] [[link-materialization-3](#link-materialization-3)] [[link-materialization-5](#link-materialization-5)] [[link-materialization-10](#link-materialization-10)] [[link-materialization-11](#link-materialization-11)].
+When the integration suite invokes the real CLI over supported and unsupported source loading, profile, topology, actor, option shape, invalid metadata and output failure cases, including a declared repository disposition or effect authority, it shall verify each diagnostic and existing-target preservation [[link-materialization-2](#link-materialization-2)] [[link-materialization-3](#link-materialization-3)] [[link-materialization-4](#link-materialization-4)] [[link-materialization-5](#link-materialization-5)] [[link-materialization-10](#link-materialization-10)] [[link-materialization-11](#link-materialization-11)].
 It shall also verify that a declared `fsmSpecifier` is emitted verbatim as the FSM import of a module materialized from a TypeScript FSM and that one naming another directory or basename is rejected with the target preserved [[link-materialization-4](#link-materialization-4)].
+It shall also verify that an engine without artifact schema `4` is refused [[link-materialization-6](#link-materialization-6)].
 It shall also verify that a compiled two-region root parallel state is emitted with its region working leaves as role states and loads and constructs with the shared engine, while a malformed parallel state fails factory preflight with the target preserved [[link-materialization-3](#link-materialization-3)] [[link-materialization-6](#link-materialization-6)] [[link-materialization-9](#link-materialization-9)].
 
 ### link-materialization-19
@@ -151,4 +148,4 @@ When the real CLI emits and loads a quoted-relay module against each supported i
 
 ### link-materialization-26
 
-When the real CLI emits the labelled profile and loads it with the shared factory, the integration suite shall verify exact optional-line and multiline literal rendering, field and identity mapping, fresh/resumed Q&A, legacy-profile bytes preserved except the explicit common public-validator export and absent-slice normalization of [[link-materialization-6](#link-materialization-6)], strict typing against the declared FSM input, rejection with existing-target preservation, and maintained CODE/DEV nested-call and DECIDE parallel-proposal execution without altering their FSMs [[link-materialization-3](#link-materialization-3)] [[link-materialization-22](#link-materialization-22)] [[link-materialization-23](#link-materialization-23)] [[link-materialization-24](#link-materialization-24)] [[link-materialization-25](#link-materialization-25)].
+When the real CLI emits the labelled profile and loads it with the shared factory, the integration suite shall verify exact optional-line and multiline literal rendering, field and identity mapping, fresh/resumed Q&A, strict typing against the declared FSM input, rejection with existing-target preservation, a nested call between a player and a script that is suspended and resumed, and that the modules emitted for the unchanged CODE, DEV and DECIDE machines are the maintained ones, which their own suites run [[link-materialization-3](#link-materialization-3)] [[link-materialization-22](#link-materialization-22)] [[link-materialization-23](#link-materialization-23)] [[link-materialization-24](#link-materialization-24)] [[link-materialization-25](#link-materialization-25)].

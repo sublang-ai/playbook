@@ -7,7 +7,7 @@
 
 Accepted (2026-08-20); revised (2026-12-18).
 Amends [DR-029](029-session-scoped-conversational-captain.md).
-Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-round-bound.md), [DR-124](124-a-finished-run-reports-its-own-result.md).
+Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-round-bound.md), [DR-124](124-a-finished-run-reports-its-own-result.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -33,7 +33,6 @@ Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-
 4. **The declared output contract governs the terminal result.**
    A terminal result derives its fields from typed context according to the declared workflow contract.
    Splitting a final state to publish a distinct meaning preserves the result prescribed by that contract.
-   Unresolved-effect abandonment is a host disposal result outside the `terminal` variant, not an FSM outcome, so it publishes no final-state meaning ([DR-040](040-outcome-authority-effect-reconciliation.md)).
 
 Considered and rejected: retaining one final state and widening its description to cover every outcome.
 A description true of both approval and failure carries no outcome at all, so the Boss-facing fact degrades into an announcement that something ended, which is the same failure of meaning stated more carefully.

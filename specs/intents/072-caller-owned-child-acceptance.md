@@ -28,5 +28,5 @@ The 11 builder/discovery/closure cases and the package/archive case pass; the hi
 Production TypeScript checking passes; comparing the changed standalone test against its previous committed bytes finds no new diagnostics and retains its two existing harness type errors.
 The new pair differs only in the optional helper section, and each arm changes only its active producer and link definition from the prior pair, with helper, original semantic inputs and historical outputs preserved.
 Active definition cross-references resolve adjacent corrected definitions; copied published counterparts are separately identified semantic-input evidence.
-The [local evidence](../../scripts/experiments/link-experiment-13.2-child-acceptance-evidence.json) retains this correction's exact identities and test scope.
+The [local evidence](https://github.com/sublang-ai/playbook/blob/v21.0.0/scripts/experiments/link-experiment-13.2-child-acceptance-evidence.json) retains this correction's exact identities and test scope.
 No provider call or performance acceptance is part of this correction.

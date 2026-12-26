@@ -7,7 +7,7 @@
 
 Accepted (2026-10-01).
 Amends [DR-029](029-session-scoped-conversational-captain.md), [DR-049](049-portable-session-contract.md).
-Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-113](113-the-captain-converses-freely.md).
+Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-113](113-the-captain-converses-freely.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -22,11 +22,11 @@ Accepted session inputs and observed output evidence reference bytes copied into
 Session bundles, deletion and relocation include that directory; absolute materialization paths never become durable attachment references.
 Replay retains its opaque version-1 envelope, while known host records externalize binary media before append.
 A separate visible evidence record preserves the producing actor, call and turn without exposing hidden controller traffic.
-Captain reporting may summarize attributed, bounded excerpts of visible player prose only after the host matches an accepted outcome to its acknowledged repository receipt and producing invocation; a report whose product is an answer for Boss relays that accepted worker report as supplied instead of summarizing it ([DR-113](113-the-captain-converses-freely.md)).
+Captain reporting may summarize attributed, bounded excerpts of visible player prose on the saved reply's own authority, once the host matches it to the invocation that produced it ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)); a report whose product is an answer for Boss relays that worker report as supplied instead of summarizing it ([DR-113](113-the-captain-converses-freely.md)).
 A diagnosis may also quote, as attributed and bounded evidence, the text of a player call or of a playbook's visible Captain step that no accepted outcome carries, and the judge reply behind a judge's failure ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
-These quotes establish what was reported, never repository effects, authorization or completion; those remain authoritative settlement facts.
-A host-owned reference saved atomically with the accepted player-step result binds that exact producing boundary and player, including when adopted frames have been disposed.
-Recovery reconstructs quotes only through that reference; older unreferenced or ambiguous results contribute no report.
+These quotes establish what was reported, never what changed, authorization or completion.
+A host-owned reference saved atomically with the reply binds the exact call and player that produced it, including when adopted frames have been disposed.
+Recovery reconstructs quotes only through that reference; unreferenced or ambiguous results contribute no report.
 The reference copies no report text and changes no compiler or runtime port contract.
 
 Text and attachment references are independent input fields.
@@ -41,13 +41,10 @@ Every control or Judge call explicitly disables browser and configured MCP serve
 A controller lacking native media support receives metadata and never prevents a capable worker from receiving required bytes.
 An acting worker unable to consume required evidence fails its call explicitly.
 
-A source-authored inspection builtin performs analysis and browser observation with an unchanged repository outcome.
+A source-authored inspection builtin performs analysis and browser observation and is told to change nothing, which no step checks ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)).
 It uses the existing compiler and runtime contracts without a new primitive.
-Browser scratch files belong outside the governed repository.
+Browser scratch files belong outside the inspected project.
 
-The maintained Captain keeps its released state topology, event bridge and persisted snapshots.
-Its authored attachment prompt and optional result fields are compiled through SLC, then reconciled into those compatible maintained artifacts with the complete fresh generated bundle and hashes retained as evidence.
-This reconciliation is not represented as verbatim fresh compiler output; source preservation, generated conformance and a released-snapshot restore remain mandatory.
 Inspect adopts its complete generated workflow without a new compiler primitive.
 
 ## Consequences

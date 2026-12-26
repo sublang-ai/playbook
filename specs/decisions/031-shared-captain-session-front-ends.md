@@ -7,7 +7,7 @@
 
 Accepted (2026-08-11).
 Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-015](015-per-run-agent-tuning.md), [DR-024](024-runtime-engine-provisioning.md).
-Amended by [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-041](041-working-directory-aware-continuation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-049](049-portable-session-contract.md), [DR-073](073-durable-step-progress.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
+Amended by [DR-032](032-explicit-roles-session-players.md), [DR-041](041-working-directory-aware-continuation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-049](049-portable-session-contract.md), [DR-073](073-durable-step-progress.md), [DR-119](119-player-conversations-belong-to-the-root-call.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -42,7 +42,7 @@ Operational status and diagnostics shall use stderr, and JSON mode shall expose 
 ### 4. Durable complete sessions
 
 A fresh launch through either front end shall create one public logical session id; a fresh interactive launch shall expose that id through operational output and atomically persist the initialized settled session in the shared session store ([DR-042](042-shared-session-store-and-replay-stream.md)) with user-only permissions before accepting Boss input.
-Before agent work for every submitted non-empty turn in either front end, the host shall persist an uncertain write-ahead record, which also carries governed-call receipts, deferred-operation checkpoints, and unresolved-abandonment settlement ([DR-040](040-outcome-authority-effect-reconciliation.md)); after the turn settles, including chat and turns after a working playbook completes, it shall atomically persist the complete logical Captain session before presenting the reply.
+Before agent work for every submitted non-empty turn in either front end, the host shall persist an uncertain write-ahead record; after the turn settles, including chat and turns after a working playbook completes, it shall atomically persist the complete logical Captain session before presenting the reply.
 The record shall contain the compiled Captain runtime snapshot, durable-conversation recovery state and journal, every engagement frame and runtime snapshot, pending nested-call identities, counters, structural and attempted execution projections, and absolute working directory.
 Provider hints are local to the host under [DR-049](049-portable-session-contract.md), with player ownership defined in [DR-119](119-player-conversations-belong-to-the-root-call.md).
 `playbook run --continue [reply]` shall select the newest resumable session stored for the invoking working directory, falling back explicitly to the globally newest ([DR-041](041-working-directory-aware-continuation.md)), while `--session <id>` shall select one explicitly; either shall read stdin when the reply is absent.

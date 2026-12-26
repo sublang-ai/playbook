@@ -6,6 +6,7 @@
 ## Status
 
 In progress (2026-09-30): the specs, the module, the facade, the store and coordinator changes, and the tests are in place; the verification below is recorded.
+Item identifiers below refer to the specs of that time.
 
 ## Intent
 
@@ -13,7 +14,7 @@ Realize [DR-087](../decisions/087-leases-name-the-machine.md): one machine ident
 
 ## Deliverables
 
-- [x] DR-087 with its reciprocal DR-042 and DR-046 links and map row.
+- [x] DR-087 with its map row and reciprocal links in DR-042 and the worktree host capabilities record, since replaced by [DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md).
 - [x] playbook-cli-23, playbook-cli-59, the lease-code table, and session-storage-11 name the machine identity and the legacy rule; playbook-cli-97 and playbook-cli-98 specify the identity file and the public facade; playbook-cli-24, playbook-cli-62, playbook-cli-91, and playbook-cli-99 verify them; release-38 gates the coordinated upgrade.
 - [x] The private `machine-identity` module, the public facade with its declaration, the package exports and files, and the shared private-path rule factored from `prepareSessionPermissions`.
 - [x] The session store and the repository coordinator resolve the identity by default and classify owners as tagged, legacy, or unverifiable.

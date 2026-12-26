@@ -6,8 +6,8 @@
 ## Status
 
 Accepted (2026-09-12); revised (2026-12-21).
-Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-016](016-script-actors-and-optimize-pass.md), [DR-044](044-dev-planning-workflow.md).
-Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md).
+Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-016](016-script-actors.md), [DR-044](044-dev-planning-workflow.md).
+Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -19,11 +19,11 @@ Because nested work can suspend across Boss turns, each operation has to address
 
 ## Decision
 
-- BRANCH and PR are maintained schema-3 workflows with one local Coder role each, compiled through the shared flat runtime factory. Both can be entered directly. DEV calls BRANCH before implementation or design and PR after a clean CODE result for the proposed delivery under [DR-116](116-end-to-end-development.md).
+- BRANCH and PR are maintained workflows with one local Coder role each, compiled through the shared flat runtime factory. Both can be entered directly. DEV calls BRANCH before implementation or design and PR after a clean CODE result for the proposed delivery under [DR-116](116-end-to-end-development.md).
 - BRANCH defaults to creating a fresh branch at the current commit. Only an explicit request to continue on a named branch authorizes reuse, and only while that exact non-default branch is checked out. Creation refuses any local or delivery-remote collision, including on retry.
-- One short governed Coder call identifies the requested operation and destination, names the branch and summarizes the request or issue with its comments. Each outcome declares `unchanged`. The receipt supplies the entry revision under [DR-045](045-unchanged-receipt-revision-authority.md). Script states independently verify HEAD, GitHub access, destination and branch conditions and alone perform checkout for creation [DR-016](016-script-actors-and-optimize-pass.md).
-- PR's governed Coder identifies the delivery under [DR-122](122-pr-follows-github.md). A new pull request targets the repository default branch, with a summary, verification evidence and a closing reference for a named issue [[1]]. CODE owns a requested repair and its final REVIEW covers the proposed delivery at the repaired revision.
-- The maintained PR artifact compiles its check waits, fix publication, merge and local update as script states using the optimize pass under [DR-016](016-script-actors-and-optimize-pass.md). Each command uses retained identities as single-quoted literal data and routes by exit status. A wait gives newly registered checks time to appear [[2]]. Publication confirms the remote PR head after pushing [[3]]. The merge specifies the expected head [[4]].
+- One short Coder call identifies the requested operation and destination, names the branch and summarizes the request or issue with its comments. It is told to change nothing. Script states read the entry revision at HEAD ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)), independently verify that HEAD is still there, verify GitHub access, destination and branch conditions, and alone perform checkout for creation [DR-016](016-script-actors.md).
+- PR's Coder identifies the delivery under [DR-122](122-pr-follows-github.md). A new pull request targets the repository default branch, with a summary, verification evidence and a closing reference for a named issue [[1]]. CODE owns a requested repair and its final REVIEW covers the proposed delivery at the repaired revision.
+- The maintained PR artifact runs its check waits, fix publication, merge and local update as script states under [DR-016](016-script-actors.md). Each command uses retained identities as single-quoted literal data and routes by exit status. A wait gives newly registered checks time to appear [[2]]. Publication confirms the remote PR head after pushing [[3]]. The merge specifies the expected head [[4]].
 - Each child supplies its canonical commit, revision, branch or PR identities through its structured result. The typed terminals under [DR-048](048-typed-terminal-outcomes.md) distinguish publication, checks, repair, merge confirmation and local update. PR claims no merge-commit identity or branch deletion.
 - The starter enables BRANCH and PR through their public registries and binds both Coder roles to the existing `dev.coder` player under [DR-032](032-explicit-roles-session-players.md). The package ships both registries, their playbooks and the `/branch` and `/pr` commands.
 

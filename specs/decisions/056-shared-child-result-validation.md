@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted; revised (2026-12-25).
 
 ## Context
 
@@ -19,7 +19,7 @@ The FSM's prohibition on importing a runner concerns runner binding and concrete
 - Supply the actual selected target id; leave child-session correlation to the bridge rather than fabricating a request or identity in the FSM.
 - Catch invalid public data as a nonmatching authored-failure guard; after validation accept only abort, error, or a successful transport carrying a failure terminal.
 - Keep source-owned output predicates, routing, compact evidence and control-error handling separate from public envelope validation.
-- Permit this named pure import without constructing or binding any runtime, actor implementation, host capability or port; the selected Playbook dependency remains part of artifact identity.
+- Permit this named pure import without constructing or binding any runtime, actor implementation or port; the selected Playbook dependency remains part of artifact identity.
 - Include the same generic helper in the optional static-child scaffold, without inferring when a source requires recovery.
 
 ## Consequences

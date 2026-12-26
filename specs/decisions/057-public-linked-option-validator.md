@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted; revised (2026-12-25).
 
 ## Context
 
@@ -17,7 +17,8 @@ A generated required input annotation can also accidentally duplicate per-turn B
 
 Newly linked artifacts expose their existing option snapshot function as public synchronous `validateOptions(value: unknown): PlaybookRuntimeOptions` and bind the same function as `snapshotOptions`.
 Only absent `undefined` normalizes to an empty option slice; required options, exact JSON validation, snapshots and source-authored defaults remain artifact-owned.
-Validation requires no runtime construction or host capabilities.
+Validation requires no runtime construction.
+The controller port of a controller playbook is the one live host object among the options: its shape is checked and its reference kept.
 Entry hosts detect this explicit export, retain their legacy boundary when it is absent, and never infer an option schema from types or runtime versions.
 Boss text already delivered by the entry event is required at construction only when Source independently demands it before that turn; a generated type annotation is not that evidence.
 

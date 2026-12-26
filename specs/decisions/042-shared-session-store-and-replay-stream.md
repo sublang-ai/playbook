@@ -36,10 +36,10 @@ A deliberate facade module shall be published at a semver-stable subpath and sha
 | --- | --- |
 | Module | the default sessions directory, a store opener accepting an explicit directory, and the records-stream version constant |
 | Store | its resolved directory, validated token-free session-summary listing and reading, lease-free stream reading with its observed readable boundary, and lease acquisition |
-| Session summary | exactly the validated manifest's numeric schema version, session id, settled-or-uncertain state, absolute working directory, and update timestamp; never its snapshot, continuation credentials, projections, ledger, recovery data, or retained generations |
+| Session summary | exactly the validated manifest's numeric schema version, session id, settled-or-uncertain state, absolute working directory, and update timestamp; never its snapshot, continuation credentials, projections, recovery data, or retained generations |
 | Lease | its session id and owner token, record appending, stream reading with live writer status, stream status, and release returning the final stream status |
 
-Validators, staging, publication, retirement, effect-ledger writing, and every turn-lifecycle operation — beginning a turn, settling, and discarding — shall stay unexported behind it.
+Validators, staging, publication, retirement, and every turn-lifecycle operation — beginning a turn, settling, and discarding — shall stay unexported behind it.
 The published lease is therefore a narrower handle than the internal one, because exposing the turn lifecycle would freeze the whole session lifecycle as public contract.
 The facade shall validate a canonical manifest through the private reader and then return only a detached frozen session summary, keeping the manifest's evolving internal schema private.
 The facade and both front ends shall use the same private store implementation and validators, so an external consumer's validation is the CLI's own validation by construction rather than by resemblance; the front ends retain their richer private leases, and the facade is not their exclusive access path.
