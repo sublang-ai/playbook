@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assign, createMachine, getInitialSnapshot, type AnyStateMachine } from 'xstate';
 
-import { parseGearsContract } from '../scripts/check-slc-source-gears.mjs';
 import { devMachine } from '../reference/dev/playbooks/dev/dev.playbook/dev.fsm.js';
 import { prMachine } from '../reference/pr/playbooks/pr/pr.playbook/pr.fsm.js';
-import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
+import { stateOf } from '../reference/sdlc/code.playbook/test-support/machine-items.js';
 import type { JsonValue, PlaybookPorts, PlaybookSession } from './runtime.js';
 import { createXStatePlaybookRuntime, RUNTIME_ABI } from './xstate-runtime.js';
 
@@ -23,7 +20,13 @@ type Marker = { type: 'playbook.deliveryMilestone'; params: JsonValue };
 type PrOutcome = 'opened' | 'reportedMerged' | 'fixPublished' | 'merged';
 type DevOutcome = 'branch' | 'plainCode' | 'codeForPR';
 
-const definition = readFileSync(new URL('../slc/gears2fsm.md', import.meta.url), 'utf8');
+const OPENING = stateOf(prMachine, 'pr-1');
+const CHECK_WAIT = stateOf(prMachine, 'pr-2');
+const DIAGNOSIS = stateOf(prMachine, 'pr-40');
+const FIX_PUBLICATION = stateOf(prMachine, 'pr-4');
+const CONFIRMATION = stateOf(prMachine, 'pr-6');
+const LOCAL_UPDATE = stateOf(prMachine, 'pr-7');
+
 const link = readFileSync(new URL('../slc/link.md', import.meta.url), 'utf8');
 const pinNames = [
   'pullRequest', 'pullRequestUrl', 'pullRequestRepository', 'pullRequestBase', 'deliveryBranch', 'publishedHead',
@@ -39,7 +42,7 @@ const turn = () => ({ text: 'Deliver', signal: new AbortController().signal });
 function session(ports: Partial<PlaybookPorts>): PlaybookSession {
   const sessionId = randomUUID();
   return {
-    playbookId: 'pr', sessionId, rootSessionId: sessionId, depth: 0,
+    playbookId: 'pr', sessionId, rootSessionId: sessionId, depth: 0, cwd: scratch,
     ports: {
       callCaptain: unexpected, callJudge: unexpected, callPlayer: unexpected, callPlaybook: unexpected,
       emitStatus: async () => {}, emitTelemetry: async () => {}, ...ports,
@@ -47,23 +50,38 @@ function session(ports: Partial<PlaybookPorts>): PlaybookSession {
   };
 }
 
-let scratch: string;
-let prDelivery: (outcome: PrOutcome) => Marker;
-let devDelivery: (outcome: DevOutcome) => Marker;
-
-beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'compiler-delivery-'));
-  // Use the actual published snippets so a change in generation is visible here.
-  const blocks = [...definition.matchAll(/```ts\n(function (?:pr|dev)Delivery\([\s\S]*?)\n```/g)];
-  expect(blocks).toHaveLength(2);
-  const source = blocks.map((block) => block[1]).join('\n') + '\nexport { prDelivery, devDelivery };';
-  const output = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  });
-  const modulePath = join(scratch, 'published-factories.mjs');
-  await writeFile(modulePath, output.outputText);
-  ({ prDelivery, devDelivery } = await import(pathToFileURL(modulePath).href));
+// What the two compiled workflows declare, in the form slc/gears2fsm.md gives.
+const prMeanings: Record<PrOutcome, string> = {
+  opened: 'PR opening reported and accepted',
+  reportedMerged: 'Merge reported, awaiting confirmation',
+  fixPublished: 'Repaired PR head confirmed',
+  merged: 'Pull request merged',
+};
+// A report is known by the pull request's address; a script confirms all six pins.
+const isReport = (outcome: PrOutcome) => outcome === 'opened' || outcome === 'reportedMerged';
+const prDelivery = (outcome: PrOutcome): Marker => ({
+  type: 'playbook.deliveryMilestone',
+  params: {
+    key: 'pr', meaning: prMeanings[outcome], complete: outcome === 'merged',
+    ...(isReport(outcome)
+      ? { identifiers: [{ name: 'pullRequestUrl', from: 'result', path: ['pullRequestUrl'] }] }
+      : { identifiers: pinNames.map(name => ({ name, from: 'context', path: [name] })), scriptExit: 0 }),
+  },
 });
+const devDelivery = (outcome: DevOutcome): Marker => ({
+  type: 'playbook.deliveryMilestone',
+  params: {
+    ...(outcome === 'branch'
+      ? { key: 'branch', meaning: 'Local branch prepared' }
+      : { key: 'code', meaning: 'Reviewed local work' }),
+    complete: outcome === 'plainCode',
+    identifiers: (outcome === 'branch' ? ['branch', 'baseRevision'] : ['finalEvaluatedRevision'])
+      .map(name => ({ name, from: 'result', path: [name] })),
+  },
+});
+
+let scratch: string;
+beforeAll(async () => { scratch = await mkdtemp(join(tmpdir(), 'compiler-delivery-')); });
 afterAll(async () => { await rm(scratch, { recursive: true, force: true }); });
 
 // Resolve the guard through XState's public implementation map so compilation
@@ -145,22 +163,14 @@ function declarations(machine: typeof devMachine | typeof prMachine) {
 }
 
 describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => {
-  it.each(['pr', 'dev'])('reserves the maintained %s action IDs in order before a clean build', id => {
-    const producer = readFileSync(new URL('../slc/text2gears.md', import.meta.url), 'utf8');
-    const row = producer.split('\n').find(line => line.startsWith('| ' + id.toUpperCase() + ' |'));
-    const gears = readFileSync(new URL(`../reference/${id}/playbooks/${id}/${id}.playbook/${id}.gears.md`, import.meta.url), 'utf8');
-    const actions = parseGearsContract(gears).filter(item => item.prompt.length);
-    expect(row?.match(/[a-z]+-\d+/g)).toEqual(actions.map(item => item.id));
-  });
-
-  it('keeps each PR milestone on its own accepted arm, without a child relay', () => {
+  it('keeps each PR milestone on its accepted opening or successful command, without a child relay', () => {
     const { arms, relays } = declarations(prMachine);
     expect(relays).toEqual([]);
     expect(arms).toEqual(expect.arrayContaining([
-      { state: 'openPullRequest', actor: 'player', outcome: 'opened', target: 'waitForChecks', marker: prDelivery('opened') },
-      { state: 'openPullRequest', actor: 'player', outcome: 'reportedMerged', target: 'mergePullRequest', marker: prDelivery('reportedMerged') },
-      { state: 'publishFix', actor: 'script', outcome: undefined, target: 'waitForFixChecks', marker: prDelivery('fixPublished') },
-      { state: 'mergePullRequest', actor: 'script', outcome: undefined, target: 'updateLocalDefault', marker: prDelivery('merged') },
+      { state: OPENING, actor: 'player', outcome: 'opened', target: CHECK_WAIT, marker: prDelivery('opened') },
+      { state: OPENING, actor: 'player', outcome: 'reportedMerged', target: CONFIRMATION, marker: prDelivery('reportedMerged') },
+      { state: FIX_PUBLICATION, actor: 'script', outcome: undefined, target: CHECK_WAIT, marker: prDelivery('fixPublished') },
+      { state: CONFIRMATION, actor: 'script', outcome: undefined, target: LOCAL_UPDATE, marker: prDelivery('merged') },
     ]));
     expect(arms).toHaveLength(4);
     expect(link).toContain('Do not copy these declarations into the public workflow output');
@@ -168,78 +178,80 @@ describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => 
 
   it('places DEV proof on both branch routes and each clean CODE route and relays only PR', () => {
     const { arms, relays } = declarations(devMachine);
-    expect(relays).toEqual([{ state: 'openPullRequest', delivery: { relay: true }, actor: 'playbook' }]);
+    const [branch, decide, codeAfterDecide, code, headCheck, pr] = ['dev-5', 'dev-3', 'dev-4', 'dev-2', 'dev-53', 'dev-6']
+      .map(item => stateOf(devMachine, item));
+    expect(relays).toEqual([{ state: pr, delivery: { relay: true }, actor: 'playbook' }]);
     expect(arms).toEqual([
-      { state: 'createBranch', actor: 'playbook', outcome: 'branchSucceededForCode', target: 'callCode', marker: devDelivery('branch') },
-      { state: 'createBranch', actor: 'playbook', outcome: 'branchSucceededForDecide', target: 'callDecide', marker: devDelivery('branch') },
-      ...['callCode', 'callCodeAfterDecide'].flatMap(state => [
-        { state, actor: 'playbook', outcome: 'codeSucceededOnPullRequestPath', target: 'openPullRequest', marker: devDelivery('codeForPR') },
-        { state, actor: 'playbook', outcome: 'codeSucceededOnPlainPath', target: 'done', marker: devDelivery('plainCode') },
+      { state: branch, actor: 'playbook', outcome: 'branchedForCode', target: code, marker: devDelivery('branch') },
+      { state: branch, actor: 'playbook', outcome: 'branchedForDecide', target: decide, marker: devDelivery('branch') },
+      ...[codeAfterDecide, code].flatMap(state => [
+        { state, actor: 'playbook', outcome: 'codedOnPlainPath', target: 'done', marker: devDelivery('plainCode') },
+        { state, actor: 'playbook', outcome: 'codedOnPullRequestPath', target: headCheck, marker: devDelivery('codeForPR') },
       ]),
     ]);
   });
 
   it('declares the exact PR outcome authorities, including report-only confirmation', () => {
-    const presentation = { fields: { coderOutput: 'presentation' }, repositoryDisposition: 'unchanged' };
-    const question = { fields: { question: 'presentation' }, repositoryDisposition: 'unchanged' };
+    const presentation = { fields: { coderOutput: 'presentation' } };
+    const question = { fields: { question: 'presentation' } };
     const fields = {
       pullRequest: 'semantic', pullRequestUrl: 'semantic', pullRequestRepository: 'semantic',
-      pullRequestBase: 'semantic', deliveryBranch: 'semantic', publishedHead: 'effect', coderOutput: 'presentation',
+      pullRequestBase: 'semantic', deliveryBranch: 'semantic', coderOutput: 'presentation',
     };
     expect(linkedAuthority()).toEqual({ governedPlayerStates: {
-      openPullRequest: {
-        opened: { fields: { ...fields, mergePolicy: 'semantic' }, repositoryDisposition: 'unchanged' },
-        reportedMerged: { fields, repositoryDisposition: 'unchanged' },
+      [OPENING]: {
+        opened: { fields: { ...fields, mergePolicy: 'semantic' } },
+        reportedMerged: { fields },
         notPublished: presentation, needsBossReply: question,
       },
-      diagnoseChecks: {
+      [DIAGNOSIS]: {
         reportedMerged: presentation, actionable: presentation, waitAgain: presentation,
         blocked: presentation, needsBossReply: question,
       },
     } });
   });
 
-  it('accepts opening proof only on its own validated outcome and route', () => {
-    const context = getInitialSnapshot(prMachine, {}).context;
-    const delivery = { ...pins, publishedHead: 'a'.repeat(40), coderOutput: 'Observed delivery.' };
+  it('establishes the opening proof on a validated report alone', () => {
+    const context = { ...getInitialSnapshot(prMachine, {}).context, callerInput: 'Deliver', publishedHead: 'a'.repeat(40) };
+    const delivery = { ...pins, coderOutput: 'Observed delivery.' };
     for (const outcome of ['opened', 'reportedMerged'] as const) {
       const output = { ...delivery, guard: outcome, ...(outcome === 'opened' ? { mergePolicy: 'repository' } : {}) };
+      const target = outcome === 'opened' ? CHECK_WAIT : CONFIRMATION;
       for (const pullRequest of [108, '108', '00108']) {
-        const arm = selectedArm(prMachine, 'openPullRequest', context, { ...output, pullRequest });
-        const target = outcome === 'opened' ? 'waitForChecks' : 'mergePullRequest';
+        const arm = selectedArm(prMachine, OPENING, context, { ...output, pullRequest });
         expect(targetId(arm.target)).toBe(target);
         expect([arm.actions].flat()[0]).toEqual({ type: 'playbook.acceptedOutcome', params: {
-          source: 'openPullRequest', target, acceptedOutcome: outcome,
+          source: OPENING, target, acceptedOutcome: outcome,
         } });
         expect([arm.actions].flat().at(-1)).toEqual(prDelivery(outcome));
       }
       const invalid = [
         ...[0, -1, 1.5, 2147483648, true, '#108'].map(pullRequest => ({ ...output, pullRequest })),
-        ...['pullRequestUrl', 'pullRequestRepository', 'pullRequestBase', 'deliveryBranch', 'publishedHead', 'coderOutput']
+        ...['pullRequestUrl', 'pullRequestRepository', 'pullRequestBase', 'deliveryBranch', 'coderOutput']
           .map(field => ({ ...output, [field]: '' })),
         ...(outcome === 'opened' ? [{ ...output, mergePolicy: 'auto' }] : []),
       ];
       for (const result of invalid) {
-        const arm = selectedArm(prMachine, 'openPullRequest', context, result);
-        expect([arm?.actions].flat().some(action => action?.type === 'playbook.deliveryMilestone')).toBe(false);
+        expect(targetId(selectedArm(prMachine, OPENING, context, result).target)).toBe('failed');
       }
     }
   });
 
   it('requires the exact successful script result and zero exit at each script proof point', () => {
     const context = { ...getInitialSnapshot(prMachine, {}).context, ...pins,
-      publishedHead: 'a'.repeat(40), candidateHead: 'b'.repeat(40) };
-    for (const [state, outcome, target] of [
-      ['publishFix', 'fixPublished', 'waitForFixChecks'],
-      ['mergePullRequest', 'merged', 'updateLocalDefault'],
-    ]) {
+      callerInput: 'Deliver', openingReport: 'Observed delivery.', openingOutcome: 'opened', mergePolicy: 'repository',
+      originalEvaluatedRevision: 'a'.repeat(40), publishedHead: 'a'.repeat(40), diagnosis: 'Repair it.', reviewedFixHead: 'b'.repeat(40) };
+    for (const [state, result, outcome, target] of [
+      [FIX_PUBLICATION, 'fixPublished', 'fixPublished', CHECK_WAIT],
+      [CONFIRMATION, 'merged', 'merged', LOCAL_UPDATE],
+    ] as const) {
       for (const [guard, exitStatus, accepted] of [
-        [outcome, 0, true], [outcome, 1, false], [outcome, -1, false],
-        [outcome, undefined, false], [outcome, '0', false], ['unrecognized', 0, false],
+        [result, 0, true], [result, 1, false], [result, -1, false],
+        [result, undefined, false], [result, '0', false], ['unrecognized', 0, false],
       ] as const) {
-        const arm = selectedArm(prMachine, state!, context, { guard, exitStatus });
+        const arm = selectedArm(prMachine, state, context, { guard, exitStatus });
         const markers = [arm?.actions].flat().filter(action => action?.type === 'playbook.deliveryMilestone');
-        expect(markers, `${state}: ${guard}/${exitStatus}`).toEqual(accepted ? [prDelivery(outcome as PrOutcome)] : []);
+        expect(markers, `${state}: ${guard}/${exitStatus}`).toEqual(accepted ? [prDelivery(outcome)] : []);
         if (accepted) expect(targetId(arm.target)).toBe(target);
       }
     }
@@ -254,21 +266,16 @@ describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => 
     { outcome: 'reportedMerged', exit: 1 },
     { outcome: 'reportedMerged', exit: 0 },
   ] as const)('captures $outcome proof with confirmation exit $exit', async ({ outcome, exit }) => {
-    const repo = await mkdtemp(join(scratch, 'repo-'));
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-    git('init', '-q');
-    git('-c', 'commit.gpgsign=false', '-c', 'user.name=Compiler Delivery',
-      '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'baseline');
-    const expectedPins = { ...pins, publishedHead: git('rev-parse', 'HEAD') };
+    const expectedPins = { ...pins, publishedHead: 'a'.repeat(40) };
     const fields = {
       pullRequest: 'semantic', pullRequestUrl: 'semantic', pullRequestRepository: 'semantic',
-      pullRequestBase: 'semantic', deliveryBranch: 'semantic', publishedHead: 'effect',
+      pullRequestBase: 'semantic', deliveryBranch: 'semantic', publishedHead: 'semantic',
       coderOutput: 'presentation',
     } as const;
     const opening = {
-      opened: { fields: { ...fields, mergePolicy: 'semantic' }, repositoryDisposition: 'unchanged' },
-      reportedMerged: { fields, repositoryDisposition: 'unchanged' },
-      notPublished: { fields: { coderOutput: 'presentation' }, repositoryDisposition: 'unchanged' },
+      opened: { fields: { ...fields, mergePolicy: 'semantic' } },
+      reportedMerged: { fields },
+      notPublished: { fields: { coderOutput: 'presentation' } },
     } as const;
     const result = Object.fromEntries(Object.entries(opening).map(([name, { fields }]) => [
       name, name + '. Output shall include ' + Object.keys(fields).map(field =>
@@ -314,7 +321,7 @@ describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => 
           meta: meta('mergePullRequest'), tags: ['playbook.busy'],
           invoke: {
             src: 'script',
-            input: { stateId: 'mergePullRequest', sourceItem: 'pr-6', command: 'exit ' + exit,
+            input: { stateId: 'mergePullRequest', sourceItem: 'pr-6', command: 'exit ' + exit, values: {},
               result: { merged: 'Zero exit.', refused: 'Nonzero exit.' } },
             onDone: [
               { guard: ({ event }) => event.output.guard === 'merged' && event.output.exitStatus === 0,
@@ -328,23 +335,22 @@ describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => 
         unconfirmed: { meta: meta('unconfirmed'), type: 'final' },
       },
     }, { actions: { 'playbook.deliveryMilestone': (_args, _params: JsonValue) => {}, 'playbook.acceptedOutcome': () => {} } });
-    const hostCapabilities = await createWorktreeHostCapabilities({ cwd: repo, playbookId: 'pr', requiredRoleIds: ['coder'] });
     const runtime = createXStatePlaybookRuntime(machine, {
-      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
       snapshotOptions: () => ({}),
       entryEvent: { type: 'START', textField: 'task' },
       classifyBossText: async () => ({ type: 'VERIFY' }),
       roleStates: { openPullRequest: { role: 'coder', label: 'openPullRequest' } },
       outcomeAuthority: { governedPlayerStates: { openPullRequest: opening } },
-    })({ configuredOptions: {}, hostCapabilities });
-    const accepted = outcome === 'notPublished' ? {} : outcome === 'opened' ? { ...pins, mergePolicy: 'merge' } : pins;
+    })({});
+    const accepted = outcome === 'notPublished' ? {} : outcome === 'opened' ? { ...expectedPins, mergePolicy: 'merge' } : expectedPins;
     await runtime.init(session({
       callPlayer: async () => ({ status: 'ok', finalText: 'The pull request merged.' }),
       callJudge: async () => JSON.stringify({ guard: outcome, ...accepted }),
     }));
-    const milestone = (meaning: string, complete: boolean) => [{
+    const milestone = (meaning: string, complete: boolean, names: readonly (typeof pinNames)[number][] = pinNames) => [{
       key: 'pr/pr', meaning, complete,
-      identifiers: pinNames.map(name => ({ name, value: expectedPins[name] })),
+      identifiers: names.map(name => ({ name, value: expectedPins[name] })),
     }];
     try {
       let run = await runtime.handleBossInput(turn());
@@ -354,15 +360,14 @@ describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => 
         expect(proof()).toEqual([]);
         return;
       }
-      const partial = milestone(outcome === 'reportedMerged'
-        ? 'Merge reported, awaiting confirmation' : 'PR opening reported and accepted', false);
+      const partial = milestone(prMeanings[outcome], false, ['pullRequestUrl']);
       if (outcome === 'opened') {
         expect(run.state.stateId).toBe('waitForChecks');
         expect(proof()).toEqual(partial);
         run = await runtime.handleBossInput({ ...turn(), text: 'Verify' });
       }
       expect(run.state.stateId).toBe(exit ? 'unconfirmed' : 'confirmed');
-      expect(proof()).toEqual(exit ? partial : milestone('Pull request merged', true));
+      expect(proof()).toEqual(exit ? partial : milestone(prMeanings.merged, true));
     } finally { await runtime.dispose(); }
   });
 });

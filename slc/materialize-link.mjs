@@ -71,7 +71,7 @@ export class UnsupportedLinkProfile extends Error {
 
 const SCHEMA = 'sublang.playbook.link.v1';
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const RESERVED_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'hostCapabilities']);
+const RESERVED_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const DESCRIPTOR_KEYS = [
   'schema', 'profile', 'machineExport', 'label', 'options', 'inputMapping',
   'entryEvent', 'bossEvents', 'outcomeAuthority', 'placeholderFields',
@@ -166,7 +166,7 @@ function validateDescriptor(value, engine) {
     if (!Object.hasOwn(descriptor.options, option)) throw new TypeError(`inputMapping.${key} names undeclared option ${option}`);
   }
   for (const key of Object.keys(descriptor.options)) {
-    if (key !== 'cwd' && !Object.values(descriptor.inputMapping).includes(key)) {
+    if (!Object.values(descriptor.inputMapping).includes(key)) {
       throw new UnsupportedLinkProfile(`option ${key} needs a strategy outside the input-mapping profile`);
     }
   }
@@ -201,13 +201,10 @@ function validateDescriptor(value, engine) {
     record(outcomes, `outcomeAuthority.${state}`);
     for (const [outcome, declaration] of Object.entries(outcomes)) {
       nonempty(outcome, 'outcome');
-      record(declaration, `outcomeAuthority.${state}.${outcome}`, ['fields', 'repositoryDisposition'], ['fields', 'repositoryDisposition']);
+      record(declaration, `outcomeAuthority.${state}.${outcome}`, ['fields'], ['fields']);
       record(declaration.fields, `outcomeAuthority.${state}.${outcome}.fields`);
       for (const authority of Object.values(declaration.fields)) {
-        if (!['presentation', 'semantic', 'effect', 'runtime'].includes(authority)) throw new TypeError(`outcomeAuthority.${state}.${outcome} has an unknown field authority`);
-      }
-      if (!['unchanged', 'one-descendant-commit', 'deferred'].includes(declaration.repositoryDisposition)) {
-        throw new TypeError(`outcomeAuthority.${state}.${outcome} has an unknown repository disposition`);
+        if (!['presentation', 'semantic'].includes(authority)) throw new TypeError(`outcomeAuthority.${state}.${outcome} has an unknown field authority`);
       }
     }
   }
@@ -238,7 +235,6 @@ function inspectMachine(machine, engine, labelled = false) {
   if (config.type === 'parallel' || config.invoke) throw new UnsupportedLinkProfile('a parallel machine root or root invocation requires ordinary linking');
   const descriptions = engine.stateDescriptionsFromMachine(machine);
   const roleStates = Object.create(null);
-  let hasScript = false;
   const children = (value) => value && typeof value === 'object' ? Object.entries(value) : [];
   const inspectState = (key, state) => {
     if (RESERVED_KEYS.has(key)) throw new UnsupportedLinkProfile(`state ${key} requires ordinary linking`);
@@ -247,8 +243,7 @@ function inspectMachine(machine, engine, labelled = false) {
     if (invokes.length > 1) throw new UnsupportedLinkProfile(`state ${key} has multiple actors`);
     for (const invoke of invokes) {
       if (!(labelled ? ['player', 'script', 'playbook'] : ['player', 'script']).includes(invoke.src)) throw new UnsupportedLinkProfile(`state ${key} actor ${String(invoke.src)} requires ordinary linking`);
-      if (invoke.src === 'script') hasScript = true;
-      else if (invoke.src === 'player') {
+      if (invoke.src === 'player') {
         // The engine keys a player state by its stable playbook id, which a
         // parallel region's leaf carries distinct from its local key.
         const stateId = typeof state.meta?.playbook?.stateId === 'string' ? state.meta.playbook.stateId
@@ -276,7 +271,7 @@ function inspectMachine(machine, engine, labelled = false) {
     }
     inspectState(key, state);
   }
-  return { roleStates, hasScript };
+  return roleStates;
 }
 
 function snapshotPrimitiveOptions(value, options, engine, label) {
@@ -297,15 +292,15 @@ export function materializeLink({ machine, descriptor: value, fsmSpecifier, engi
   for (const method of ['snapshotJsonValue', 'stateDescriptionsFromMachine', 'createXStatePlaybookRuntime', 'defaultComposePlayerPrompt']) {
     if (typeof engine?.[method] !== 'function') throw new TypeError(`installed shared engine is missing ${method}`);
   }
-  if (!engine.SUPPORTED_ARTIFACT_SCHEMAS?.includes(3) || !Number.isInteger(engine.RUNTIME_ABI)) {
-    throw new TypeError('installed shared engine does not declare schema 3 and a literal ABI');
+  if (!engine.SUPPORTED_ARTIFACT_SCHEMAS?.includes(4) || !Number.isInteger(engine.RUNTIME_ABI)) {
+    throw new TypeError('installed shared engine does not declare schema 4 and a literal ABI');
   }
   if (typeof fsmSpecifier !== 'string' || !/^(?:\.\/|\.\.\/)/.test(fsmSpecifier) || !/\.(?:ts|js)$/.test(fsmSpecifier) || /[\r\n]/.test(fsmSpecifier)) {
     throw new TypeError('FSM import must be an extension-bearing relative .ts or .js specifier');
   }
   const descriptor = validateDescriptor(value, engine);
   const labelledPlayer = descriptor.profile === 'flat-labelled-relays';
-  const { roleStates, hasScript } = inspectMachine(machine, engine, labelledPlayer);
+  const roleStates = inspectMachine(machine, engine, labelledPlayer);
   if (labelledPlayer) {
     const roles = new Set(Object.values(roleStates).map((state) => state.role));
     if (!roles.size) throw new UnsupportedLinkProfile('labelled profile requires a delegated player');
@@ -313,19 +308,13 @@ export function materializeLink({ machine, descriptor: value, fsmSpecifier, engi
       if (!roles.has(role)) throw new TypeError(`identity placeholder names undeclared role ${role}`);
     }
   }
-  const options = { ...descriptor.options };
-  if (hasScript) {
-    if (options.cwd && (options.cwd.type !== 'string' || options.cwd.required)) {
-      throw new UnsupportedLinkProfile('script cwd must be an optional string');
-    }
-    options.cwd = { type: 'string', required: false };
-  }
+  const { options } = descriptor;
   for (const state of descriptor.resumableStateIds) {
     if (!Object.hasOwn(roleStates, state)) throw new TypeError(`resumableStateIds contains non-player state ${state}`);
   }
   const spec = {
     label: descriptor.label,
-    compat: { artifactSchema: 3, runtimeAbi: engine.RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: engine.RUNTIME_ABI },
     snapshotOptions: (value) => snapshotPrimitiveOptions(value, options, engine, descriptor.label),
     machineInput: (options) => Object.fromEntries(Object.entries(descriptor.inputMapping)
       .filter(([, key]) => options[key] !== undefined).map(([field, key]) => [field, options[key]])),
@@ -362,9 +351,8 @@ ${fsmImport}
 ${labelledPlayer ? `import type { ${descriptor.playerInputExport} as SourcePlayerInput } from ${JSON.stringify(fsmSpecifier)};\n` : ''}import {
   createXStatePlaybookRuntime, snapshotJsonValue,${labelledPlayer ? '\n  composePlayerContinuation, type XStatePromptIdentity,' : hasPlayer ? '\n  defaultComposePlayerPrompt,' : ''}
   ${hasPlayer ? 'type PlaybookPlayerInput,' : ''}
-  type XStatePlaybookRuntimeConstruction,
   type XStatePlaybookRuntimeFactory,
-  type XStatePlaybookRuntimeSpecV3,
+  type XStatePlaybookRuntimeSpec,
 } from '@sublang/playbook/xstate-runtime';
 export type {
   ${CONTRACT_TYPES.join(',\n  ')},
@@ -373,9 +361,6 @@ export type {
 export interface PlaybookRuntimeOptions {
 ${Object.entries(options).map(([key, value]) => `  readonly ${JSON.stringify(key)}${value.required ? '' : '?'}: ${value.type};`).join('\n')}
 }
-export type PlaybookHostCapabilities = XStatePlaybookRuntimeConstruction<
-  PlaybookRuntimeOptions, { readonly authority: object }
->['hostCapabilities'];
 
 const OPTION_SCHEMA = ${json(options)} as const;
 const INPUT_MAPPING = ${json(descriptor.inputMapping)} as const;
@@ -410,7 +395,7 @@ ${quotedPlayer || labelledPlayer ? '  composePlayerPrompt,\n' : ''}  ...${json(d
   verbatimPayloadFields: VERBATIM_PAYLOAD_FIELDS,
   resumableStateIds: RESUMABLE_STATE_IDS,
   unfinishedFinalStateIds: UNFINISHED_FINAL_STATE_IDS,
-} satisfies XStatePlaybookRuntimeSpecV3<PlaybookRuntimeOptions>;
+} satisfies XStatePlaybookRuntimeSpec<PlaybookRuntimeOptions>;
 
 export const _internal = {
   ${quotedPlayer || labelledPlayer ? 'composePlayerPrompt,\n  ' : hasPlayer ? `composePlayerPrompt: (input: PlaybookPlayerInput, _identity?: unknown${hasContinuationMode ? ', resuming = false' : ''}) =>
@@ -418,9 +403,8 @@ export const _internal = {
   UNFINISHED_FINAL_STATE_IDS,
   VERBATIM_PAYLOAD_FIELDS,
 };
-const createPlaybookRuntime: XStatePlaybookRuntimeFactory<
-  XStatePlaybookRuntimeConstruction<PlaybookRuntimeOptions, PlaybookHostCapabilities>, 3
-> = createXStatePlaybookRuntime<PlaybookRuntimeOptions, PlaybookHostCapabilities>(machine, runtimeSpec);
+const createPlaybookRuntime: XStatePlaybookRuntimeFactory<PlaybookRuntimeOptions, 4> =
+  createXStatePlaybookRuntime<PlaybookRuntimeOptions>(machine, runtimeSpec);
 export default createPlaybookRuntime;
 `;
 }

@@ -13,6 +13,7 @@ import { _internal as reviewInternal } from '../reference/review/playbooks/revie
 import {
   checkLinkedVerbatimContract,
   checkSourceGearsContract,
+  gearsMilestones,
   parseGearsContract,
   sourcePromptFragments,
   verbatimFieldsFromGears,
@@ -110,7 +111,7 @@ const linkedWorkflows = [
     // `coderProposal` stays verbatim beside the other consumed payloads.
     expectedFields: ['coderProposal', 'reviewerProposal', 'coderOutput'],
     unfinishedFinalStateIds: decideInternal.UNFINISHED_FINAL_STATE_IDS,
-    expectedUnfinishedFinalStateIds: ['reportedReviewFailure'],
+    expectedUnfinishedFinalStateIds: ['reviewFailed'],
   },
   {
     id: 'DEV',
@@ -122,7 +123,7 @@ const linkedWorkflows = [
     linkedFields: devInternal.VERBATIM_PAYLOAD_FIELDS,
     expectedFields: ['planningResult'],
     unfinishedFinalStateIds: devInternal.UNFINISHED_FINAL_STATE_IDS,
-    expectedUnfinishedFinalStateIds: ['reportedChildFailure'],
+    expectedUnfinishedFinalStateIds: ['stopped'],
   },
   {
     id: 'BRANCH',
@@ -134,7 +135,7 @@ const linkedWorkflows = [
     linkedFields: branchInternal.VERBATIM_PAYLOAD_FIELDS,
     expectedFields: ['coderOutput'],
     unfinishedFinalStateIds: branchInternal.UNFINISHED_FINAL_STATE_IDS,
-    expectedUnfinishedFinalStateIds: ['refused', 'checksRefused', 'checkoutUnconfirmed'],
+    expectedUnfinishedFinalStateIds: [],
   },
   {
     id: 'PR',
@@ -170,6 +171,39 @@ describe('SLC Source -> GEARS prompt contract', () => {
     },
   );
 
+  // delivered-runs-6: no check settles which outcome Source means, so each was read there. Read a changed one again
+  // before changing it here. The runs that show the machines hold to them are the playbooks' own suites.
+  it.each([
+    ['branch', []],
+    ['code', [
+      'code-3 a valid result [[code-18](#code-18)] whose verdict is `clean`: complete code, Reviewed work committed',
+      'code-3 a valid result [[code-18](#code-18)] whose verdict is `ready-with-findings`: complete code, Work committed, review findings remain',
+    ]],
+    ['decide', [
+      'decide-4 a valid assessment [[decide-32](#decide-32)] whose verdict is `clean`: complete decide, Reviewed decision committed',
+      'decide-4 a valid assessment [[decide-32](#decide-32)] whose verdict is `ready-with-findings`: complete decide, Decision committed, review findings remain',
+    ]],
+    ['dev', [
+      'dev-5 a successful `branch` result [[dev-35](#dev-35)]: partial branch, Local branch prepared',
+      'dev-2 clean, verified CODE success [[dev-35](#dev-35)] on a plain path: complete code, Reviewed local work',
+      'dev-4 clean, verified CODE success [[dev-35](#dev-35)] on a plain path: complete code, Reviewed local work',
+      'dev-2 clean, verified CODE success [[dev-35](#dev-35)] on a PR path: partial code, Reviewed local work',
+      'dev-4 clean, verified CODE success [[dev-35](#dev-35)] on a PR path: partial code, Reviewed local work',
+    ]],
+    ['inspect', []],
+    ['pr', [
+      'pr-1 `opened`: partial pr, PR opening reported and accepted',
+      'pr-1 `reportedMerged`: partial pr, Merge reported, awaiting confirmation',
+      'pr-4 `fixPublished`: partial pr, Repaired PR head confirmed',
+      'pr-6 `merged`: complete pr, Pull request merged',
+    ]],
+    ['review', []],
+  ])('%s states each milestone on the outcome its Source means', (id, expected) => {
+    const gears = readFileSync(new URL(`../reference/${id}/playbooks/${id}/${id}.playbook/${id}.gears.md`, import.meta.url), 'utf8');
+    expect(gearsMilestones(gears).milestones.map(({ source, ending, complete, key, meaning }) =>
+      `${source} ${ending}: ${complete ? 'complete' : 'partial'} ${key}, ${meaning}`)).toEqual(expected);
+  });
+
   it.each(linkedWorkflows)(
     '$id declares its exact unfinished root final states',
     ({ unfinishedFinalStateIds, expectedUnfinishedFinalStateIds }) => {
@@ -179,12 +213,30 @@ describe('SLC Source -> GEARS prompt contract', () => {
     },
   );
 
-  it('names only the workflow itself and its outgoing calls in Sources, rendered prompts and public descriptions (playbook-67)', async () => {
+  it('names as unfinished only final states of its own machine, each a failure', async () => {
+    const directory = new URL('../reference/', import.meta.url);
+    const bundles = [
+      ...readdirSync(directory).filter(id => existsSync(new URL(`${id}/meta.yaml`, directory)))
+        .map(id => [id, `${id}/playbooks/${id}/${id}.playbook/`] as const),
+      ['captain', 'sdlc/captain.playbook/'] as const,
+    ];
+    expect(bundles).toHaveLength(8);
+    for (const [id, bundle] of bundles) {
+      const { _internal } = await import(new URL(`${bundle}${id}.playbook.js`, directory).href);
+      const { [`${id}Machine`]: machine } = await import(new URL(`${bundle}${id}.fsm.js`, directory).href);
+      for (const stateId of _internal.UNFINISHED_FINAL_STATE_IDS) {
+        expect(machine.config.states[stateId], `${id}: ${stateId}`).toMatchObject({
+          type: 'final', meta: { playbook: { terminal: 'failure' } },
+        });
+      }
+    }
+  });
+
+  it('names only the workflow itself and its outgoing calls in Sources, rendered prompts and registry intents (playbook-67)', async () => {
     const directory = new URL('../reference/', import.meta.url);
     const packages = readdirSync(directory).filter(id => existsSync(new URL(`${id}/meta.yaml`, directory)));
     expect(packages).toEqual(['branch', 'code', 'decide', 'dev', 'inspect', 'pr', 'review']);
     const ids = [...packages, 'captain', 'doc'];
-    const catalog = JSON.parse(readFileSync(new URL('../slc/workflow-contracts.json', import.meta.url), 'utf8'));
     for (const id of ids) {
       const home = new URL(packages.includes(id) ? `${id}/playbooks/${id}/` : 'sdlc/', directory);
       const source = readFileSync(new URL(`${id}.md`, home), 'utf8');
@@ -197,7 +249,7 @@ describe('SLC Source -> GEARS prompt contract', () => {
         for (const call of gears.matchAll(/Captain shall call playbook `([a-z-]+)`/g)) allowed.add(call[1]);
         const { default: registry } = await import(new URL(`${id}.registry.js`, bundle).href);
         const { _internal } = await import(new URL(`${id}.playbook.js`, bundle).href);
-        surfaces.push(registry.intent, JSON.stringify(catalog.workflows[id] ?? {}));
+        surfaces.push(registry.intent);
         for (const item of parseGearsContract(gears)) {
           if (!item.delegated || !item.player) continue;
           surfaces.push(_internal.composePlayerPrompt({
@@ -329,8 +381,7 @@ After planning, Captain shall prompt Coder:
     const gears = (acting: string, lines: string) =>
       `### PR-3\n\nWhen the checks fail, Captain shall call playbook \`code\`:\n\n> > Pull request: <pull-request-url>\n\n### PR-4\n\n${acting}\n\n${lines}\n\n${results}\n`;
 
-    // Before the optimize pass the item is Captain's own work; after it, a
-    // script. Both carry the Source's line, so neither owes a quote marker.
+    // The item carries the Source's line, so it owes no quote marker.
     expect(
       checkSourceGearsContract(
         source,
@@ -338,12 +389,6 @@ After planning, Captain shall prompt Coder:
           'When `code` succeeds, Captain shall publish the fix by running exactly the following command:',
           command,
         ),
-      ),
-    ).toEqual([]);
-    expect(
-      checkSourceGearsContract(
-        source,
-        gears('When `code` succeeds, Captain shall run:', command),
       ),
     ).toEqual([]);
 
