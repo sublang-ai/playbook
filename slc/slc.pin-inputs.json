@@ -1,13 +1,10 @@
 {
   "schema": "sublang.slc.pin-inputs.v1",
   "closures": {
-    "text2gears": [
-      "workflow-contracts.json"
-    ],
+    "text2gears": [],
     "gears2fsm": [
       "text2gears.md",
-      "link.md",
-      "workflow-contracts.json"
+      "link.md"
     ],
     "prefix": [
       "prefix-prompts.mjs"
@@ -15,9 +12,7 @@
     "link": [
       "text2gears.md",
       "gears2fsm.md",
-      "optimize.md",
-      "materialize-link.mjs",
-      "workflow-contracts.json"
+      "materialize-link.mjs"
     ]
   }
 }

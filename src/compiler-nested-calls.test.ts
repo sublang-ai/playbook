@@ -91,20 +91,20 @@ it('joins the paths that share one nested call in one item, as the maintained DE
     });
   const actions = sections.filter((item) => /\bCaptain shall\b/.test(item.statement));
   expect(actions.map((item) => item.id)).toEqual([
-    'dev-1', 'dev-2', 'dev-3', 'dev-4', 'dev-5', 'dev-6',
+    'dev-1', 'dev-5', 'dev-3', 'dev-4', 'dev-2', 'dev-53', 'dev-6',
   ]);
   const statement = (id: string): string =>
     actions.find((item) => item.id === id)?.statement ?? '';
   // dev-2 (`code`), dev-3 (`decide`), and dev-5 (`branch`) each list both
   // paths that enter the call in one `When` clause.
   expect(statement('dev-2')).toBe(
-    'When Analyst chooses the code path [[dev-1](#dev-1)] or `branch` succeeds on the code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `code`:',
+    'When Analyst\'s planning result is code [[dev-1](#dev-1)] or `branch` succeeds on the code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `code`:',
   );
   expect(statement('dev-3')).toBe(
-    'When Analyst chooses the decide then code path [[dev-1](#dev-1)] or `branch` succeeds on the decide then code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `decide`:',
+    'When Analyst\'s planning result is decide then code [[dev-1](#dev-1)] or `branch` succeeds on the decide then code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `decide`:',
   );
   expect(statement('dev-5')).toBe(
-    'When Analyst chooses the code via pull request path or the decide then code via pull request path [[dev-1](#dev-1)], Captain shall call playbook `branch`:',
+    'When Analyst\'s planning result is code via pull request or decide then code via pull request [[dev-1](#dev-1)], Captain shall call playbook `branch`:',
   );
   // Each path's continuation is a requirement item citing the call, never
   // prose on the call item itself.
@@ -139,6 +139,20 @@ it('keeps every maintained nested-call target immediately before its colon', () 
     'utf8',
   );
   expect(code).toContain(
-    '`code` shall call `review` [[code-3](#code-3)] once over the requested scope, including every `code`-owned commit of this run [[code-19](#code-19)], oldest first.',
+    '`code` shall call `review` [[code-3](#code-3)] once, after the direct phase or the final IR-task phase [[code-1](#code-1)] [[code-2](#code-2)], over the checked work [[code-40](#code-40)].',
   );
+});
+
+it('has a caller read a child by the names its own GEARS states, with no catalog of interfaces (compiler-nested-calls-6)', () => {
+  const definition = gears2fsm.replace(/\s+/g, ' ');
+  expect(definition).toContain(
+    'A caller reads a called playbook\'s output only by the property names and values its own GEARS states; where it names none for a value it needs, use the host\'s source-clarification protocol, never an invented name.',
+  );
+  const slc = new URL('../slc/', import.meta.url);
+  const { closures } = JSON.parse(readFileSync(new URL('slc.pin-inputs.json', slc), 'utf8')) as { closures: Record<string, string[]> };
+  const inputs = new Set(['text2gears.md', 'gears2fsm.md', 'prefix.md', 'link.md', ...Object.values(closures).flat()]);
+  for (const file of inputs) {
+    const text = readFileSync(new URL(file, slc), 'utf8');
+    expect(text, file).not.toMatch(/workflow[- ]contracts|literalTargetBindings/);
+  }
 });

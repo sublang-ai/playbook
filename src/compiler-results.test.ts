@@ -12,12 +12,13 @@ import { decideMachine } from "../reference/decide/playbooks/decide/decide.playb
 import { devMachine } from "../reference/dev/playbooks/dev/dev.playbook/dev.fsm.js";
 import { branchMachine } from "../reference/branch/playbooks/branch/branch.playbook/branch.fsm.js";
 import { prMachine } from "../reference/pr/playbooks/pr/pr.playbook/pr.fsm.js";
+import { captainMachine } from "../reference/sdlc/captain.playbook/captain.fsm.js";
 import { inspectMachine } from "../reference/inspect/playbooks/inspect/inspect.playbook/inspect.fsm.js";
 import { defaultExtractRequiredFields } from "./xstate-playbook-runtime.js";
 import {
+  checkSourceGearsContract,
   gearsItemBodies,
   parseGearsContract,
-  sourcePromptFragments,
 } from "../scripts/check-slc-source-gears.mjs";
 
 const referenceGearsFiles = (
@@ -70,13 +71,6 @@ it.each(referenceGearsFiles.filter(path => !path.includes("/captain.playbook/"))
 );
 
 const compiler = process.env.PLAYBOOK_EXPERIMENT_COMPILER;
-const guidance = readFileSync(
-  new URL(
-    "../scripts/experiments/results-boundary-guidance.md",
-    import.meta.url,
-  ),
-  "utf8",
-);
 const condition = "The selected evidence remains immutable.";
 const acting =
   "When a request arrives, Captain shall inspect it:\n\n> Inspect the supplied evidence.";
@@ -87,7 +81,7 @@ it("keeps retained result copies derived while preserving exhaustive producer fi
   const definition = readFileSync(new URL("../slc/text2gears.md", import.meta.url), "utf8")
     .replace(/\s+/g, " ");
   expect(definition).toContain(
-    "When the Source explicitly retains a copy of a result under a different context name for a later input, that copy is derived. Declare the original property exactly once on each producing outcome, including receipt-owned properties. State the assignment to the retained name as a requirement citing the producer. Never add the copy as a second result field. Preserve a Source-declared exhaustive field set even when later placeholders name copies, selected values or history built from those fields.",
+    "When the Source explicitly retains a copy of a result under a different context name for a later input, that copy is derived. Declare the original property exactly once on each producing outcome. State the assignment to the retained name as a requirement citing the producer. Never add the copy as a second result field. Preserve a Source-declared exhaustive field set even when later placeholders name copies, selected values or history built from those fields.",
   );
   const source = readFileSync(new URL("../reference/pr/playbooks/pr/pr.md", import.meta.url), "utf8");
   expect(source).toContain("The following opening outcome fields are exhaustive.");
@@ -96,7 +90,7 @@ it("keeps retained result copies derived while preserving exhaustive producer fi
   const gears = readFileSync(new URL("../reference/pr/playbooks/pr/pr.playbook/pr.gears.md", import.meta.url), "utf8");
   const actions = parseGearsContract(gears);
   const opening = actions.find(({ id }) => id === "pr-1")!;
-  const common = ["coderOutput", "pullRequest", "pullRequestUrl", "pullRequestRepository", "pullRequestBase", "deliveryBranch", "publishedHead"];
+  const common = ["coderOutput", "pullRequest", "pullRequestUrl", "pullRequestRepository", "pullRequestBase", "deliveryBranch"];
   const expected = {
     opened: [...common, "mergePolicy"], reportedMerged: common, notPublished: ["coderOutput"],
   };
@@ -105,7 +99,6 @@ it("keeps retained result copies derived while preserving exhaustive producer fi
     const names = [...expected[guard as keyof typeof expected]].sort();
     expect(fields.map(({ name }) => name).sort()).toEqual(names);
     expect([...defaultExtractRequiredFields(description)].sort()).toEqual(names);
-    if (guard !== "notPublished") expect(description).toMatch(/receipt-owned `publishedHead`|`publishedHead: [^`]*receipt-owned/);
   }
   const diagnosis = actions.find(({ id }) => id === "pr-40")!;
   expect(diagnosis.results.map(({ guard }) => guard).sort()).toEqual(["actionable", "blocked", "reportedMerged", "waitAgain"]);
@@ -115,7 +108,7 @@ it("keeps retained result copies derived while preserving exhaustive producer fi
   }
   const requirements = gearsItemBodies(gears).filter(({ body }) => !/^(?:>|Results:)/m.test(body));
   for (const [producer, assignment] of [
-    ["pr-1", /initial `publishedHead`.*as `originalEvaluatedRevision`/],
+    ["pr-129", /`publishedHead`.*`originalEvaluatedRevision`/],
     ["pr-1", /complete `coderOutput`.*as `openingReport`/],
     ["pr-40", /copy .*`coderOutput`.*into .*`diagnosis`/],
   ] as const) {
@@ -128,7 +121,7 @@ it("keeps retained result copies derived while preserving exhaustive producer fi
   }
 });
 
-it("keeps both complete check waits separate when their outcomes are shared", () => {
+it("keeps two steps separate where Source states one command for each", () => {
   const definition = readFileSync(
     new URL("../slc/text2gears.md", import.meta.url),
     "utf8",
@@ -139,101 +132,43 @@ it("keeps both complete check waits separate when their outcomes are shared", ()
   expect(definition).toContain(
     "Two behaviors that Source states separately, each with its own trigger and its own authored prompt fragment, are two action items even where the fragments are the same text: every authored fragment is carried at least as many times as Source authors it, and each behavior keeps the outcomes Source gives it.",
   );
-  const gears = readFileSync(
-    new URL("../reference/pr/playbooks/pr/pr.playbook/pr.gears.md", import.meta.url),
-    "utf8",
-  );
-  const items = parseGearsContract(gears);
-  const waits = items.filter((item) =>
-    item.script && item.results.some(({ guard }) => guard === "checksPassed"),
-  );
-  expect(waits.map((item) => item.id)).toEqual(["pr-2", "pr-5"]);
-  const source = readFileSync(
-    new URL("../reference/pr/playbooks/pr/pr.md", import.meta.url),
-    "utf8",
-  );
-  const sourceLines = source.split("\n");
-  const authoredWaits = sourcePromptFragments(source).filter(({ lines }) =>
-    lines.join("\n") === waits[0].prompt.join("\n"),
-  );
-  expect(authoredWaits.map(({ lines }) => lines)).toEqual(waits.map(({ prompt }) => prompt));
-  const triggers = authoredWaits.map(({ start }) =>
-    sourceLines.slice(0, start).findLast((line) => line.trim() !== ""),
-  );
-  expect(triggers[0]).toMatch(/reports an open pull request or a diagnosis permits another wait/i);
-  expect(triggers[1]).toMatch(/fix is published|fix publication/i);
-  const requirements = gearsItemBodies(gears).filter(({ body }) => !/^(?:>|Results:)/m.test(body));
-  for (const { id, results } of waits) {
-    expect(results.map(({ guard }) => guard)).toEqual(["checksPassed", "checksFailed"]);
-    const [passed, failed] = results;
-    expect(passed.description).toMatch(/status zero/i);
-    expect(failed.description).toMatch(/nonzero/i);
-    // A requirement citing this command may define what its exit status means.
-    const meanings = requirements
-      .filter(({ statement }) => statement.includes(`[[${id}](#${id})]`))
-      .map(({ statement }) => statement);
-    expect([passed.description, ...meanings]).toContainEqual(
-      expect.stringMatching(/\bzero\b.*passing checks.*confirmed absence.*exact merge/i),
-    );
-  }
-  const diagnosis = gearsItemBodies(gears).find(({ id }) => id === "pr-40");
-  expect(diagnosis?.statement).toMatch(/either .*check wait.* exits nonzero/i);
-  for (const { id } of waits) expect(diagnosis?.statement).toContain(`[[${id}](#${id})]`);
+  const command = "> npm test";
+  const source = [
+    "# Check",
+    "When the work is done, Captain shall check it (`$`):", command,
+    "When the repair is done, Captain shall check it (`$`):", command,
+    "Either failure leads to the diagnosis.",
+  ].join("\n\n");
+  const item = (number: number, trigger: string, passed: string, failed: string) => [
+    `### check-${number}`, `When ${trigger}, Captain shall run:`, command,
+    `Results:\n- \`${passed}\`: The command exited with status zero.\n- \`${failed}\`: The command exited with a nonzero status.`,
+  ].join("\n\n");
+  const work = item(1, "the work is done", "workPassed", "workFailed");
+  const repair = item(2, "the repair is done", "repairPassed", "repairFailed");
+  const shared = item(1, "the work or the repair is done", "passed", "failed");
+  expect(checkSourceGearsContract(source, ["# Check", work, repair].join("\n\n"))).toEqual([]);
+  expect(checkSourceGearsContract(source, ["# Check", shared].join("\n\n"))).toEqual([
+    expect.stringContaining("is not the whole blockquote of a `Captain shall run:` item"),
+  ]);
 });
 
-it("activates the measured guidance exactly once and preserves the nested-call exception", () => {
-  expect(guidance).toContain(
-    "after the label, emit only result bullets and blank lines",
-  );
-  expect(guidance).toContain("Nested-call items remain without `Results:`");
+it("ends a Results block at its bullets and gives a nested call none", () => {
   const common = readFileSync(
     new URL("../slc/text2gears.md", import.meta.url),
     "utf8",
   );
-  const measuredSnippet = guidance
-    .split("\n\n")
-    .slice(1)
-    .join("\n\n")
-    .trimEnd();
-  expect(common.split(measuredSnippet)).toHaveLength(2);
-  expect(common).toContain(
+  for (const rule of [
+    "after the label, emit only result bullets and blank lines",
+    "never as prose before the blockquote, between the blockquote and `Results:`, or after its bullets",
     "A nested-call item shall carry no `Results:` label",
-  );
+  ]) {
+    expect(common.split(rule), rule).toHaveLength(2);
+  }
 });
 
 describe.runIf(compiler !== undefined)(
   "the supplied SLC parser checks the existing Results boundary",
   () => {
-    it("keeps script expressions and control transfers separate from conditional caller outputs", async () => {
-      const { checkSourceGearsContract, checkSourceReturnContracts } = await import(
-        pathToFileURL(join(compiler!, "dist/verify-source.js")).href
-      );
-      const command = "> node -e 'function passed() { return (false); } process.exit(passed() ? 0 : 1)'";
-      const source = [
-        "# Check", "When a check fails, the workflow resumes diagnosis.", command,
-        "On success return message to the caller.", "On failure return reason to the caller.",
-      ].join("\n\n");
-      const action = [
-        "### check-1", "When a check starts, Captain shall check the work:", command,
-        "Results:\n- `passed`: Success. Output shall include `message`.\n- `failed`: Failure. Output shall include `reason`.",
-      ].join("\n\n");
-      const success = "### check-2\n\nOn success the workflow shall return message to the caller [[check-1](#check-1)].";
-      const failure = "### check-3\n\nOn failure the workflow shall return reason to the caller [[check-1](#check-1)].";
-      const gears = ["# Check", action, success, failure].join("\n\n");
-      expect(checkSourceGearsContract(source, gears)).toEqual([]);
-      expect(checkSourceReturnContracts(source, gears)).toEqual([]);
-      for (const [field, obligation] of [["message", success], ["reason", failure]]) {
-        for (const omitted of [obligation, " Output shall include `" + field + "`."]) {
-          expect(checkSourceReturnContracts(source, gears.replace(omitted, "")))
-            .toEqual([expect.stringContaining("terminal return " + field)]);
-        }
-      }
-      expect(checkSourceReturnContracts(source, gears.replace("On failure", "On success")))
-        .toEqual([expect.stringContaining("terminal return reason")]);
-      expect(checkSourceGearsContract(source, gears.replace("return (false)", "return (true)")))
-        .not.toEqual([]);
-    });
-
     it("reserves output-clause backticks for declarations without reinterpreting ambiguous guidance", async () => {
       const { checkGearsResultContract, parseGearsItems } = await import(
         pathToFileURL(join(compiler!, "dist/verify.js")).href
@@ -383,10 +318,7 @@ describe.runIf(compiler !== undefined)(
       const rendered = renderGovernedOutcomeContract(
         "question",
         after.result.question,
-        {
-          fields: { question: "presentation", selectedIr: "semantic" },
-          repositoryDisposition: "deferred",
-        },
+        { fields: { question: "presentation", selectedIr: "semantic" } },
       );
       expect(rendered).toContain(
         '  Reply exactly: { "guard": "question", "selectedIr": <IR identity> }',
@@ -408,10 +340,9 @@ it("shows <value> for a bare-name semantic field with no recorded shape, <string
   // DR-091: a shape the probe did not reveal is the machine's to judge,
   // so the example asserts none; a recorded string stays `<string>`.
   const description =
-    "Coder committed the task as one new commit. Output shall include `latestCommit: <commit identity>`, `irNumber` identifying the IR and `irTask: <the implemented task>`.";
+    "Coder completed the task. Output shall include `summary: <verbatim final text>`, `irNumber` identifying the IR and `irTask: <the implemented task>`.";
   const outcome = {
-    fields: { latestCommit: "effect", irNumber: "semantic", irTask: "semantic" },
-    repositoryDisposition: "one-descendant-commit",
+    fields: { summary: "presentation", irNumber: "semantic", irTask: "semantic" },
   } as const;
   const unrecorded = renderGovernedOutcomeContract("complete", description, outcome);
   expect(unrecorded).toContain(
@@ -445,37 +376,11 @@ it("keeps a delegated Boss question framework-owned and confines output properti
   );
   // compiler-results-9: properties for consumers only.
   expect(definition).toContain(
-    "shall declare an output property only where a consumer requires it: a later item's `<placeholder>`, the workflow's terminal return, or the workflow's declared public interface",
+    "shall declare an output property only where a consumer requires it: a later item's `<placeholder>`, a condition on a command's kept output, a delivery milestone, or the workflow's terminal return",
   );
   expect(definition).toContain(
     "travels in the result's verbatim final-text property and is not a separate judge-authored property",
   );
-});
-
-it("keeps a created commit under latestCommit while the Source reads it through its own placeholder", () => {
-  const flat = (file: string) =>
-    readFileSync(new URL(file, import.meta.url), "utf8").replace(/\s+/g, " ");
-  expect(flat("../slc/text2gears.md")).toContain(
-    "its producer declares `latestCommit: <commit identity>` whatever placeholder a later prompt reads it through",
-  );
-  expect(flat("../slc/gears2fsm.md")).toContain(
-    "binds to a typed context field named by its canonical mapping, assigned from that call's accepted `latestCommit`",
-  );
-  for (const [workflow, placeholder] of [
-    ["code", "<code-commits>"],
-    ["decide", "<decide-commit>"],
-  ] as const) {
-    const gears = readFileSync(
-      new URL(`../reference/${workflow}/playbooks/${workflow}/${workflow}.playbook/${workflow}.gears.md`, import.meta.url),
-      "utf8",
-    );
-    expect(gears).toContain("`latestCommit: <commit identity>`");
-    expect(gears).toContain(placeholder);
-    const results = parseGearsContract(gears).flatMap(({ results }) => results);
-    for (const { description } of results) {
-      expect(description).not.toMatch(/`(codeCommit|decideCommit)[:`]/);
-    }
-  }
 });
 
 it("carries domain evidence qualifications while preserving the framework question rule", () => {
@@ -518,5 +423,31 @@ it("marks every accepted governed arm so the runtime publishes the outcome", () 
       fsm.split("type: 'playbook.acceptedOutcome'").length - 1,
       `${workflow} marks its accepted arms`,
     ).toBeGreaterThan(0);
+  }
+});
+
+it("asks for no tools exactly on the direct-Captain calls whose Source keeps them tool-free", () => {
+  const definition = readFileSync(
+    new URL("../slc/gears2fsm.md", import.meta.url),
+    "utf8",
+  ).replace(/\s+/g, " ");
+  expect(definition).toContain(
+    "It carries `allowedTools: []` exactly where Source keeps that call tool-free, and otherwise no `allowedTools`.",
+  );
+  // The session Captain's Source keeps every one of its calls tool-free.
+  const captainCalls = Object.values(captainMachine.root.states)
+    .flatMap(({ invoke }) => invoke)
+    .filter(({ src }) => src === "captain");
+  expect(captainCalls).toHaveLength(3);
+  for (const { input } of captainCalls) {
+    const call = (input as (args: { context: unknown }) => unknown)({ context: {} });
+    expect(call).toMatchObject({ allowedTools: [] });
+  }
+  for (const path of referenceGearsFiles.filter((file) => !file.includes("/captain.playbook/"))) {
+    const machine = readFileSync(
+      new URL(`../${path.replace(".gears.md", ".fsm.ts")}`, import.meta.url),
+      "utf8",
+    );
+    expect(machine, path).not.toContain("allowedTools");
   }
 });

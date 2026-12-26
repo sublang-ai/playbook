@@ -3,19 +3,18 @@
 
 # GEARS Prompt-Prefix Pass
 
-Optional optimization pass of a playbook (a state-machine agent orchestrating
+Optional pass of a playbook (a state-machine agent orchestrating
 other agents).
 Reorders each acting prompt so that its static instructions come first and the
 runtime values relayed into it come last, giving every run of the same item an
 identical prompt prefix that an LLM provider's prompt cache can serve.
 
-- Source: a package of GEARS spec items produced by [text2gears](text2gears.md)
-  and, when scheduled, already rewritten by [optimize](optimize.md).
+- Source: a package of GEARS spec items produced by [text2gears](text2gears.md).
 - Target: the same package with eligible prompts laid out prefix-first.
 
 The pass is format-preserving: source and target are both GEARS packages, and
 the pass sits between [text2gears](text2gears.md) and
-[gears2fsm](gears2fsm.md), after [optimize](optimize.md) by pass-name order.
+[gears2fsm](gears2fsm.md).
 A playbook compiled without this pass has identical observable behavior; the
 pass trades a compile-time rewrite for cheaper prompt processing at run time.
 
@@ -119,7 +118,7 @@ When Reviewer raises or keeps any finding, Captain shall relay the caller input 
 > Report every disposition, all relevant run results, and every rebuttal.
 
 Results:
-- `committed`: Coder accepted at least one item and added one new review-fix commit. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.
+- `committed`: Coder accepted at least one item and added one new review-fix commit. Output shall include `coderOutput: <verbatim final text>`.
 - `rejectedAll`: Coder rejected every item and made no commit. Output shall include `coderOutput: <verbatim final text>`.
 ```
 
@@ -137,7 +136,7 @@ When Reviewer raises or keeps any finding, Captain shall relay the caller input 
 > > Reviewer findings: <reviewer-output>
 
 Results:
-- `committed`: Coder accepted at least one item and added one new review-fix commit. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.
+- `committed`: Coder accepted at least one item and added one new review-fix commit. Output shall include `coderOutput: <verbatim final text>`.
 - `rejectedAll`: Coder rejected every item and made no commit. Output shall include `coderOutput: <verbatim final text>`.
 ```
 
@@ -190,8 +189,7 @@ The tool writes only the declared target and never modifies the source.
 ## Out of scope
 
 - Any change to prompt wording, conditions, result contracts, or item order.
-- Rewriting behaviors into one another; that is the [optimize](optimize.md)
-  pass.
+- Rewriting behaviors into one another.
 - Where a transport sends a prompt as one content block, the provider's cache
   boundary is the transport's concern; this pass only makes the shared prefix
   exist.

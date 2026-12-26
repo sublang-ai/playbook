@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { assign, createMachine } from 'xstate';
 import { expect, it } from 'vitest';
-import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import type { PlaybookPorts, PlaybookSession } from './runtime.js';
 import { createXStatePlaybookRuntime, PLAYER_FINISH_INSTRUCTION, RUNTIME_ABI } from './xstate-playbook-runtime.js';
 
@@ -89,33 +84,21 @@ const machine = createMachine({
 }, { actions: { 'playbook.acceptedOutcome': () => undefined } });
 
 const createRuntime = createXStatePlaybookRuntime(machine, {
-  label: id, compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  label: id, compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}), entryEvent: { type: 'START', textField: 'task' },
   roleStates: { approval: { role: 'coordinator', label: 'approval' }, relay: { role: 'coordinator', label: 'relay' } },
   classifyBossText: async text => ({ type: 'BOSS_REPLY', questionId: 'approval', answer: text }),
   verbatimPayloadFields: new Set(['question']),
   outcomeAuthority: { governedPlayerStates: {
     approval: {
-      approved: { fields: {}, repositoryDisposition: 'unchanged' },
-      refused: { fields: {}, repositoryDisposition: 'unchanged' },
-      needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'unchanged' },
-    }, relay: { done: { fields: {}, repositoryDisposition: 'unchanged' } },
+      approved: { fields: {} },
+      refused: { fields: {} },
+      needsBossReply: { fields: { question: 'presentation' } },
+    }, relay: { done: { fields: {} } },
   } },
 });
 
 async function fixture() {
-  const cwd = await mkdtemp(join(tmpdir(), 'playbook-boss-reply-retention-'));
-  const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
-    cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
-  }).trim();
-  git('init', '-q');
-  git('config', 'user.name', 'Reply Retention Fixture');
-  git('config', 'user.email', 'fixture@example.invalid');
-  git('config', 'commit.gpgsign', 'false');
-  await writeFile(join(cwd, 'base.txt'), 'base\n');
-  git('add', '.'); git('commit', '-qm', 'base');
-  const head = git('rev-parse', 'HEAD');
-  const capabilities = await createWorktreeHostCapabilities({ cwd, playbookId: id, requiredRoleIds: ['coordinator'] });
   const prompts: string[] = [];
   let candidate: object = { guard: 'approved' };
   const ports: PlaybookPorts = {
@@ -131,17 +114,17 @@ async function fixture() {
   const sid = randomUUID();
   const session: PlaybookSession = { sessionId: sid, rootSessionId: sid, playbookId: id, depth: 0,
     roleBindings: { coordinator: { playerId: 'fixture.coordinator', promptIdentity: 'Fixture Coordinator' } }, ports };
-  const runtime = createRuntime({ configuredOptions: {}, hostCapabilities: capabilities });
+  const runtime = createRuntime({});
   await runtime.init(session);
   const turn = (text: string) => runtime.handleBossInput({ text, signal: new AbortController().signal });
   expect(await turn('Evaluate this scope.')).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
   expect(runtime.describe().pendingQuestions).toEqual([{ questionId: 'approval', sourceItem: 'RETAIN-1', asker: question.asker, question: questionText }]);
-  return { runtime, session, capabilities, prompts, git, head, turn, setCandidate: (next: object) => { candidate = next; },
-    async dispose() { await runtime.dispose(); await rm(cwd, { recursive: true, force: true }); } };
+  return { runtime, session, prompts, turn, setCandidate: (next: object) => { candidate = next; },
+    dispose: () => runtime.dispose() };
 }
 
 it.each(['Approve exactly this scope.\n', '  同意本范围。\r\n\r\nKeep $& and <literal>.\r\n '])(
-  'retains canonical approved input through clearing and a later real governed call: %j', async answer => {
+  'retains canonical approved input through clearing and a later call: %j', async answer => {
     const f = await fixture();
     try {
       expect(await f.turn(answer)).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' }, output: { approvalAnswer: answer, questionCleared: true, replyCleared: true } });
@@ -151,11 +134,34 @@ it.each(['Approve exactly this scope.\n', '  同意本范围。\r\n\r\nKeep $& a
         'Role: coordinator · Model: Fixture Coordinator\n' + PLAYER_FINISH_INSTRUCTION + '\n\n? ⟶\n' + questionText +
           '\n\nBoss ⟶\n' + answer + '\n\nUse this complete approved answer:\n' + answer,
       );
-      expect(f.capabilities.effectLedger.snapshot().boundaries.map(b => b.physicalReceipt?.classification)).toEqual(['unchanged', 'unchanged', 'unchanged']);
-      expect(f.git('rev-parse', 'HEAD')).toBe(f.head); expect(f.git('status', '--porcelain')).toBe('');
     } finally { await f.dispose(); }
   },
 );
+
+it('leaves a cleared field out of the snapshot, and a restored run takes the arms of the live one (compiler-source-state-11)', async () => {
+  const answer = 'Approve this scope.\n';
+  const live = await fixture();
+  const saved = await fixture();
+  const restored = createRuntime({});
+  try {
+    const snapshot = JSON.parse(JSON.stringify(saved.runtime.exportSnapshot!()));
+    expect(snapshot.machine.context).toHaveProperty('pendingBossQuestion');
+    expect(snapshot).toEqual(saved.runtime.exportSnapshot!());
+    for (const field of ['bossReply', 'approvalAnswer']) {
+      expect(saved.runtime.exportSnapshot!()!.machine.context, field).not.toHaveProperty(field);
+    }
+    await saved.runtime.dispose();
+    await restored.restore!(saved.session, snapshot);
+    const ended = await restored.handleBossInput({ text: answer, signal: new AbortController().signal });
+    expect(ended).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
+    const alive = await live.turn(answer);
+    expect('output' in ended && ended.output).toEqual('output' in alive && alive.output);
+    const definition = readFileSync(new URL('../slc/gears2fsm.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+    expect(definition).toContain('Clear a context field by assigning it `undefined`');
+    expect(definition).toContain('Read a field that may be clear by its value, never by whether the context has it');
+    expect(definition).not.toContain('Clearing a field must remove it');
+  } finally { await restored.dispose(); await live.dispose(); }
+});
 
 it.each([
   ['different echo', { guard: 'approved', approvalAnswer: 'Approve a different scope.' }, 'failed'],
@@ -171,7 +177,6 @@ it.each([
     expect(f.prompts).toHaveLength(2);
     if (result.outcome === 'terminal') expect(result.output).toMatchObject({ approvalAnswer: null });
     else expect((f.runtime.exportSnapshot!()!.machine.context as Record<string, unknown>).approvalAnswer).toBeUndefined();
-    expect(f.git('rev-parse', 'HEAD')).toBe(f.head); expect(f.git('status', '--porcelain')).toBe('');
   } finally { await f.dispose(); }
 });
 
@@ -184,7 +189,7 @@ it.each(['questionId', 'asker', 'sourceItem', 'absentQuestion'] as const)('confe
     else if (field === 'absentQuestion') { delete snapshot.machine.context.pendingBossQuestion; snapshot.machine.context.bossReply = 'Historical approval'; }
     else q[field] = 'stale';
     await f.runtime.dispose();
-    const restored = createRuntime({ configuredOptions: {}, hostCapabilities: f.capabilities });
+    const restored = createRuntime({});
     try {
       await restored.restore!(f.session, snapshot);
       const result = await restored.handleBossInput({ text: 'Approve this scope.\n', signal: new AbortController().signal });
