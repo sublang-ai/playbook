@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted (2026-11-11).
-Amends [DR-016](016-script-actors-and-optimize-pass.md).
-Amended by [DR-107](107-a-script-steps-command-is-on-record.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
+Accepted (2026-11-11); revised (2026-12-25).
+Amends [DR-016](016-script-actors.md).
+Amended by [DR-107](107-a-script-steps-command-is-on-record.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -16,8 +16,9 @@ Amended by [DR-107](107-a-script-steps-command-is-on-record.md), [DR-112](112-th
 - Script steps serve as gates, and a nonzero exit has many causes besides the check's own "no": a missing tool, a wrong runtime version, a wrong branch or directory, no network.
 - A script runs in the host process's environment, not in an agent's shell, so one command can pass for the agent and fail as a script with nothing recorded to show the difference.
 - A failure terminal's description is authored before the run and names one assumed cause ([DR-035](035-truthful-terminal-meaning.md), [DR-037](037-terminal-result-meaning.md)); a reader could not check it against what the command printed.
-- An agent step leaves its commands and their output on record; the optimize pass's rewrite into a script dropped that record, although DR-016 §3 treats the rewrite as behavior-preserving.
+- An agent step leaves its commands and their output on record, where a script step left neither.
 - DR-016 §2 kept script output from becoming workflow data; it names the `playbook.script` topic as a record beside the trace, and it never required that the output go unrecorded.
+- A Source may keep a step's standard output as a value of the workflow ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)); that value and the diagnostic record are two things.
 - Considered and declined:
   - separate stdout and stderr tails: each line keeps its stream and loses its place among the other stream's lines, which is what a reader follows;
   - two pipes merged as read: the order of near-simultaneous writes on two pipes is arbitrary;
@@ -34,9 +35,12 @@ Amended by [DR-107](107-a-script-steps-command-is-on-record.md), [DR-112](112-th
 
 ## Decision
 
-This record extends [DR-016](016-script-actors-and-optimize-pass.md) §2's `playbook.script` telemetry event with the step's duration and a bounded tail of what the command printed; script output stays out of machine context, guards, status lines, player and judge prompts, and the `playbook.trace` payloads of the run that ran it, and every other DR-016 decision stands.
+This record extends [DR-016](016-script-actors.md) §2's `playbook.script` telemetry event with the step's duration and a bounded tail of what the command printed; the recorded text stays out of machine context, guards, status lines, player and judge prompts, and the `playbook.trace` payloads of the run that ran it, and every other DR-016 decision stands.
 
 ### 1. One text, in the order written
+
+Where a step keeps its standard output as a value ([DR-016](016-script-actors.md) §1), that output is read whole on its own and the record holds standard error alone.
+The rest of this section describes every other step, and the record's own bounds and decoding (§2) apply to both.
 
 The command's stdout and stderr share one pipe, so the record is one text in the order the command wrote it.
 It is a pipe the command can open again by path, as through `/dev/stderr`.
@@ -62,7 +66,8 @@ The exit status alone still selects the guard.
 
 ### 4. Untrusted text, for hosts, people, and troubleshooting
 
-- The output enters no actor result, machine context, saved step result, player or judge prompt, status line, run result, or `playbook.trace` payload of the run that ran it.
+- The recorded text enters no actor result, machine context, saved step result, player or judge prompt, status line, run result, or `playbook.trace` payload of the run that ran it.
+  A kept standard output does so as the workflow's own value, never from this record.
 - The Captain shell passes the event to its host and gives its output to two calls only, an investigation and a preparation, which read it as quoted evidence ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)); the call reporting a failed run is told only the last script step's exit status and command and that its output is on record ([DR-107](107-a-script-steps-command-is-on-record.md)), and it and the routing conversation receive the output only as a quote within a diagnosis.
 - A host shows the output as inert text and hands it to no agent on the run's behalf, beyond supplying the run's record to the shell for those two calls.
 
@@ -73,6 +78,7 @@ The runtime redacts nothing; a host that must not retain the output drops the tw
 
 ## Consequences
 
+- A step that keeps its output shows in its record what it printed on standard error only; the kept output is found with the step's saved result.
 - A host can show why a gate failed: the command's own words beside the exit status and the terminal's authored description.
 - Session records grow by at most the bound, plus JSON escaping, for each script step.
 - The payload change is additive: `RUNTIME_ABI` and artifact schemas are unchanged, and no artifact recompiles, because the shared factory provides the actor ([DR-019](019-shared-linked-runtime-factory.md)).

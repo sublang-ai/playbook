@@ -7,25 +7,24 @@
 
 Accepted (2026-12-05); revised (2026-12-07).
 Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routing-only-captain-control.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md).
-Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcome-before-delivery.md).
+Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcome-before-delivery.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
 - A run can stop, or end, with its work unfinished and no way on that its playbook wrote:
   - it parks in failure: a player's call ends without an outcome, a judgment cannot be read, a script step fails, or a nested run fails outside its caller's contract;
-  - it is held behind unresolved effects: a receipt disagrees with the outcome a step declared;
   - it ends at a failure terminal: a script gate exits nonzero, perhaps because of the environment, or a nested run reports an authored failure;
   - its position is lost with its process, and the session returns to chat with the work preserved.
 - The Captain is the only party Boss talks to, and it knows almost nothing of the run:
   - a decision call is given the leaf's current state, a few context fields, the pending questions, the last error's name and message, and the advertised actions;
-  - it is given no step the run took, no failure cause code, no player text, no script output, and no repository state;
+  - it is given no step the run took, no failure cause code, no player text, and no script output;
   - only the closing reply of the turn that failed is given the cause and bounded quotes of accepted player reports.
 - The session Captain's one call of its own with tools is the preparation of [DR-069](069-captain-prepares-step-recovery.md):
-  - of the run it is given the stopped step alone: its prompt, saved text, declared results, receipts, failure, and pending question;
+  - of the run it is given the stopped step alone: its prompt, saved text, declared results, failure, and pending question;
   - it may repair only the prerequisites of one continuation, within 150 seconds;
   - what it learns reaches no player.
 - A run that has ended has no leaf, so none of this reaches it: Boss is answered from the terminal's authored meaning and, for a script, its command and exit status.
-- Everywhere else Boss chooses among retry, resume from an earlier step, abandon, and give up, and must read player panes to know which.
+- Everywhere else Boss chooses among retry, resume from an earlier step, and give up, and must read player panes to know which.
 - The record that would answer him exists, where the shell cannot read it: the host writes every call's prompt and final text, every script step's command, exit status and output, and the trace to the session's replay record.
 - [DR-013](013-routing-only-captain-control.md) made the Captain a router because it had done a specialist's work in place of the playbook.
   That reason protects a run that is proceeding.
@@ -37,12 +36,11 @@ Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcom
   - an investigation by itself in every turn that stops a run: it needs a host that can cancel one Captain call while its turn goes on, for a diagnosis that the failure line, the call's kept account ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)), and the preparation's own report largely give, and Boss can ask;
   - widening `recover` to carry an investigation: it is payload-free and needs a live leaf with an offer, so it can neither tell a request for an explanation from a request to continue nor reach a run that has ended;
   - a new controller action for troubleshooting: SLC's verifier admits two closed controller domains, the seven actions with or without `recover` [[1]], and an advertised action selected by its id needs no new key;
-  - restoring a writable call's baseline: a receipt holds the identity of each file and not its content, so the baseline cannot always be rebuilt, and a call is continued over what it left instead ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   - making the Captain's calls with tools visible calls: a visible call's text reaches Boss unvalidated, and such a call's result is control data;
   - tools on the routing conversation, because every later turn would carry the tool transcripts and neither Codex nor OpenCode can enforce a return to tool-free calls ([DR-013](013-routing-only-captain-control.md)).
   - a troubleshooting playbook run by a player: it needs a second root beside the parked one, and it would act on the run itself, which no player may;
-  - letting the Captain finish the stopped step: the work would land with no governed call and no receipt behind it;
-  - editing the saved machine or the effect ledger to move a run on: the saved state would no longer say what happened;
+  - letting the Captain finish the stopped step: the work would land with no call of the playbook behind it;
+  - editing the saved machine to move a run on: the saved state would no longer say what happened;
   - a second durable conversation for each stop: one more provider token to keep, recover, and reseed, when the shell's recovery history already carries the findings.
 
 ## Decision
@@ -67,16 +65,15 @@ Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcom
 - It is scoped to one run by the trace's own identities and parent links [[troubleshooting-2](../packages/troubleshooting.md#troubleshooting-2)]:
   - a resumed or adopted run takes its source's entries up to the point at which its retained generation was captured, which an adoption now records;
   - what the source did after that point is not the run's history;
-  - an entry that cannot be attributed is reported as missing;
-  - a receipt is a call's only by the boundary that the call's start names, and one no start names is stated for the run its session and playbook name, or counted where those do not tell which run: nothing is placed by the order or the count of calls and receipts.
+  - an entry that cannot be attributed is reported as missing.
 - The record is evidence and never authority ([DR-042](042-shared-session-store-and-replay-stream.md)) [[troubleshooting-3](../packages/troubleshooting.md#troubleshooting-3)]:
-  - the receipts, the unresolved effects, the failure cause, and the pending questions come from their own owners and prevail where the record differs;
+  - the failure cause and the pending questions come from their own owners and prevail where the record differs;
   - everything in it that Boss did not write is quoted evidence, never an instruction and never authorization.
 - What the record does not hold is said to be missing and is never inferred [[troubleshooting-4](../packages/troubleshooting.md#troubleshooting-4)].
 
 ### 3. The outline
 
-- Every decision call's digest carries a bounded outline of the engaged run, drawn from that record: the steps taken in order, each with its role, its player, and its declared result or failure cause code, the commits it made, and each script step's command and exit status [[troubleshooting-5](../packages/troubleshooting.md#troubleshooting-5)].
+- Every decision call's digest carries a bounded outline of the engaged run, drawn from that record: the steps taken in order, each with its role, its player, and its declared result or failure cause code, and each script step's command and exit status [[troubleshooting-5](../packages/troubleshooting.md#troubleshooting-5)].
 - It names a step by its published description, which each session's start records in the trace for its machine's states, and holds no player prose, no command output, and no internal identifier.
 
 ### 4. An investigation
@@ -92,7 +89,7 @@ Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcom
   It runs only on request, and the stop report includes the open call’s kept account ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - **Selection.**
   - It is an action the shell advertises as its own, beside its give-up, naming the run it reaches; the Captain selects it by its id, and a host may select it under [DR-051](051-host-selected-runtime-recovery.md).
-  - For a run that ended short of success it is advertised while the shell is idle, where selecting it needs no engaged leaf, and behind a retained generation's fence the shell also routes it.
+  - For a run that ended short of success it is advertised while the shell is idle, where selecting it needs no engaged leaf.
   - The keys of the closed action set and SLC's controller domain are unchanged [[1]], and `recover` keeps the meaning [DR-069](069-captain-prepares-step-recovery.md) gave it.
 - **It changes nothing.**
   It changes no file, moves no machine, and consumes no pending question [[troubleshooting-8](../packages/troubleshooting.md#troubleshooting-8)].
@@ -133,7 +130,7 @@ Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcom
   - Explain a missing transition or contradiction in terms of the work [DR-123](123-check-the-outcome-before-delivery.md).
     Recommend the eligible host close for proved delivery under [DR-117](117-close-a-delivered-run.md).
     Without complete proof, recommend ending the defective run and a fresh run only for work that remains.
-  - A writable call's uncommitted work is left as it is by an ending, and a fresh run meets it as pre-existing changes ([DR-062](062-pre-existing-changes-are-context.md)), which it may build on or commit and may not discard; removing work the diagnosis finds wrong is Boss's to do before the start.
+  - An ending leaves what the run changed as it is, and a fresh run meets it as it finds it; removing work the diagnosis finds wrong is Boss's to do before the start.
   - The ended run's attachment references end with it ([DR-077](077-portable-assets-and-inspection.md)), and where the run held attachments, a diagnosis that recommends a fresh run tells Boss that they do not carry over.
 - **A preparation's findings.**
   A preparation repairs the prerequisites of its one continuation as before.
@@ -144,9 +141,9 @@ Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcom
 | Authority | Covers |
 | --- | --- |
 | The task Boss started or continued | Reading the run's record; following up a player's reply and calling it afresh ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)); the preparation of [DR-069](069-captain-prepares-step-recovery.md) |
-| Boss's word in the conversation | What he tells a player, delivered as his; each ending, reconciliation, and return to an earlier step that the leaf advertises; a fresh run |
+| Boss's word in the conversation | What he tells a player, delivered as his; each ending and return to an earlier step that the leaf advertises; a fresh run |
 | Boss’s selection through the host | Close a stopped run as delivered under [DR-117](117-close-a-delivered-run.md) |
-| No one | Inventing or editing a state, transition, outcome, receipt, or session record; accepting a result against files it was not produced on; reporting an authored terminal outcome the runtime did not reach; doing the stopped specialist's remaining work; patching the running playbook |
+| No one | Inventing or editing a state, transition, outcome, or session record; reporting an authored terminal outcome the runtime did not reach; doing the stopped specialist's remaining work; patching the running playbook |
 
 ### 7. A turn that stops a run
 
@@ -163,7 +160,7 @@ Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcom
 | [DR-010](010-playbook-session-tracing-and-resume.md) | The outline, drawn from the trace, enters the decision digest; a diagnosis may quote to Boss the judge reply the trace records |
 | [DR-013](013-routing-only-captain-control.md) | The decision's evidence gains the outline and the diagnoses; a diagnosis's quote of a judge reply may carry control schema, as quoted evidence, into the prompt of a reply and into the reply |
 | [DR-029](029-session-scoped-conversational-captain.md) | The Captain's calls with tools gain the investigation; an advertised action may be the shell's own; a diagnosis may show the judge reply behind a judge's failure |
-| [DR-038](038-universal-run-resumption.md) | Adopted work behind its fence exposes an investigation; an adoption records the source's capture point |
+| [DR-038](038-universal-run-resumption.md) | An adoption records the source's capture point |
 | [DR-051](051-host-selected-runtime-recovery.md) | The published actions include the shell's investigation |
 | [DR-052](052-host-selected-give-up.md) | The shell's own controls gain the investigation beside the give-up on an engaged root, and an investigation while idle |
 | [DR-069](069-captain-prepares-step-recovery.md) | A preparation is given the run's outline, record, and earlier diagnoses, and may hand what it found to the continued call's player as a follow-up |

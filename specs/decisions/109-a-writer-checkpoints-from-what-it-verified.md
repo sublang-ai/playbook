@@ -12,7 +12,7 @@ Amended by [DR-111](111-a-session-is-a-manifest-and-a-replay-log.md).
 ## Context
 
 - Manifest writes in long chunked sessions slowed down as the sessions grew [[1]].
-- The lifecycle publishes a manifest at every step start and step result, at turn begin and settlement, and at each effect-ledger change, so a long run publishes it hundreds of times.
+- The lifecycle publishes a manifest at every step start and step result and at turn begin and settlement, so a long run publishes it hundreds of times.
 - Each publication read and verified the complete replay history twice, once to find the applicable context record and once to digest the durable prefix, so one publication cost time proportional to the session and a run cost time quadratic in its length: 1.7 s per write at 3,392 records on macOS and up to 25 s on Windows [[1]].
 - A publication needs only two facts from history: the sequence of the last context record matching its configuration, and the SHA-256 of the exact bytes through the durable sequence.
 - Both facts pass through the lease's writer: it verified the complete replay when it acquired the lease and appended every later record itself.

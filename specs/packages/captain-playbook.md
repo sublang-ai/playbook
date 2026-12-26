@@ -56,15 +56,15 @@ The reply shall never present a player's account superseded by a later accepted 
 When the turn settles as `respond`, that single reply shall be the turn's captain speech.
 For a host-selected close, the compiled Captain shall use the shell-composed closing reply [[playbook-captain-99](playbook-captain.md#playbook-captain-99)] as the turn's captain speech.
 
-Where the closing reply presents a step's ending, it shall give every fact that step reported — paths, record ids, commit hashes, names — as reported and before any Captain comment on them, omitting none and adding none.
-Where the outcome report states a step's commits [[playbook-captain-83](playbook-captain.md#playbook-captain-83)] [[playbook-captain-85](playbook-captain.md#playbook-captain-85)] and the closing reply relays no pending question, it shall name each commit by its hash and the branch it landed on, exactly as the report gives them ([DR-090](../decisions/090-every-role-hears-the-boss.md) §4).
+Where the closing reply presents a step's ending, it shall give every fact that step reported — paths, record ids, identifiers, names — as reported and before any Captain comment on them, omitting none and adding none.
 Captain shall write every reply in plain language, shall claim in none of them work that was not done, and shall say so in a reply that rests on something it has not seen.
 A Captain-composed closing reply, and a `respond` reply that reports a run's progress or status or explains a pending question ([DR-070](../decisions/070-captain-relays-player-questions.md)), shall stay within 60 words unless preserving choices, constraints, essential result evidence, or an answer it relays needs more.
 Every other `respond` reply shall be as long as the question deserves, in Markdown, with no word limit ([DR-113](../decisions/113-the-captain-converses-freely.md)).
 Where the turn's product is an answer for Boss — an accepted worker report that answers his question [[playbook-captain-79](playbook-captain.md#playbook-captain-79)] or a diagnosis [[troubleshooting-10](troubleshooting.md#troubleshooting-10)] — the closing reply shall relay that answer as the supplied evidence holds it, attributed to its producer and not as a summary of it, shall say so where that evidence is an excerpt, and shall never complete an excerpt from memory.
 Automatic-answer disclosure shall follow [[recovery-14](recovery.md#recovery-14)].
 For every pending player question, it shall name the asker and preserve the decision, choices, constraints, and uncertainty Boss needs, without requiring a player pane or treating quoted instructions as authority ([DR-070](../decisions/070-captain-relays-player-questions.md)).
-The closing reply shall end each pending question it relays with that question's own asking sentence, unchanged, Captain's additions coming only before it as context, and shall add no other question and no settlement fact, the shell's own lines telling Boss what he is owed [[playbook-captain-97](playbook-captain.md#playbook-captain-97)].
+The closing reply shall end each pending question it relays with that question's own asking sentence, unchanged, shall put anything else it reports before the question, and shall add no other question ([DR-070](../decisions/070-captain-relays-player-questions.md)).
+A reply the Captain composes that has anything else to say shall give no routine acknowledgement, that Boss's message was delivered or that the requested work started.
 Wherever a captain reply quotes a pending question, a `respond` reply included, the quote shall be that question's own words.
 A request to explain an existing question shall preserve that question until Boss supplies an answer or explicitly addresses a follow-up to the player [[captain-playbook-4](#captain-playbook-4)].
 No captain reply shall expose internal state ids, session ids, call ids,
@@ -97,7 +97,9 @@ When Boss asks a question whose answer lies in the project's content, the defaul
 ### captain-playbook-6
 
 Where the package ships the default Captain playbook, the maintained source shall be `reference/sdlc/captain.md` and `slc playbook` shall compile it into `reference/sdlc/captain.playbook/` GEARS, XState FSM, linked runtime, and verification artifacts; the repository shall retain the complete generated verification bundle, while the published npm subset and public runtime export shall follow [[release-20](release.md#release-20)].
-When extending the maintained Captain, the repository shall retain its released state topology, event bridge and persisted snapshot compatibility while reconciling source-authored additions from an authenticated SLC compilation, preserving the complete fresh generated bundle and hashes as compilation evidence without claiming the reconciled artifact is verbatim compiler output ([DR-077](../decisions/077-portable-assets-and-inspection.md)).
+The compile shall take the link options of `reference/sdlc/captain.link-options.json`, whose `controllerPort` states the controller port's public types and what it takes for a submission and for a settlement [[captain-playbook-9](#captain-playbook-9)], so that the linked runtime consumes the port the shell supplies.
+Where that compile ends `unverified` on safe initialization alone, which a live port no Source can supply as data prevents, the repository shall take its artifacts only if the runtime constructs, initializes and disposes with a scripted port.
+The repository shall take those artifacts as compiled, the linked module naming the FSM it imports as `.js`, which a TypeScript consumer of the package needs, and each release shall restore the Captain snapshots [[captain-playbook-21](#captain-playbook-21)] that an earlier release saved under the current session manifest number [[session-storage-2](session-storage.md#session-storage-2)] or change that number ([DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md)).
 The FSM shall implement a session loop, not a finite errand: a parked
 conversational hub carrying `playbook.parked` that receives the Boss
 turns routed to it by the shell [[playbook-captain-7](playbook-captain.md#playbook-captain-7)]; per such turn, one decision over the closed
@@ -140,7 +142,8 @@ The shell shall additionally reject `resume` unless that target's retained gener
 ### captain-playbook-8
 
 Where a compiled GEARS behavior has Captain decide a turn or compose a reply, the FSM shall invoke a first-class `captain` actor and the linked runtime shall call `PlaybookPorts.callCaptain` hidden; the shell shall run provider-backed Captain calls on the durable session conversation with the pinned resume token and the DR-013 A1 tool posture ([[playbook-captain-31](playbook-captain.md#playbook-captain-31)]); where a compiled GEARS behavior delegates to a named player, the FSM shall invoke a distinct `player` actor and the runtime shall call `callPlayer` — the session Captain's source declares no player behavior; the host shall serialize all Captain and judge work through one abort-aware concurrency-one queue, fail closed when an adapter asked for the empty allowlist cannot enforce it, and trace Captain calls with paired `captain.call.started` and `captain.call.finished` events.
-The compiled session Captain shall declare artifact schema `3` under runtime ABI `1` with the explicit empty governed-player set of [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], and its roleless runtime shall carry the canonical empty effect ledger and invoke no repository-governed operation under [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)].
+Every call of the compiled Captain shall itself ask for no tools, with `allowedTools: []`, since its Source keeps them tool-free [[compiler-results-32](compiler-results.md#compiler-results-32)].
+The compiled session Captain shall declare artifact schema `4` under runtime ABI `1` with the explicit empty governed-player set of [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)].
 
 ### captain-playbook-9
 
@@ -152,8 +155,8 @@ the controller port —
 `{ action: 'start' | 'switch', playbookId, input, attachmentIds? }`,
 `{ action: 'dismiss' }`, `{ action: 'deliver', attachmentIds? }`, `{ action: 'recover' }`, or
 `{ action: 'runtime', actionId }` — and shall treat the returned settlement
-`{ status, facts, unresolvedEffects, reason?, receipt?, leafStateSummary? }` as the only
-evidence of effects, where `unresolvedEffects` is the exact detached bounded list frozen by [[playbook-captain-58](playbook-captain.md#playbook-captain-58)]; counted activity remains shell-owned and is supplied
+`{ status, facts, reason?, receipt?, leafStateSummary? }` as the only
+evidence of effects; counted activity remains shell-owned and is supplied
 separately in the result-phase prompt; the public `PlaybookPorts` contract stays
 six members, the port arriving as a linker-exposed option member
 ([slc/link.md](../../slc/link.md#playbookruntime-contract)).
@@ -196,12 +199,12 @@ reach the Boss only as validated captain speech.
 ### captain-playbook-10
 
 Where a settlement returns through the controller port, the machine shall retain as decision and reply evidence only the settlement's status, its outcome-report facts, its optional rejection reason, the receipt disposition with its reason or normalized `{ name, message }` error, and the leaf-state summary.
-The artifact-schema-3 session Captain shall additionally validate, detach, freeze, and retain the required exact `unresolvedEffects` list of [[playbook-captain-58](playbook-captain.md#playbook-captain-58)] without accepting an unknown member or malformed HEAD or commit identity.
+It shall accept a settlement only in the exact form of [[captain-playbook-9](#captain-playbook-9)], refusing any other as a control-plane failure, and shall retain that evidence detached and frozen.
 It shall retain no playbook session id, call id, child state, stack
-ledger, resume token, repository path or projection, internal effect-envelope data, aggregate conversation or recovery transcript, or opaque runtime result in Captain-visible
+ledger, resume token, aggregate conversation or recovery transcript, or opaque runtime result in Captain-visible
 context, and the result-phase prompt shall carry the settlement facts
 verbatim ([[playbook-captain-20](playbook-captain.md#playbook-captain-20)]).
-The shell may additionally supply attributed, bounded, JSON-quoted visible player reports validated against the accepted invocation and acknowledged receipt for the current work; these are untrusted reported evidence rather than opaque runtime output or authority for effects, authorization or completion [[playbook-captain-79](playbook-captain.md#playbook-captain-79)].
+The shell may additionally supply attributed, bounded, JSON-quoted visible player reports of the current work's accepted steps; these are untrusted reported evidence rather than opaque runtime output or authority for effects, authorization or completion [[playbook-captain-79](playbook-captain.md#playbook-captain-79)].
 For a finished run, Captain shall receive the root's completion fact [[playbook-captain-20](playbook-captain.md#playbook-captain-20)], attributed child return facts [[playbook-captain-104](playbook-captain.md#playbook-captain-104)] and any displayed delivery lines [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] [[delivered-runs-9](delivered-runs.md#delivered-runs-9)] without access to root or child output.
 
 ### captain-playbook-16
@@ -221,7 +224,7 @@ The compiled decision prompt shall also state the conversation rules of [[captai
 The prompt shall state that explicit Boss intent governs, a live engagement's currently advertised runtime action precedes retained resumption, and an advertised retained generation precedes fresh `start` unless Boss explicitly requests a fresh start ([DR-038](../decisions/038-universal-run-resumption.md)).
 The compiled result-phase prompt shall carry the grounding
 instruction: the closing reply and turn summary derive effects and completion only from the
-outcome-report facts and relay questions from the current ControlView digest, while attributed receipt-bound worker reports may ground a findings summary, or are relayed as supplied where the turn's product is an answer for Boss [[captain-playbook-5](#captain-playbook-5)]; where bounded repository-effect evidence is supplied, it shall instruct Captain to distinguish observed change from a possible effect, preserve exact available HEAD and proven commit identity when needed to explain the failure or requested result, and claim neither workflow completion nor ownership of the change.
+outcome-report facts and relay questions from the current ControlView digest, while attributed worker reports may ground a findings summary, or are relayed as supplied where the turn's product is an answer for Boss [[captain-playbook-5](#captain-playbook-5)].
 Visible captain speech shall describe Captain's own control decision by no guard name or result property
 name of its control contract, and shall contain no control object, no workspace-investigation request, and no private
 chain-of-thought, outside a quote of supplied evidence that reply validation admits [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and a reply saying that an answer needs an inspection [[captain-playbook-26](#captain-playbook-26)] is no such request; for a `respond` selection and for a provider-composed closing reply,
@@ -245,7 +248,7 @@ reply contract to the same prompt, and shall accept the second reply.
 A second malformed reply shall settle the turn through the same
 Boss-appropriate failure-reply and recovery-history path as other
 decision failures, with no action executed and the engagement stack
-untouched, the machine returning to its hub for the next turn.
+untouched, the machine parked for the next turn.
 A rejected or aborted transport call shall not trigger the corrective
 re-ask; it follows the continuity contract of
 [[playbook-captain-35](playbook-captain.md#playbook-captain-35)].
@@ -261,7 +264,7 @@ A retained-generation selection shall have exactly the shape `{ action: 'resume'
 
 #### captain-playbook-21
 
-Where the shell exports the complete logical session between Boss turns, the compiled default Captain shall be active and quiescent at its `playbook.parked` conversational hub and shall contribute a schema-version-4 runtime snapshot with playbook id `captain`, the canonical empty effect ledger, no player token, no pending Boss question, and no suspended nested call to the schema-version-4 shell snapshot of [[playbook-captain-41](playbook-captain.md#playbook-captain-41)] under [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)].
+Where the shell exports the complete logical session between Boss turns, the compiled default Captain shall be active and quiescent in a `playbook.parked` state, its hub or, after a failed turn, its failure state, and shall contribute a schema-version-5 runtime snapshot with playbook id `captain`, no player token, no pending Boss question, and no suspended nested call to the schema-version-5 shell snapshot of [[playbook-captain-41](playbook-captain.md#playbook-captain-41)] under [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)].
 Where a fresh shell built from the current execution projection validated by [[playbook-cli-23](playbook-cli.md#playbook-cli-23)] restores that snapshot, the shell shall reconstruct the compiled default Captain with the same immutable enabled-playbook catalog and controller, bind the saved Captain session id, restore its runtime through [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)], and restore the exact durable-conversation state, recovery journal, and shell counters through [[playbook-captain-42](playbook-captain.md#playbook-captain-42)].
 Restore shall make no Captain model call, controller submission, reply, status, telemetry, transition, or lifecycle emission and shall not replay a decision, action, result phase, or presentation from a settled turn.
 When the next Boss turn reaches the restored default Captain, it shall continue the saved pinned conversation or perform the one owed recovery-history reseed, preserve every remembered Boss fact and established outcome, and process the turn through the same controller loop and next sequence ownership as the uninterrupted session ([[captain-playbook-3](#captain-playbook-3)], [[captain-playbook-9](#captain-playbook-9)]).
@@ -271,8 +274,8 @@ When the next Boss turn reaches the restored default Captain, it shall continue 
 ### captain-playbook-11
 
 
-Where the Captain source is compiled through `slc playbook`, the test suite shall fail unless the canonical GEARS, FSM, linked runtime, and generated verification artifacts exist and the generated checks pass; unless the machine models the session loop — a parked hub carrying `playbook.parked` that accepts successive Boss turns, a decision arm over the closed action set, and no terminal `{ response }` output — with exactly one reachable `type: 'final'` shutdown state entered only by the shell's teardown event; and unless the compiled captain actors match the source with no dynamic playbook actor remaining (verifying [[captain-playbook-6](#captain-playbook-6)]).
-The suite shall also fail unless the linked artifact declares schema `3` under ABI `1`, carries an explicit empty governed-player authority set, and exports the canonical empty effect ledger without invoking repository-governed work (verifying [[captain-playbook-8](#captain-playbook-8)]).
+Where the Captain source is compiled through `slc playbook`, the test suite shall fail unless the canonical GEARS, FSM, linked runtime, and generated verification artifacts exist and the generated checks pass; unless the machine models the session loop — a parked hub carrying `playbook.parked` that accepts successive Boss turns, a decision arm over the closed action set, and no terminal `{ response }` output — with exactly one reachable `type: 'final'` shutdown state entered only by the shell's teardown event; unless the compiled captain actors match the source with no dynamic playbook actor remaining; and unless the linked runtime, given a catalog and a scripted controller port, constructs, initializes at its parked hub with no Captain call or submission, and disposes (verifying [[captain-playbook-6](#captain-playbook-6)]).
+The suite shall also fail unless the linked artifact declares schema `4` under ABI `1` and carries an explicit empty governed-player authority set, and unless its decision, closing-reply and command-answer calls each run hidden and ask for no tools (verifying [[captain-playbook-8](#captain-playbook-8)]).
 
 ### captain-playbook-12
 
@@ -283,7 +286,7 @@ Where the shell provides two or more enabled playbooks, when tests drive scripte
 
 
 Where a working playbook engaged under the real shell parks for Boss input, when the Boss replies with ordinary text, the integration suite shall fail unless the session Captain's validated `deliver` hands the original unchanged reply to that same parked leaf and its runtime resumes with the answer in context; a status question between those turns settles as `respond` with the leaf, its parked state, and its pending question untouched; the session Captain holds no stack frame, calls no `callPlaybook` or `callPlayer`, and is parked at its hub between turns; and the following result-phase prompt carries only the settlement evidence (verifying [[captain-playbook-4](#captain-playbook-4)], [[captain-playbook-9](#captain-playbook-9)], [[captain-playbook-10](#captain-playbook-10)]).
-For the artifact-schema-3 session Captain, the suite shall fail unless each settlement requires and retains an exact detached frozen `unresolvedEffects` list, rejects missing, extra, malformed, or inconsistent bounded evidence as a control-plane failure, and exposes no excluded host or runtime member in Captain-visible context (verifying [[captain-playbook-9](#captain-playbook-9)] and [[captain-playbook-10](#captain-playbook-10)]).
+The suite shall fail unless the session Captain refuses a settlement with a missing required, extra, or malformed member as a control-plane failure, retains an accepted one detached and frozen, and exposes no excluded host or runtime member in Captain-visible context (verifying [[captain-playbook-9](#captain-playbook-9)] and [[captain-playbook-10](#captain-playbook-10)]).
 
 ### captain-playbook-14
 
@@ -326,7 +329,7 @@ exactly once with the rejection reason and restated contract appended;
 a well-formed second reply settles the turn normally; a second
 malformed reply settles the turn as a Boss-appropriate failure reply
 with no action executed, the engagement stack untouched, and the
-machine back at its hub after exactly two decision calls; a rejected
+machine parked for the next turn after exactly two decision calls; a rejected
 or aborted transport call fails over to the continuity path without a
 corrective re-ask; and each call, initial or corrective, traces its
 own paired boundaries (verifying [[captain-playbook-1](#captain-playbook-1)], [[captain-playbook-18](#captain-playbook-18)]).
@@ -350,8 +353,8 @@ reseed-seeded one
 The suite shall fail unless (7) that prompt states the arbitration rule that explicit Boss intent governs while a live advertised runtime action precedes retained resumption and retained resumption precedes fresh start unless Boss explicitly requests fresh start (verifying [[captain-playbook-23](#captain-playbook-23)]).
 The suite shall also fail unless (5) every result-phase prompt states
 the grounding instruction that the closing reply and turn summary
-report effects only from the outcome-report facts and relay complete pending questions from the ControlView digest, and, where bounded effect evidence is supplied, states the observed-versus-possible, exact-identity, no-completion, and no-ownership rules (verifying [[captain-playbook-6](#captain-playbook-6)], [[captain-playbook-7](#captain-playbook-7)], [[captain-playbook-16](#captain-playbook-16)]).
-The suite shall also fail unless (8) every result-phase prompt states that a relayed question ends with its own asking sentence, unchanged, with context only before it and no other question or settlement fact, that a step's ending carries every fact the step reported, as reported and before any comment, none omitted or added, and that each commit the report states is named by its hash and the branch it landed on where the reply relays no pending question (verifying [[captain-playbook-5](#captain-playbook-5)]).
+report effects only from the outcome-report facts and relay complete pending questions from the ControlView digest (verifying [[captain-playbook-6](#captain-playbook-6)], [[captain-playbook-7](#captain-playbook-7)], [[captain-playbook-16](#captain-playbook-16)]).
+The suite shall also fail unless (8) every result-phase prompt states that a relayed question ends with its own asking sentence, unchanged, with anything else the reply reports before it and no other question, that routine acknowledgements of delivery or start are omitted where there is anything else to say, and that a step's ending carries every fact the step reported, as reported and before any comment, none omitted or added (verifying [[captain-playbook-5](#captain-playbook-5)]).
 
 ### captain-playbook-24
 
@@ -361,8 +364,8 @@ Where focused tests drive model-decided and parse-resolved retained-generation s
 
 #### captain-playbook-22
 
-Where the real compiled default Captain is hosted by the public shell, a chat turn establishes a remembered fact and a pinned conversation, and the schema-version-4 shell snapshot is JSON-round-tripped into a fresh equivalent shell, when the next non-command Boss turn refers to that fact, the integration suite shall fail unless the embedded Captain runtime snapshot has schema version `4` with the canonical empty effect ledger, restore itself makes zero Captain calls, controller submissions, replies, statuses, telemetry events, or transitions; the next turn resumes the exact saved token, remembers the fact without restatement, continues the runtime and shell sequences, and settles once through the ordinary controller loop with no prior decision, result, action, or presentation replayed (verifying [[captain-playbook-21](#captain-playbook-21)]).
-Where a snapshot was emitted by the released 17.3.0 Captain, the integration suite shall restore it with zero replay effects and settle a new Boss turn through the maintained controller loop, preserving prior settlement evidence and sequence progression (verifying [[captain-playbook-6](#captain-playbook-6)]).
+Where the real compiled default Captain is hosted by the public shell, a chat turn establishes a remembered fact and a pinned conversation, and the schema-version-5 shell snapshot is JSON-round-tripped into a fresh equivalent shell, when the next non-command Boss turn refers to that fact, the integration suite shall fail unless the embedded Captain runtime snapshot has schema version `5`, restore itself makes zero Captain calls, controller submissions, replies, statuses, telemetry events, or transitions; the next turn resumes the exact saved token, remembers the fact without restatement, continues the runtime and shell sequences, and settles once through the ordinary controller loop with no prior decision, result, action, or presentation replayed (verifying [[captain-playbook-21](#captain-playbook-21)]).
+When the integration suite restores the committed Captain snapshot, written once by the final artifact of the first release under the current session manifest number and never regenerated, it shall restore it with zero replay effects and settle a new Boss turn through the maintained controller loop, preserving prior settlement evidence and sequence progression (verifying [[captain-playbook-6](#captain-playbook-6)]).
 Where a separate captured chat session requires reseeding after an uncertain presentation, when that snapshot is restored and the next Boss turn runs, the integration suite shall fail unless the Captain starts a fresh conversation seeded once from the complete saved recovery history, remembers the failed turn and attempted reply, and subsequently pins the newly returned token (verifying [[captain-playbook-21](#captain-playbook-21)]).
 
 ### captain-playbook-25

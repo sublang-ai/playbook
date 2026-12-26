@@ -38,4 +38,4 @@ All 14 real CLI/discovery/closure tests pass against the unchanged C3 compiler; 
 New roots `/private/tmp/playbook-13.2-common-v5-baseline`, `/private/tmp/playbook-13.2-common-v5-full` and `/private/tmp/playbook-13.2-fsm-scaffold-v2-pair` share the corrected text-to-GEARS SHA `bbefc6806bd84c5b181ef1014a7cbe2d21663be3ce4e2098499b07b134835970`.
 Only `playbook/link.md` differs in the link pair and only `playbook/gears2fsm.md` differs in the scaffold pair.
 The 228-entry C3 compiler inventory, its existing cache, every v4 root and the prior durable v4 evidence remain unchanged.
-[New assembly evidence](../../scripts/experiments/link-experiment-13.2-representation-evidence.json) records all output, input and preservation identities without a provider or performance claim.
+[New assembly evidence](https://github.com/sublang-ai/playbook/blob/v21.0.0/scripts/experiments/link-experiment-13.2-representation-evidence.json) records all output, input and preservation identities without a provider or performance claim.

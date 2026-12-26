@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-10-03).
-Amends [DR-005](005-boss-reply-suspension-path.md), [DR-066](066-compiled-builtins-keep-their-public-interface.md).
+Amends [DR-005](005-boss-reply-suspension-path.md), [DR-066](066-a-playbook-states-its-own-output.md).
 Amended by [DR-108](108-compiled-gears-is-a-spec-package.md).
 
 ## Context
@@ -14,7 +14,7 @@ Amended by [DR-108](108-compiled-gears-is-a-spec-package.md).
 A generated scope-approval workflow required the adjudicator to echo the complete Boss reply as an output property, then compared that echo with the canonical input.
 The actual affirmative reply retained its trailing LF, while the accepted semantic output dropped that LF, so the workflow failed after a valid planning commit and before design.
 Source required preservation of the received answer; it did not assign production of that input to the acting agent or adjudicator.
-This clarifies the input-owned retention boundary under [DR-005](005-boss-reply-suspension-path.md) and [DR-066](066-compiled-builtins-keep-their-public-interface.md) without changing the runtime contract.
+This clarifies the input-owned retention boundary under [DR-005](005-boss-reply-suspension-path.md) and [DR-066](066-a-playbook-states-its-own-output.md) without changing the runtime contract.
 
 ## Decision
 

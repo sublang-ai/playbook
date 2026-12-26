@@ -13,13 +13,13 @@ This package defines the artifact-owned public validator used by deterministic r
 
 When emitting a linked artifact, the linker shall export a synchronous pure `validateOptions(value: unknown): PlaybookRuntimeOptions` function with this validation order:
 
-1. Capture `value === undefined ? {} : value` through the public `snapshotJsonValue` exported by `@sublang/playbook/xstate-runtime` before reading option members, applying defaults, or constructing a replacement record, normalizing only top-level `undefined` and rejecting non-JSON input [[playbook-runtime-41](playbook-runtime.md#playbook-runtime-41)].
+1. Capture `value === undefined ? {} : value` through the public `snapshotJsonValue` exported by `@sublang/playbook/xstate-runtime` before reading option members, applying defaults, or constructing a replacement record, normalizing only top-level `undefined` and rejecting non-JSON input [[playbook-runtime-41](playbook-runtime.md#playbook-runtime-41)]; the host-supplied controller port of a controller playbook alone [[captain-playbook-9](captain-playbook.md#captain-playbook-9)] stays outside that capture, checked for its shape and kept by reference.
 2. Validate the artifact's actual option shape, requiredness, source-authored defaults, unknown keys, and declared values against that detached snapshot, rejecting null and invalid options.
-3. Return a detached immutable plain-JSON option record without runtime construction or live host capabilities.
+3. Return a detached immutable plain-JSON option record without runtime construction.
 
 ### compiler-entry-options-2
 
-Where the linked artifact uses the shared factory, the linker shall bind the same public validator function as `runtimeSpec.snapshotOptions`, preserving the configured-option and live-capability separation of [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)].
+Where the linked artifact uses the shared factory, the linker shall bind the same public validator function as `runtimeSpec.snapshotOptions`, so that the factory's one argument is validated as the entry host validates it [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)].
 
 ### compiler-entry-options-3
 

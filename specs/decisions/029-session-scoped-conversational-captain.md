@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-011](011-composable-playbook-execution.md), [DR-012](012-default-captain-playbook.md), [DR-013](013-routing-only-captain-control.md), [DR-025](025-resilient-captain-control-adjudication.md).
-Amended by [DR-034](034-durable-failure-retry-continuity.md), [DR-035](035-truthful-terminal-meaning.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md).
+Amended by [DR-034](034-durable-failure-retry-continuity.md), [DR-035](035-truthful-terminal-meaning.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -52,9 +52,9 @@ The Boss requires the Captain to know the whole session, converse naturally whil
    Success, rejection, failure, and partial completion are reported to the same Captain conversation, and a model-composed reply is grounded only in those reported facts.
    The host-selected close of a delivered run records a distinct successful shell ending and presents a deterministic reply without a model call or a synthesized runtime terminal result ([DR-117](117-close-a-delivered-run.md)).
    That turn joins the conversation through durable catch-up.
-   CODE, REVIEW, and DECIDE results are grounded in accepted outcomes and canonical structured settlements rather than aggregate player or judge prose, and the reply reports the exact receipt identity available ([DR-040](040-outcome-authority-effect-reconciliation.md)).
-   A report may quote bounded, attributed visible player prose only once its accepted outcome matches its acknowledged repository receipt ([DR-077](077-portable-assets-and-inspection.md)); a diagnosis quotes its run's record as [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) admits.
-   Input acceptance and the repository changes presented to Boss are recorded at their source ([DR-073](073-durable-step-progress.md)).
+   CODE, REVIEW, and DECIDE results are grounded in accepted outcomes and canonical structured settlements rather than aggregate player or judge prose ([DR-040](040-outcome-authority-effect-reconciliation.md)).
+   A report may quote bounded, attributed visible player prose on the saved reply's own authority ([DR-077](077-portable-assets-and-inspection.md)); a diagnosis quotes its run's record as [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) admits.
+   Input acceptance is recorded at its source ([DR-073](073-durable-step-progress.md)).
    A switch reports dismissal and start separately when only one succeeds.
    A failed model or presentation phase never causes an action to run again, and rejection has no separate status-only or carry-forward path.
 

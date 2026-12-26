@@ -38,6 +38,10 @@ Neither stale question/reply context nor a different actor-supplied value shall 
 
 Where Source owns array-valued retained discussion with no initial history, when gears2fsm emits that context field, it shall initialize and reset its empty value as a JSON-safe empty array only at Source lifecycle boundaries, preserving the declared array shape in ordinary and continuation actor inputs and the Source-owned retention duty [[compiler-source-state-2](#compiler-source-state-2)], without inventing caller intent, domain evidence, prerequisite reports, approvals or prior-stage results ([DR-086](../decisions/086-empty-typed-history-shapes.md)).
 
+### compiler-source-state-10
+
+When gears2fsm emits an action that clears a context field, the action shall assign the field `undefined`, which the runtime's exported snapshot leaves out [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)], and the machine shall read every field that may be clear by its value, never by whether the context has it, so that a restored run takes the arms of the live one.
+
 ## Verification
 
 ### compiler-source-state-3
@@ -46,16 +50,20 @@ When the integration suite inspects the gears2fsm definition and runs focused XS
 
 ### compiler-source-state-5
 
-When the [continuation integration suite](../../src/compiler-continuation.test.ts) drives real XState question/reply flows for direct-Captain and delegated-player inputs, and the [materialization integration suite](../../src/link-materialization.test.ts) emits, compiles, and runs a flat delegated-player artifact through the actual shared factory and Git worktree capabilities, the suites shall verify exact question discovery and resumed Q/A through scalar context, no question discovery for flat keyed or private-wrapper controls even when a manually injected reply can reach an invocation, and the definition's topology-specific storage requirement [[compiler-source-state-4](#compiler-source-state-4)].
+When the [continuation integration suite](../../src/compiler-continuation.test.ts) drives real XState question/reply flows for direct-Captain and delegated-player inputs, and the [materialization integration suite](../../src/link-materialization.test.ts) emits, compiles, and runs a flat delegated-player artifact through the actual shared factory on plain ports, the suites shall verify exact question discovery and resumed Q/A through scalar context, no question discovery for flat keyed or private-wrapper controls even when a manually injected reply can reach an invocation, and the definition's topology-specific storage requirement [[compiler-source-state-4](#compiler-source-state-4)].
 
 ### compiler-source-state-7
 
-When the integration suite runs the shared factory against a real Git worktree, it shall verify that an accepted reply is retained exactly through Q/A clearing and a later invocation for LF, CRLF, blank lines and surrounding whitespace [[compiler-source-state-6](#compiler-source-state-6)].
+When the integration suite runs the shared factory, it shall verify that an accepted reply is retained exactly through Q/A clearing and a later invocation for LF, CRLF, blank lines and surrounding whitespace [[compiler-source-state-6](#compiler-source-state-6)].
 It shall verify that semantic refusal, malformed results, mismatched question identity or authority, stale Source-item context and empty replies confer no retained approval or later call [[compiler-source-state-6](#compiler-source-state-6)].
-The suite shall verify unchanged repository receipts and the shipped lifecycle guidance [[compiler-source-state-6](#compiler-source-state-6)], without claiming that a fixture proves a future model-produced artifact conforms.
+The suite shall verify the shipped lifecycle guidance [[compiler-source-state-6](#compiler-source-state-6)], without claiming that a fixture proves a future model-produced artifact conforms.
 
 ### compiler-source-state-9
 
 When the [history-shape integration suite](../../src/compiler-history-shape.test.ts) drives real XState fresh, reset and repeated-question flows, it shall verify that initialized/reset empty retained arrays preserve their declared ordinary and continuation input shape with byte-identical actual prompts and terminal outcomes, and that malformed actual histories and absent required caller or approval evidence remain rejected [[compiler-source-state-8](#compiler-source-state-8)].
 Where the selected compiler is supplied through `PLAYBOOK_EXPERIMENT_COMPILER`, the suite shall also invoke that compiler's real SLC prompt-composition checker and verify that an absent-history control yields the documented scalar-probe composition refusal while the initialized array shape passes [[compiler-source-state-8](#compiler-source-state-8)].
 The suite shall verify the shipped initialization/reset guidance [[compiler-source-state-8](#compiler-source-state-8)], without claiming that its fixture establishes future generated-artifact conformance.
+
+### compiler-source-state-11
+
+When the integration suite drives a machine that clears its fields through the shared factory, it shall verify that the exported snapshot has no member for a cleared field, that a run restored from it ends as the live one does, and that the shipped gears2fsm definition states clearing in this way [[compiler-source-state-10](#compiler-source-state-10)].

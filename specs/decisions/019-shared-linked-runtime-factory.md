@@ -5,8 +5,8 @@
 
 ## Status
 
-Accepted.
-Amends [DR-016](016-script-actors-and-optimize-pass.md).
+Accepted; revised (2026-12-25).
+Amends [DR-016](016-script-actors.md).
 Amended by [DR-032](032-explicit-roles-session-players.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md).
 
 ## Context
@@ -24,13 +24,13 @@ Amended by [DR-032](032-explicit-roles-session-players.md), [DR-067](067-paralle
 
 - `createXStatePlaybookRuntime(machine, spec)` lives in `src/xstate-playbook-runtime.ts` and is re-exported from `@sublang/playbook/xstate-runtime` ([[playbook-runtime-5](../packages/playbook-runtime.md#playbook-runtime-5)]), so linked artifacts keep one shared engine import surface.
 - The machinery is hoisted from the reference CODE artifact verbatim where possible; the CODE behavior suites are the equivalence proof, and observable behavior shall not change under the move.
-- The factory provides every actor kind the machine declares — `player`, `script` ([DR-016](016-script-actors-and-optimize-pass.md)), direct `captain`, and nested `playbook` (literal and dynamic) via the shared bridge — and always implements the parked-session snapshot capability of [DR-031](031-shared-captain-session-front-ends.md) §7.
+- The factory provides every actor kind the machine declares — `player`, `script` ([DR-016](016-script-actors.md)), direct `captain`, and nested `playbook` (literal and dynamic) via the shared bridge — and always implements the parked-session snapshot capability of [DR-031](031-shared-captain-session-front-ends.md) §7.
 - Scope: flat FSMs that declare no parallel state (each snapshot exposes exactly one playbook state id), and the one parallel shape gears2fsm compiles ([DR-067](067-parallel-proposals-through-the-shared-factory.md)).
 
 ### 2. The `spec` parameter surface
 
 - Required: `snapshotOptions` — validate and JSON-snapshot the caller's per-run options.
-- Optional strategy members, each with a generic default derived from the FSM artifact's own data under the [SLC linker contract](../../slc/link.md): `label`, `machineInput`, `entryEvent` (deterministic textual entry), `bossEvents` (the exact judge-vs-runtime field metadata erased with the FSM's TypeScript event union), `classifyBossText`, `classificationStatus`, `composePlayerPrompt` / `composeCaptainPrompt` (default: continuation blocks plus canonical kebab-token-to-camel-field placeholder substitution), `buildJudgePrompt`, `extractRequiredFields` (default: bilingual `Output shall include` clause scan), `verbatimPayloadFields`, `resumableStateIds` (default: the FSM's `awaitBossReply` BOSS_REPLY targets), `roleStates` (complete local-role and display-label metadata that selects the canonical status and classification defaults), `statusesForState`, `normalizeTransitionEvent` / `transitionEventFields`, and `scriptCwd` (default: the validated options' `cwd`).
+- Optional strategy members, each with a generic default derived from the FSM artifact's own data under the [SLC linker contract](../../slc/link.md): `label`, `machineInput`, `entryEvent` (deterministic textual entry), `bossEvents` (the exact judge-vs-runtime field metadata erased with the FSM's TypeScript event union), `classifyBossText`, `classificationStatus`, `composePlayerPrompt` / `composeCaptainPrompt` (default: continuation blocks plus canonical kebab-token-to-camel-field placeholder substitution), `extractRequiredFields` (default: bilingual `Output shall include` clause scan), `verbatimPayloadFields`, `resumableStateIds` (default: the FSM's `awaitBossReply` BOSS_REPLY targets), `roleStates` (complete local-role and display-label metadata that selects the canonical status and classification defaults), `statusesForState`, and `normalizeTransitionEvent` / `transitionEventFields`.
 - A linker-emitted thin module therefore supplies `snapshotOptions`, `entryEvent`, complete `roleStates`, any additional `bossEvents` contracts, and `transitionEventFields`; hand-maintained artifacts override members only to preserve behavior that does not invent host binding.
 - The shared classifier always uses the flat exact `{ type, ...declaredFields }` wire shape, keeps textual fields runtime-owned, and permits applicable entry or interrupt directives while parked.
 - Classified entry types come from the initial parked state's own transitions; they do not need deterministic `entryEvent` metadata or a separate reset hook. A terminal restart validates against that initial state and the bound machine input by evaluating pure initialization on detached input without running returned executable actions or starting actors, then reconstructs only for a valid entry.
@@ -43,7 +43,7 @@ The linker and materializer preserve the resulting input contract rather than in
 
 ### 3. The linker emits thin modules for factory-backed FSMs
 
-- For an FSM in the shared factory's domain, `slc/link.md` §Output specifies the thin artifact: the relative FSM import, the derived `PlaybookRuntimeOptions` interface (plus `cwd` when a script state exists), the shared-contract type re-exports, the `_internal` composer surface, and the default-exported factory call.
+- For an FSM in the shared factory's domain, `slc/link.md` §Output specifies the thin artifact: the relative FSM import, the derived `PlaybookRuntimeOptions` interface, the shared-contract type re-exports, the `_internal` composer surface, and the default-exported factory call.
 - Every newly emitted thin artifact shall include `roleStates` as the complete map of its typed delegated-role states to the canonical GEARS role and exact FSM description, using an empty map when no such state exists.
 - Emitted output stays erasable TypeScript with a source-only relative FSM import and bare package specifiers for the shared engine and contract modules.
 

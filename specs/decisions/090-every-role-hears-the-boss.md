@@ -5,24 +5,22 @@
 
 ## Status
 
-Accepted (2026-10-12), revised (2026-12-11).
-Amends [DR-005](005-boss-reply-suspension-path.md), [DR-063](063-failures-explain-themselves.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md).
-Amended by [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md), [DR-123](123-check-the-outcome-before-delivery.md).
+Accepted (2026-10-12), revised (2026-12-25).
+Amends [DR-005](005-boss-reply-suspension-path.md), [DR-063](063-failures-explain-themselves.md).
+Amended by [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-123](123-check-the-outcome-before-delivery.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
-A walk of ten teams through the 17.8.1 build (2026-10-12) found four gaps:
+A walk of ten teams through the 17.8.1 build (2026-10-12) found gaps in what a player and Boss are told:
 
 - A reviewing role never saw the Boss's answers.
   One team's Lead said "第一轮我手上只有分析师自己的说法，没看到产品经理的答复"; another's said "That answer's text isn't in my input".
   A reply reached only the asking role's continuation, and a later role only where the Source asked to retain it; neither team's Source did, and each lost a review round.
 - In a Chinese run the continuation reached the player as English sentences: "Continue the same task using Boss’s reply below.", "Your previous question:", "Boss reply:".
-- A committed run's closing reply left out the commit's hash ("saved in one new commit on the current branch") and its branch ("放到当前分支", on a branch that was not `main`).
-  The outcome report carried no hash for a step's single commit, and no receipt named a branch.
 - A player's commit trailer named its model "GPT-6 (coder)" for `gpt-6.1-sol` in an analyst's step: nothing told the player its role or its model.
-- A Chinese team's failed run ended its Chinese closing reply with the shell's fixed English lines: "Repository changes made before the failure:", "- A step made one new commit; HEAD moved from … to the proven commit …", "The failure does not undo these commits.", "Failure: The acting player returned an unrecognized or incomplete result.", "Controls:", "- Stop /sprint-plan (ready)".
+- A Chinese team's failed run ended its Chinese closing reply with the shell's fixed English lines: "Failure: The acting player returned an unrecognized or incomplete result.", "Controls:", "- Stop /sprint-plan (ready)".
 
-This record changes [DR-005](005-boss-reply-suspension-path.md) §2's resumed-call blocks to carry language-neutral markers and every later call of the run to carry the run's exchanges; [DR-088](088-a-commit-outcome-takes-every-new-commit.md) §3's commit statements to name their branch, with a step's one new commit reaching the closing reply's facts; and the failure, control and commit lines of [DR-063](063-failures-explain-themselves.md) §4 and [DR-089](089-judge-replies-take-the-machines-shapes.md) §3 to carry marks and identifiers, the settlement facts keeping their words.
+This record changes [DR-005](005-boss-reply-suspension-path.md) §2's resumed-call blocks to carry language-neutral markers and every later call of the run to carry the run's exchanges, and the failure and control lines of [DR-063](063-failures-explain-themselves.md) §4 to begin with marks.
 Source-required retention under [[compiler-source-state-2](../packages/compiler-source-state.md#compiler-source-state-2)] stands as the stronger guarantee.
 
 Considered and declined:
@@ -30,7 +28,6 @@ Considered and declined:
 - Leaving Boss context to Source authors: two of ten Sources did not ask, and a reviewer cannot ask for what it was never told.
 - Relaying only the latest exchange: a second review round needs the first round's answer.
 - Translating the labels into the run's language: the runtime does not know that language, and markers need none.
-- Reading the branch when the reply is composed: HEAD may have moved since the step; the step's own after observation is the evidence.
 
 ## Decision
 
@@ -55,26 +52,21 @@ Considered and declined:
    Without a known model, including without bindings, give the role alone and credit the contributor by role alone where Git attribution is required.
    A setting, adapter or placeholder never counts as a model.
    These names affect only prompt composition, leaving call settings and session continuity unchanged.
-   The same block then tells the player to finish the step and report its result in this reply, and to wait for and verify any work it starts ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
-4. **A reply names each commit and its branch.**
-   - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check of a call that keeps a baseline requires HEAD to still name it, a call that keeps none being told the branch where it differs ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
-   - A step's commit statements name that branch: DR-088 §3's statements, a failed turn's included ([DR-089](089-judge-replies-take-the-machines-shapes.md) §3).
-   - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.` and is appended as a mark to the reply, whatever its kind and whatever its model wrote, as every commit is ([DR-115](115-boss-is-told-what-the-ledger-proves.md)).
-   - The closing-reply prompt names each commit by its hash and its branch as the report gives them, except in a reply that relays a pending question, which adds no settlement fact ([DR-070](070-captain-relays-player-questions.md)).
-5. **The shell's marked lines carry no sentences.**
-   The marked lines remain separate from the stop explanation of [DR-123](123-check-the-outcome-before-delivery.md) and read as structure in any language, while the model's closing reply, which speaks the Boss's language, explains them from the settlement facts, whose words stay:
-   - a step's commits read `✓ <commits> ⎇ <branch>`, commits whose maker the record does not show `~ <commits> ⎇ <branch>`, a commit already at HEAD `✓ = <head> ⎇ <branch>`, and a movement of HEAD beside work left uncommitted `✓ <baselineHead> ⟶ <afterHead> ⎇ <branch>` ([DR-115](115-boss-is-told-what-the-ledger-proves.md));
-   - the failure line reads `✕ <code>` and the identities its cause carries — role, nested playbook, heads, commit, paths — joined by ` · `, and no recorded reason or message, so nothing the shell would withhold reaches it;
-   - each control reads `▸ <label>`, or `▹ <label> · <standing> · <reason>` where it is not ready, by the closed standing and reason identifiers.
+4. **The prompt asks for a finished step.**
+   The first block of every player prompt then tells the player to finish the step and report its result in this reply, and to wait for and verify any work it starts ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+5. **The shell's own lines begin with a mark.**
+   They remain separate from the stop explanation of [DR-123](123-check-the-outcome-before-delivery.md), each on one line whose mark reads as structure in any language, while the model's closing reply explains them in the Boss's language from the settlement facts:
+   - the failure line reads `✕ <code>` and the identities its cause carries — role, nested playbook — joined by ` · `, then `: ` and why it failed in the words of [DR-063](063-failures-explain-themselves.md) §4, withheld where any statement of the shell withholds them;
+   - each control reads `▸ <label>`.
 
 ## Consequences
 
 - Every player prompt begins with the role line, and calls after a Boss reply grow by the run's exchanges.
 - Compiled artifacts need no recompilation: their composers call the shared continuation helper, and the runtime adds the role line and the exchanges around their result.
-- A Playbook release before this one rejects a runtime snapshot carrying `bossExchanges` and a ledger whose observations carry `branch`; hosts sharing a session store upgrade together.
-- A single commit's hash and branch reach the Boss as a mark appended to the reply, of whatever kind, and also through the result-phase reply the model composes from the settlement facts; a reply the shell composes that lists the fact carries no second mark for it.
+- A Playbook release before this one rejects a runtime snapshot carrying `bossExchanges`; hosts sharing a session store upgrade together.
 - Source-owned retention, such as DEV's discussion history, keeps its own words; only the runtime's framing changes.
 - A compiled artifact's composer keeps the labelled continuation slc's prompt-contract verifier pins; the runtime hands a composer no question and reply and marks them itself, so the verifier of an installed slc keeps passing.
 - A nested playbook runs its own run: the parent's exchanges reach it only through the text the parent hands off.
-- A failure line no longer states the reason in words; the closing reply states it from the facts, and a shell-composed fallback reply lists the facts in English.
-- Still English after this decision: the unresolved-effect, carried-change and resumption reports, the fallback and give-up replies, the shell's own `Stop <command>` label and the runtime's action labels such as `Retry: …`.
+- The Boss reads why a run stopped on every report of it, whatever the closing model leaves out; where that model says it too, it is said twice.
+- The failure line gives a reason in English or as it was recorded, whatever the run's language, and a shell-composed fallback reply lists the facts in English.
+- Still English after this decision: the resumption reports, the fallback and give-up replies, the shell's own `Stop <command>` label and the runtime's action labels such as `Retry: …`.

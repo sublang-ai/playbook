@@ -6,8 +6,8 @@
 ## Status
 
 Accepted (2026-11-08).
-Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
-Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md).
+Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md).
+Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -25,10 +25,10 @@ Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-t
 
 ### 1. One review per intent
 
-This replaces [DR-004](004-link-code-fsm-to-playbook-runtime.md) §3's review after each commit and [DR-088](088-a-commit-outcome-takes-every-new-commit.md)'s one-commit review request.
+This replaces [DR-004](004-link-code-fsm-to-playbook-runtime.md) §3's review after each commit.
 CODE shall run its phases — a direct implementation, or a new-IR phase followed by one phase per IR task, or an existing IR's remaining tasks — each ending with one `code`-owned commit, and shall call REVIEW once after the direct phase or the final IR-task phase.
 A new-IR or nonfinal IR-task phase continues to the next IR-task phase without a review.
-The review request names the full scope supplied in the original intent, every phase's receipt-owned commit oldest first, the resulting repository state, the final phase's Coder output and any IR number.
+The review request names all the requested work, including the commits after the one CODE started from up to the one its check accepted ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)), the resulting repository state, the final phase's Coder output and any IR number.
 It states the review criteria, required checks, and intended use under [DR-118](118-review-at-the-round-bound.md).
 One direct implementation commit receives one review.
 An IR with one task also receives one review, after its task commit.

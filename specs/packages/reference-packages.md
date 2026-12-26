@@ -14,7 +14,8 @@ This package defines how BRANCH, CODE, DECIDE, DEV, INSPECT, PR and REVIEW are k
 
 The repository shall keep each playbook in `reference/<id>/` as the spec package `sublang/<id>`, with that folder holding the repository's only maintained copy of the playbook's source and compiled files and its `meta.yaml` declaring:
 
-- format `3`, organization `sublang`, name `<id>`, its own semantic version, a description and the license `Apache-2.0`;
+- format `3`, organization `sublang`, name `<id>`, a description and the license `Apache-2.0`;
+- its own semantic version, above every published one that holds other files, and of a new major once it declares another artifact schema, since no engine runs both and a caret range must not mix them ([DR-022](../decisions/022-runtime-compatibility-contract.md));
 - `playbooks/<id>` as its one public entry under `main`;
 - as dependencies, exactly the `sublang/<id>` packages of the playbooks it calls directly, each at a caret range admitting the version in this repository.
 
@@ -55,7 +56,7 @@ When the checkout is installed from its committed lockfile, `@sublang/playbook` 
 
 When the `checks` CI job runs the package check on Node 22, with `@sublang/spex` 8.0.0-beta.4 fetched for the check and the project's own Spex dependency unchanged, the check shall preview all seven packages, install copies of their folders by path in a separate project declaring `"type": "commonjs"`, and fail unless:
 
-- each package's source and compiled files are tracked nowhere else but the frozen records under `reference/compilation-evidence/`, and its manifest declares the required identity, entry and directly called playbooks [[reference-packages-1](#reference-packages-1)];
+- each package's source and compiled files are tracked nowhere else but the frozen records under `reference/compilation-evidence/`, and its manifest declares the required identity, entry and directly called playbooks, at ranges that admit the installed copies, and a major no lower than the first for the artifact schema its registry declares [[reference-packages-1](#reference-packages-1)];
 - each preview run from `reference/` succeeds [[reference-packages-4](#reference-packages-4)] and lists exactly the specified files, and the folder tracks nothing else but generated checks and their `.slc-verify/` support [[reference-packages-2](#reference-packages-2)];
 - plain Node loads every registry from its folder in the installed checkout, with `@sublang/playbook` resolving to that checkout [[reference-packages-6](#reference-packages-6)];
 - the `playbook` command loads all seven installed registries, and their modules import nothing beyond the permitted specifiers [[reference-packages-3](#reference-packages-3)].

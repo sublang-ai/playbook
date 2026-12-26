@@ -6,7 +6,7 @@
 ## Status
 
 Accepted.
-Amended by [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md).
+Amended by [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -37,7 +37,7 @@ Consumers that vendor and pin the `slc/link.md` text and adopt playbook releases
 ### 3. Scope
 
 - Every entry registry declares a required `artifactSchema` ([DR-032](032-explicit-roles-session-players.md)); the Captain host validates it before runtime construction, and a shared-factory entry must agree with its `spec.compat.artifactSchema`.
-- The supported artifact schema is authority schema `3` under runtime ABI `1`, carrying the outcome authority of [DR-040](040-outcome-authority-effect-reconciliation.md), including the public `unresolved-effect` run-result variant and bounded Captain-settlement evidence.
+- The supported artifact schema is `4` under runtime ABI `1`: it carries the outcome authority of [DR-040](040-outcome-authority-effect-reconciliation.md) and a script step's kept output, and declares nothing about a repository ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)); every earlier schema is refused.
 - `playbook run` gains no compatibility flags: a construction-time throw from a selected entry's `createRuntime` settles through the shared Captain action and reply path, while a throw during headless host construction before a Boss turn starts remains a `playbook run: <message>` configuration diagnostic with exit `1` ([[playbook-cli-20](../packages/playbook-cli.md#playbook-cli-20)]), as amended by [DR-031](031-shared-captain-session-front-ends.md).
 
 ## Consequences

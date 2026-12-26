@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted; revised (2026-12-25).
 Amends [DR-007](007-hidden-judge-captain-pane.md).
 Amended by [DR-073](073-durable-step-progress.md).
 
@@ -17,6 +17,7 @@ Raw questions can be hard to understand; shortening them before Captain reads th
 ## Decision
 
 Captain receives every current question in full and explains it briefly in plain language, preserving the choices, constraints, and uncertainty Boss needs to answer.
+A reply that relays a question puts anything else it reports before the question, ends with the question's own asking sentence, unchanged, and asks nothing else.
 The runtime retains the original question and delivers Boss's answer unchanged.
 Question status lines carry a presentation marker so the shell can replace them with Captain's reply, without another model call or any change to the waiting state.
 This supersedes the raw-question presentation requirement of [DR-007](007-hidden-judge-captain-pane.md).
