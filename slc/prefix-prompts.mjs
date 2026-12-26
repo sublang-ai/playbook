@@ -118,7 +118,7 @@ export function prefixPrompts(text, { keep = [] } = {}) {
     if (quoteStart === end) continue;
     let quoteEnd = quoteStart;
     while (quoteEnd < end && PROMPT_LINE.test(lines[quoteEnd])) quoteEnd++;
-    // A script item's blockquote is shell text, not a prompt (optimize.md).
+    // A script item's blockquote is shell text, not a prompt (text2gears.md).
     const acting = lines.slice(start.index + 1, quoteStart).join(' ');
     if (/\bCaptain shall run:/.test(acting) || keep.includes(start.id)) continue;
     const replaced = prefixBlockquote(lines.slice(quoteStart, quoteEnd));
