@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **On success, the closing reply leads with `Delivered` lines for complete milestones, if any.** The Captain can still see earlier player reports and is instructed to give the run's final result precedence over them. [DR-124](specs/decisions/124-a-finished-run-reports-its-own-result.md)
+- **On success, the closing reply includes `Delivered` lines for complete milestones before the closing prose, following any previous job's stop summary.** The Captain can still see earlier player reports and is instructed to give the run's final result precedence over them. [DR-124](specs/decisions/124-a-finished-run-reports-its-own-result.md)
 - An operation that rejects with `undefined` or `null` now counts as failed, as one that rejects with an Error does, at the runtime's public boundaries, in the cause, failed member and retry of the run it stops, in the Captain shell's disposal, presentation and continuity, in `playbook run`'s lease release and host cleanup, and in the interactive launch's recovery of an abandoned run. The failure a run records for it reads `Unknown error`.
 
 ## [21.0.0] - 2026-12-13
