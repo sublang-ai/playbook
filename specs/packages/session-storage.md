@@ -330,7 +330,7 @@ When the integration suite opens fresh sessions through the public session-host 
 - without a choice, the fresh session takes the newest session's run and that session's manifest changes [[session-storage-28](#session-storage-28)];
 - with the newest refused, every file of it is unchanged and no lease was taken on it, while the fresh session takes the run of the next older admitted one, each asked for again under the source lease [[session-storage-28](#session-storage-28)];
 - a refused history-only or unreadable session blocks no older admitted one, though either blocks it when admitted [[session-storage-28](#session-storage-28)];
-- a refusal or failure under the source lease changes no record, the refusal starting the fresh session empty and the failure leaving it absent with only files that its deletion removes [[session-storage-28](#session-storage-28)], [[session-storage-12](#session-storage-12)];
+- a refusal or failure under the source lease changes no source record, the refusal starting the fresh session empty without asking about an older session and the failure leaving it absent with only files that its deletion removes [[session-storage-28](#session-storage-28)], [[session-storage-12](#session-storage-12)];
 - each invalid answer fails the opening with no file of the other session changed and the fresh session absent, and a choice that is no function fails it before the fresh session is leased [[session-storage-28](#session-storage-28)];
 - a choice given with the fresh boundary of a launch is honored like one given beside it [[session-storage-28](#session-storage-28)].
 

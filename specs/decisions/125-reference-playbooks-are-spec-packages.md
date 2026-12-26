@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-21).
+Accepted (2026-12-21), revised (2026-12-25).
 Amends [DR-044](044-dev-planning-workflow.md).
 
 ## Context
@@ -38,7 +38,10 @@ Publishing the packages, dropping the seven from the npm package and renaming `r
 ## Consequences
 
 - Behavior, prompts, names and the npm package's exports and commands stay the same.
-- The npm package ships the same files, CODE's introspection helper included, but the seven's sources and compiled files change path. Spex IDE and SLC read some of the old paths, so their updates must accompany the npm release that carries this move.
+- The npm package ships the same files, CODE's introspection helper included, but the seven's sources and compiled files change path.
+  Spex IDE and SLC read some of the old paths.
+  Playbook publishes independently and the release maintainer then notifies both projects of the changes they need.
+  Shared installations stay on Playbook 21 until the relevant projects release compatible versions.
 - Spex IDE accepts a project's playbook only when its module exports `spexRegistryContract`, which these do not. It must accept them before publication is useful there.
 - `spex publish` run from the repository root does not find the packages.
 - npm can no longer install from this Git repository or inside a checkout, because it refuses a `link:` development dependency. Development already uses pnpm, and installing the published package is unaffected.

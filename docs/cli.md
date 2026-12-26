@@ -8,8 +8,11 @@ interactive tmux-play UI and a headless `playbook run` turn for scripts and
 CI. Both use the same compiled Captain, enabled catalog, players, nested
 stack, and [config](configuration.md); only presentation differs.
 
-The interactive form requires tmux 3.3 or newer and `glow` on `PATH`;
-the headless form requires neither presentation tool.
+Playbook requires Node.js 20.6.0 or later. Native Windows storage requires
+Node.js 22.19 or later. SLC, the compiler, states its own requirements.
+
+The interactive form requires tmux 3.3 or newer and `glow` on `PATH`.
+The headless form requires neither presentation tool.
 
 ## Installing agent SDKs
 
@@ -184,13 +187,19 @@ success once GitHub confirms the merge. It reports separately whether it could
 update the local default branch while preserving your work. [DR-116](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/116-end-to-end-development.md)
 
 Use `/branch <issue or request>` to create and check out `issue-N-slug` or a
-request slug at the current commit. Use `/pr` on an attached non-default branch
-whose HEAD has recorded passing verification and an independent review for the
-scope being delivered. Both preserve staged, unstaged, and untracked changes.
-If the task leaves a genuine choice about using existing local edits, the
-workflow asks about the affected paths before acting on them.
+request slug at the current commit. To continue on the branch you have checked
+out, name it and say so: `/branch` verifies it without creating or switching
+anything, and `/dev` delivers it, asking first about earlier commits outside
+your request. The default branch cannot be continued. Use `/pr` on an attached
+non-default branch whose HEAD has recorded passing verification and an
+independent review for the scope being delivered. `/branch` and `/pr`
+preserve staged, unstaged, and untracked changes. If the task leaves a genuine
+choice about using existing local edits, CODE, or REVIEW when it fixes findings,
+asks about the affected paths before acting on them.
 BRANCH, PR, and DEV's GitHub issue lookup and delivery require `gh`
 authenticated for the repository's GitHub remote.
+BRANCH runs its checks with `sh`, `node`, `git` and `gh` on `PATH`, including
+when DEV calls it. Creating a branch also requires Git with `git switch`.
 
 ## Headless
 
@@ -452,9 +461,10 @@ Coder commit arm, take the last new commit in the receipt. CODE and DECIDE also 
 Reviewer calls, DECIDE's proposal calls, every DEV Analyst planning call,
 BRANCH's Coder call, and PR's opening and diagnosis calls require the current
 commit, index, and worktree contents to stay the same. BRANCH takes its base
-revision from the receipt. PR's check waits, fix publication, merge, and local
-checkout and update are script steps. After an interruption during a fix push
-or merge, PR checks GitHub before retrying the operation.
+revision from the receipt. BRANCH's checks and branch checkout, and PR's check
+waits, fix publication, merge, and local checkout and update, are script steps.
+After an interruption during a fix push or merge, PR checks GitHub before
+retrying the operation.
 
 If interruption, missing semantic evidence, concurrent work, or an ambiguous
 repository delta prevents those facts from agreeing, the workflow parks
