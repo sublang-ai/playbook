@@ -424,8 +424,9 @@ it.each(['claude', 'codex'] as const)('aborts the turn at the investigation dead
   const deadline = new AbortController();
   harness.hang = () => deadline.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
   const original = AbortSignal.timeout.bind(AbortSignal);
-  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 150_000 ? deadline.signal : original(ms));
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 150_000 ? deadline.signal : original(ms));
   const outcome = await controller.handleBossTurn('Why did it stop? Look into it.').then(value => ({ value }), (error: unknown) => ({ error }));
+  expect(timeout).toHaveBeenCalledWith(150_000);
   vi.restoreAllMocks();
   const after = await harness.world();
   const read = await controller.read();

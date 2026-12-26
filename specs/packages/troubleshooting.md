@@ -203,7 +203,11 @@ When the integration suite drives the real shell, it shall verify investigation 
 
 ### troubleshooting-19
 
-When integration tests run an investigation against a real adapter with a writable worktree, they shall observe no file, machine, or question changed, the managed browser, configured skills, and configured MCP servers off, no delegation requested, tools limited to reading by the policy or tool list its adapter enforces, and the authored prompt alone restricting what that adapter cannot [[troubleshooting-8](#troubleshooting-8)]; one hidden call recorded before it starts and with its result, its output shown only through the closing reply, and a deadline ending the call alone where the host can cancel one call and aborting the turn where it cannot, the run unchanged either way [[troubleshooting-9](#troubleshooting-9)].
+When integration tests run an investigation against a real adapter with a writable worktree, they shall verify:
+
+- no file, machine, or question changed, the managed browser, configured skills, and configured MCP servers off, no delegation requested, tools limited to reading by the policy or tool list its adapter enforces, and the authored prompt alone restricting what that adapter cannot [[troubleshooting-8](#troubleshooting-8)];
+- in the live case with an unavailable worker, one attempt and at most one automatic retry in the turn that stopped the run [[troubleshooting-15](#troubleshooting-15)] and no worker call during the investigation [[troubleshooting-8](#troubleshooting-8)];
+- one hidden call recorded before it starts and with its result, its output shown only through the closing reply, and a deadline set to 150 seconds that ends the call alone where the host can cancel one call and aborts the turn where it cannot, the run unchanged either way [[troubleshooting-9](#troubleshooting-9)].
 
 ### troubleshooting-20
 

@@ -120,10 +120,9 @@ playbooks:
   try {
     const first = await controller.handleBossTurn('/question-flow Help me choose preview or production.');
     expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
-    // The real Captain may prepare and retry the stopped step in that turn
-    // (recovery-14), so only the investigation's own effect on the count is fixed.
+    // The Captain may retry this unavailable worker once in the stopping turn (recovery-14).
     const workerCalls = UnavailableWorker.calls;
-    expect(workerCalls).toBeGreaterThanOrEqual(1);
+    expect([1, 2]).toContain(workerCalls);
     expect(controller.listShellActions().some(({ id }) => id.startsWith('investigate:'))).toBe(true);
     const before = await world();
 
