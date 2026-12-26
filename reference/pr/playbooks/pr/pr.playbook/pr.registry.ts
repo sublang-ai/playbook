@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
-import type { PlaybookHostCapabilities, PlaybookRuntime } from './pr.playbook.js';
-import createPlaybookRuntime from './pr.playbook.js';
+import createPlaybookRuntime, { type PlaybookRuntime } from './pr.playbook.js';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -20,24 +18,19 @@ export interface PrPlaybookRegistryEntry {
   id: 'pr';
   command: 'pr';
   intent: string;
-  artifactSchema: 3;
+  artifactSchema: 4;
   runtimeProfile: {
     readonly kind: 'shared-factory';
     readonly compat: {
-      readonly artifactSchema: 3;
+      readonly artifactSchema: 4;
       readonly runtimeAbi: number;
     };
   };
   requiredRoleIds: readonly ['coder'];
   concurrentRoleSets: readonly [];
-  readonly repositoryEntry: Readonly<{ openPullRequest: 'existing-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): PrOptions;
-  createRuntime(
-    options: PrOptions,
-    hostCapabilities: PlaybookHostConstructionCapabilities &
-      PlaybookHostCapabilities,
-  ): PlaybookRuntime;
+  createRuntime(options: PrOptions): PlaybookRuntime;
 }
 
 // CODE owns and labels the rounds of each repair. PR's suspended
@@ -45,7 +38,7 @@ export interface PrPlaybookRegistryEntry {
 // rounds; its script states run no agent at all. Only the Coder publication
 // round is PR's own.
 export const prStateCountLabels = {
-  openPullRequest: 'publication round',
+  opening: 'publication round',
 } as const;
 
 export const prCopyPasteGuardNames = ['opened'] as const;
@@ -102,24 +95,17 @@ export const prPlaybookRegistryEntry: PrPlaybookRegistryEntry = {
   command: 'pr',
   intent:
     'publish a branch head with clean independent review and passing verification for the full proposed delivery, wait for its pull request checks, repair actionable failures through code, and merge it',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
   }),
   requiredRoleIds: ['coder'],
   concurrentRoleSets: [],
-  repositoryEntry: Object.freeze({ openPullRequest: 'existing-work' }),
   summaryPolicy: prSummaryPolicy,
   validateOptions: validatePrOptions,
-  createRuntime(options, hostCapabilities) {
-    // The script states run `gh` and `git` in the repository the host
-    // governs: the linked `cwd` option is composed here from the host's
-    // authority working directory (DR-040 §2), never from configuration.
-    return createPlaybookRuntime({
-      configuredOptions: { ...options, cwd: hostCapabilities.authority.cwd },
-      hostCapabilities,
-    });
+  createRuntime(options) {
+    return createPlaybookRuntime(options);
   },
 };
 

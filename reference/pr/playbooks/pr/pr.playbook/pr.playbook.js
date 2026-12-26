@@ -4,16 +4,11 @@
 // FSM: "./pr.fsm.ts"; export: prMachine; strategies: shared defaults with labelled string relays and nested actors.
 import { prMachine as machine } from "./pr.fsm.js";
 import { createXStatePlaybookRuntime, snapshotJsonValue, composePlayerContinuation, } from '@sublang/playbook/xstate-runtime';
-const OPTION_SCHEMA = {
-    "cwd": {
-        "type": "string",
-        "required": false
-    }
-};
+const OPTION_SCHEMA = {};
 const INPUT_MAPPING = {};
 const RESUMABLE_STATE_IDS = new Set([
-    "openPullRequest",
-    "diagnoseChecks"
+    "opening",
+    "diagnosis"
 ]);
 const UNFINISHED_FINAL_STATE_IDS = new Set([
     "notPublished",
@@ -76,12 +71,12 @@ const runtimeSpec = {
     ...{
         "label": "PR",
         "compat": {
-            "artifactSchema": 3,
+            "artifactSchema": 4,
             "runtimeAbi": 1
         },
         "entryEvent": {
-            "type": "START_PR",
-            "textField": "callerInput",
+            "type": "BOSS_INTENT",
+            "textField": "bossIntent",
             "contextField": "callerInput"
         },
         "bossEvents": [
@@ -92,33 +87,26 @@ const runtimeSpec = {
                         "source": "judge",
                         "required": true,
                         "values": [
-                            "openPullRequest",
-                            "diagnoseChecks",
-                            "waitForChecks",
-                            "publishFix",
-                            "waitForFixChecks",
-                            "mergePullRequest",
-                            "updateLocalDefault",
-                            "ready",
-                            "failed"
+                            "opening",
+                            "diagnosis"
                         ]
                     }
                 }
             }
         ],
         "roleStates": {
-            "openPullRequest": {
+            "opening": {
                 "role": "coder",
-                "label": "Identify or publish the reviewed delivery on GitHub."
+                "label": "Coder identifies the delivery on GitHub, publishing the branch and opening its pull request only as needed."
             },
-            "diagnoseChecks": {
+            "diagnosis": {
                 "role": "coder",
-                "label": "Diagnose failed check observation on the pinned published head."
+                "label": "Coder diagnoses the check wait on the pinned pull request and published head."
             }
         },
         "outcomeAuthority": {
             "governedPlayerStates": {
-                "openPullRequest": {
+                "opening": {
                     "opened": {
                         "fields": {
                             "coderOutput": "presentation",
@@ -127,10 +115,8 @@ const runtimeSpec = {
                             "pullRequestRepository": "semantic",
                             "pullRequestBase": "semantic",
                             "deliveryBranch": "semantic",
-                            "publishedHead": "effect",
                             "mergePolicy": "semantic"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     },
                     "reportedMerged": {
                         "fields": {
@@ -139,64 +125,55 @@ const runtimeSpec = {
                             "pullRequestUrl": "semantic",
                             "pullRequestRepository": "semantic",
                             "pullRequestBase": "semantic",
-                            "deliveryBranch": "semantic",
-                            "publishedHead": "effect"
-                        },
-                        "repositoryDisposition": "unchanged"
+                            "deliveryBranch": "semantic"
+                        }
                     },
                     "notPublished": {
                         "fields": {
                             "coderOutput": "presentation"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     },
                     "needsBossReply": {
                         "fields": {
                             "question": "presentation"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     }
                 },
-                "diagnoseChecks": {
+                "diagnosis": {
                     "reportedMerged": {
                         "fields": {
                             "coderOutput": "presentation"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     },
                     "actionable": {
                         "fields": {
                             "coderOutput": "presentation"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     },
                     "waitAgain": {
                         "fields": {
                             "coderOutput": "presentation"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     },
                     "blocked": {
                         "fields": {
                             "coderOutput": "presentation"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     },
                     "needsBossReply": {
                         "fields": {
                             "question": "presentation"
-                        },
-                        "repositoryDisposition": "unchanged"
+                        }
                     }
                 }
             }
         },
         "placeholderFields": {},
         "transitionEventFields": [
-            "callerInput",
+            "bossIntent",
+            "targetId",
             "answer",
-            "questionId",
-            "targetId"
+            "questionId"
         ],
         "controlContextFields": []
     },

@@ -9,7 +9,7 @@ Roles:
 
 The caller supplies an inspection request, including the subject, any requested comparison or explanation, and relevant context.
 The host supplies only the attachments selected for this engagement and any explicitly enabled browser tools.
-`inspect` investigates and explains existing material or a running interface without changing the repository, implementing a fix, or making a commit.
+`inspect` investigates and explains existing material or a running interface, and asks for no change, fix or commit.
 
 At the start of `inspect` and after each Boss reply, Captain shall relay the inspection request and relevant discussion context to Inspector in quotes (`>`), along with the following instruction:
 
@@ -29,12 +29,11 @@ Otherwise, complete the requested inspection and explain the findings, answering
 
 The inspection has three semantic outcomes: needs Boss reply, completed, and unavailable.
 Each outcome requires affirmative support in Inspector's response; no outcome depends on a fixed presentation format.
-Every Inspector call requires the repository to remain unchanged.
 
 For needs Boss reply, `inspect` shall use the standard Boss-question suspension with Inspector's complete response.
 After Boss replies, it shall resume Inspector in the same conversation with the answer and original request; include the previous question when the conversation starts fresh.
 
-For completed, `inspect` shall terminate successfully with `{ status: 'complete', report }`, where `report` is Inspector's complete explanation, and its terminal description shall state that the inspection is complete without a repository change.
+For completed, `inspect` shall terminate successfully with `{ status: 'complete', report }`, where `report` is Inspector's complete explanation, and its terminal description shall state that the inspection is complete.
 
 For unavailable, `inspect` shall terminate as an authored failure with `{ status: 'unavailable', report }`, where `report` is Inspector's complete explanation of the missing evidence or tools, and its terminal description shall state that the requested inspection could not be completed.
 A failed or interrupted agent call follows the standard failure or abort path and never establishes completed inspection.

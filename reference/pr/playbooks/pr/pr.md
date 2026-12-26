@@ -18,22 +18,30 @@ The caller supplies the original request, including any named issue, and may als
 
 `pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it identifies or publishes the delivery, requests eligible auto-merge, observes checks, calls `code` for supported repairs and confirms the exact merge.
 PR makes no file edits or commits of its own. CODE supplies the evaluated revision with all repair commits.
-The check waits, the fix publication, the merge, and the local update are mechanical steps: each runs one fixed command whose exit status alone decides its two outcomes, reads no conversation, and produces no prose.
-Each wait and each fix publication queries the pinned repository and pull request directly. A fresh push also checks the attached branch and reviewed HEAD because the checkout can change while CODE is suspended. The merge uses the pinned GitHub pull request and the checked OID.
-Each command binds the identities it uses as inert single-quoted shell literals.
+The check wait and the fix publication query the pinned repository and pull request directly. A fresh push also checks the attached branch and reviewed HEAD because the checkout can change while CODE is suspended. The merge uses the pinned GitHub pull request and the checked OID.
+What the commands of the wait, the fix publication, the merge and the local update print stays out of the workflow result.
 
 On a necessary question, preserve the pending request and resume the same Coder call with the answer. Allow retry of publication from the pins and the reviewed fix revision without requiring new evidence from a completed repair.
-Admit a Boss jump to fix publication only when the pinned delivery and reviewed candidate are available and `reviewedFixHead` differs from `publishedHead`. Once those OIDs match, refuse that jump before entering publication and leave the current step unchanged.
-The five commands each have a zero and a nonzero exit guard, in that order. Accept only nonnegative integer exit statuses consistent with the guard. Use `checksPassed` and `checksFailed` on both waits, `fixPublished` and `fixNotPublished` on publication, `merged` and `mergeRefused` on confirmation, and `localDefaultUpdated` and `localDefaultNotUpdated` on local update. Each required literal selects only a retained target or a fixed operation already encoded in that command.
+Boss jumps to the opening or to the diagnosis alone: to the opening only while `<published-head>` is kept and no diagnosis has been accepted as `actionable` since the caller gave its input, and to the diagnosis only while the pins, `<published-head>` and `<merge-policy>` of an open delivery are retained.
+For the zero and the nonzero exit, in that order, use `checksPassed` and `checksFailed` on the wait, `fixPublished` and `fixNotPublished` on publication, `merged` and `mergeRefused` on confirmation, and `localDefaultUpdated` and `localDefaultNotUpdated` on local update.
 
-When the caller gives its input, Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
+When the caller gives its input, Captain shall read the commit at HEAD and keep the commit the command prints as `<published-head>` (`$`):
+
+> commit=$(git rev-parse -q --verify 'HEAD^{commit}') ||
+>   { echo 'Git can read no commit at HEAD: this work needs one.' >&2; exit 1; }
+> printf %s "$commit"
+
+A refusal parks `pr` as failed: "Git can read no commit at HEAD in this folder, and this work needs one. Make a commit, or start in the folder of your repository, then retry."
+
+When the commit is read, Captain shall relay the complete caller input and the commit in quotes (`>`) to Coder, along with the following instruction:
 
 > Original request: <caller-input>
+> Candidate: <published-head>
 
 ```markdown
 Identify the delivery on GitHub. Publish the branch and open its pull request only as needed, without changing any file or making any commit.
 Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.
-Use the attached non-default branch and its full HEAD OID as the candidate. Refuse a detached or default-branch checkout.
+The candidate is the commit on the `Candidate` line. Use the attached non-default branch as the delivery branch and require its HEAD to be the candidate. Refuse a detached or default-branch checkout, or another commit at HEAD.
 Resolve the intended GitHub remote repository and default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Confirm any supplied branch entry revision and last implementation commit are in the candidate's ancestry, in that order when both are supplied. The proposed delivery is the full change from the merge base with the target branch through the candidate.
 On entry and after every answer or retry, read GitHub before writing. Look across open, closed and merged pull requests for this branch. Keep any number and URL already established for this attempt. Match the base repository and default branch, head repository and branch, and full candidate OID. Refuse a conflicting open destination. Never infer delivery from the branch name, a push acknowledgement, checks or the absence of an open pull request.
 If matches compete, ask Boss which delivery to use. If GitHub shows this exact delivery merged, even with the remote branch removed, report it immediately without pushing, choosing a merge method or reconstructing review evidence.
@@ -50,21 +58,34 @@ For either open or merged delivery, report the exact number and URL, repository 
 For a definitive rejection without matching delivery, or if publication cannot be confirmed, open nothing further and report the reason. Stop at the report. Do not wait for checks, request a merge, merge or change checkout.
 ```
 
-Coder reports one of four affirmatively supported outcomes, preserving HEAD, index and worktree in every case.
+Coder reports one of four affirmatively supported outcomes.
 Use the delivery facts regardless of phrasing or additional work performed. No fixed reply format is required. Seek only missing facts on the same call, without repeating publication.
 
-- `opened` covers a confirmed open delivery, new or reused, even with nothing to push, checks running, passed or failed, or merge already requested. It requires the verified review, passing verification and resolved `mergePolicy` (`repository`, `merge`, `squash` or `rebase`). Proceed to the first check wait.
-- `reportedMerged` covers an exact observed merge, including one performed during this call. Require no policy or review evidence. Go straight to read-only merge confirmation.
+- `opened` covers a confirmed open delivery, new or reused, even with nothing to push, checks running, passed or failed, or merge already requested. It requires the verified review, passing verification and resolved `mergePolicy` (`repository`, `merge`, `squash` or `rebase`). The check wait follows.
+- `reportedMerged` covers an exact observed merge, including one performed during this call. Require no policy or review evidence. Read-only merge confirmation follows.
 - `notPublished` ends with Coder's complete report including the refusal or failure reason.
-- `needsBossReply` asks one question. Resume this same governed call with Boss's answer.
+- `needsBossReply` asks one question. Resume this same call with Boss's answer.
 
-The following opening outcome fields are exhaustive. Every authored outcome carries `coderOutput: <verbatim final text>`. Both `opened` and `reportedMerged` also carry `pullRequest`, `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase`, `deliveryBranch` and receipt-owned `publishedHead`. Only `opened` adds `mergePolicy`. Declare the receipt ownership in both results. The separate question outcome carries the question alone.
-On both `opened` and `reportedMerged`, accept `pullRequest` as a JSON integer from 1 through 2,147,483,647 or an ASCII decimal digit string in that range. Keep the original Judge candidate in the ledger. Store the number as an unpadded decimal string for all further steps and outputs.
-Validate all fields before accepting either opening arm. Require nonblank strings for the URL, base, branch and verbatim `coderOutput`, exactly three nonempty slash-separated components without whitespace for `pullRequestRepository` (hostname/owner/name), and a full lowercase 40- or 64-hex receipt OID. Reject a two-component repository even if the URL supplies a host. A refusal binds nothing and starts no command. Retain no policy for a new exact merge report.
-Retain `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch` exactly as confirmed. Take `publishedHead` solely from the unchanged receipt's observed HEAD. For every diagnosis and repair, keep the initial `publishedHead` as `originalEvaluatedRevision` and the complete `coderOutput` as `openingReport`. These two internal context names never appear as result fields. Neither opening arm proves delivery.
+The following opening outcome fields are exhaustive. Every authored outcome carries `coderOutput: <verbatim final text>`. Both `opened` and `reportedMerged` also carry `pullRequest`, `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch`. Only `opened` adds `mergePolicy`. The separate question outcome carries the question alone.
+On both `opened` and `reportedMerged`, accept `pullRequest` as a JSON integer from 1 through 2,147,483,647 or an ASCII decimal digit string in that range. Store the number as an unpadded decimal string for all further steps and outputs.
+Validate all fields before accepting either opening arm. Require nonblank strings for the URL, base, branch and verbatim `coderOutput`, and exactly three nonempty slash-separated components without whitespace for `pullRequestRepository` (hostname/owner/name). Reject a two-component repository even if the URL supplies a host. A refusal binds nothing and starts no command. Retain no policy for a new exact merge report.
+Retain `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch` exactly as confirmed. A jump to the opening keeps `<published-head>`. Only new caller input reads it anew. Neither opening arm proves delivery.
 
-When Coder reports an open pull request or a diagnosis permits another wait, Captain shall wait for the pull request's checks by running exactly the following command in the repository, with no other action and without reading its output:
+For every diagnosis and repair, keep the initial `publishedHead` as `originalEvaluatedRevision` and the complete `coderOutput` as `openingReport`. These two internal context names never appear as result fields.
+The accepted opening decides what follows, and only `opened` retains a `<merge-policy>`:
 
+- After `opened`, the check wait follows (`partial milestone: pr`): "PR opening reported and accepted", identified by `<pull-request-url>`.
+- After `reportedMerged`, read-only merge confirmation follows (`partial milestone: pr`): "Merge reported, awaiting confirmation", identified by `<pull-request-url>`.
+
+When an opening is accepted as `opened`, a diagnosis permits another wait, or a fix is published, Captain shall wait for the pull request's checks (`$`):
+
+> number='<pull-request>'
+> url='<pull-request-url>'
+> repository='<pull-request-repository>'
+> base='<pull-request-base>'
+> branch='<delivery-branch>'
+> head='<published-head>'
+> policy='<merge-policy>'
 > node -e '
 > const { execFileSync, spawnSync } = require("node:child_process");
 > const [number, url, repository, base, branch, head, policy] = process.argv.slice(1);
@@ -271,7 +292,7 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 >   if (uncertain === 6) refuse("required checks not established");
 >   execFileSync("sleep", ["10"]);
 > }
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'
+> ' -- "$number" "$url" "$repository" "$base" "$branch" "$head" "$policy"
 
 The wait has exactly two outcomes decided by exit status. Zero means `checksPassed` for passing checks, confirmed absence or the exact merge. Nonzero means `checksFailed` for diagnosis.
 On the first confirmed open observation, request auto-merge only for an eligible non-draft at the pinned OID with a permitted method and compatible queue. Observe again after any attempt. Never submit a direct merge during a wait or replace or withdraw a request. A refusal with no standing request keeps the normal check path.
@@ -279,7 +300,7 @@ With compatible acceptance, diagnose a failed required check immediately and ign
 For a standing request or queue entry with a workflow or code-scanning rule without a named check, wait while any check runs or the rollup is pending, even if all named requirements have passed. If no checks appear, require six consecutive observations of absence ten seconds apart with no outstanding named requirement. After required checks pass and activity stops or absence is established, continue to merge observation even when mergeability is blocked, behind or unstable. Without such a rule, continue as soon as the required checks pass under compatible acceptance.
 Without acceptance require the full rollup. When requirements are uncertain, running checks or a pending rollup reset the registration count. Diagnose on the sixth consecutive idle, inconclusive observation ten seconds apart. Retry an unreadable observation every five seconds without submitting. Reset the failure count on a readable observation and diagnose the sixth consecutive read failure. Without acceptance require six observations and no outstanding requirement to establish absence.
 
-When either check wait exits nonzero, Captain shall relay the delivery and its repair history in quotes (`>`) to Coder, along with the following instruction:
+When the check wait exits nonzero, Captain shall relay the delivery and its repair history in quotes (`>`) to Coder, along with the following instruction:
 
 > Original request: <caller-input>
 > Opening verification report: <opening-report>
@@ -300,7 +321,7 @@ Report the failing check, its repository cause, and a concrete new remedy when t
 Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.
 ```
 
-Diagnosis preserves HEAD, index and worktree. On `reportedMerged` go directly to read-only merge confirmation. On `actionable` retain the complete diagnosis and its new remedy for repair only on the matching open delivery. On `waitAgain` for pending checks or a cleared transient cause record `waitedHead` before repeating the first wait once per published OID. On another `waitAgain` for that OID even after restore, or on `blocked`, retain `checksFailed` with Coder's complete diagnosis for read-only confirmation. These four outcomes each carry only Coder's verbatim final text as `coderOutput`. Copy it into the internal `diagnosis` context field for later inputs. Neither that field nor the remedy or repair history adds any output property. A necessary unanswered question takes `needsBossReply` and resumes this same governed diagnosis with Boss's answer.
+On `reportedMerged` go directly to read-only merge confirmation. On `actionable` retain the complete diagnosis and its new remedy for repair only on the matching open delivery. On `waitAgain` for pending checks or a cleared transient cause record `waitedHead` before repeating the wait once per published OID. On another `waitAgain` for that OID even after restore, or on `blocked`, retain `checksFailed` with Coder's complete diagnosis for read-only confirmation. These four outcomes each carry only Coder's verbatim final text as `coderOutput`. Copy it into the internal `diagnosis` context field for later inputs. Neither that field nor the remedy or repair history adds any output property. A necessary unanswered question takes `needsBossReply` and resumes this same diagnosis with Boss's answer.
 
 When the diagnosis identifies a supported repair, Captain shall call playbook `code` with the following input in quotes (`>`):
 
@@ -317,13 +338,20 @@ When the diagnosis identifies a supported repair, Captain shall call playbook `c
 > Diagnosis: <diagnosis>
 > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause, in the simplest reliable way within the original request. Preserve the original IR reference and Verification obligations. Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision. Run all original and repair verification checks at that revision, including checks whose inputs changed during review. Return the canonical clean CODE result for that revision.
 
-A clean `code` result has exactly `status: "complete"`, `allReviewsPassed: true`, `lastCodeCommit` and `finalEvaluatedRevision`. Both OIDs must be full lowercase 40- or 64-hex strings. Test an invalid last commit with a valid evaluated revision. Distinguish clean success, insufficient JSON or absent output, and non-JSON output such as a nonfinite score. The last case is a control-plane failure with a JSON-safe error.
+A clean `code` result has exactly `status: "complete"`, `allReviewsPassed: true`, `lastCodeCommit` and `finalEvaluatedRevision`. Both OIDs must be full lowercase 40- or 64-hex strings. A result whose `lastCodeCommit` is invalid is not clean, also where its `finalEvaluatedRevision` is valid. `<reviewed-fix-head>` is the `finalEvaluatedRevision` of the clean result. Distinguish clean success, insufficient JSON or absent output, and non-JSON output such as a nonfinite score. The last case is a control-plane failure with a JSON-safe error.
 Only a canonical clean `code` success authorizes fix publication at its verified and independently reviewed `finalEvaluatedRevision`, a strict descendant of the current published head.
 When `code` supplies an authored abort or failure, or a terminal result that does not prove its success, retain `fixFailed` with that canonical child result for read-only confirmation.
 When the nested `code` call fails outside that authored result contract, `pr` shall park as failed and retain the control-plane error instead of reporting an authored outcome.
 
-When `code` succeeds, Captain shall publish the fix to the pull request by running exactly the following command in the repository, with no other action and without reading its output:
+When `code` succeeds, Captain shall publish the fix to the pull request (`$`):
 
+> number='<pull-request>'
+> url='<pull-request-url>'
+> repository='<pull-request-repository>'
+> base='<pull-request-base>'
+> branch='<delivery-branch>'
+> prior='<published-head>'
+> candidate='<reviewed-fix-head>'
 > node -e '
 > const { execFileSync, spawnSync } = require("node:child_process");
 > const [number, url, repository, base, branch, prior, candidate] = process.argv.slice(1);
@@ -448,7 +476,7 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 >   if (head === candidate) process.exit(0);
 > }
 > refuse("GitHub did not confirm the reviewed revision");
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<reviewed-fix-head>'
+> ' -- "$number" "$url" "$repository" "$base" "$branch" "$prior" "$candidate"
 
 The command uses the exact reviewed revision from `code` and requires it to descend strictly from the current published revision.
 A confirmed merge at the candidate OID succeeds immediately, even when the remote ref was deleted. Otherwise require the pinned open pull request and exact remote head ref before pushing, waiting or accepting an existing fix.
@@ -458,223 +486,21 @@ The exit status alone decides the outcome. Zero means the fix is published. Nonz
 
 Only confirmed fix publication updates the published head to the candidate OID. The other delivery pins, original evaluated revision and verification evidence survive repairs and resumption.
 
-When the fix is published, Captain shall wait for the pull request's checks again by running exactly the same command as the first wait in the repository, with no other action and without reading its output:
+When the fix is published, `reviewedFixHead` becomes the published head before the check wait starts again (`partial milestone: pr`): "Repaired PR head confirmed", identified by `<pull-request>`, `<pull-request-url>`, `<pull-request-repository>`, `<pull-request-base>`, `<delivery-branch>` and `<published-head>`.
 
-> node -e '
-> const { execFileSync, spawnSync } = require("node:child_process");
-> const [number, url, repository, base, branch, head, policy] = process.argv.slice(1);
-> const [host, owner, name] = repository.split("/");
-> const repoUrl = "https://" + repository;
-> const methods = ["MERGE", "SQUASH", "REBASE"];
-> function refuse(reason) {
->   console.error("PR: " + reason);
->   process.exit(1);
-> }
-> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
->     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
->     url !== repoUrl + "/pull/" + number || !base || !branch || base === branch ||
->     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
->     !["repository", "merge", "squash", "rebase"].includes(policy)) refuse("invalid delivery pins");
-> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
-> const api = ["api", "graphql", "--hostname", host];
-> const query = `query ObserveChecks($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
->   repository(owner:$owner, name:$name) {
->     url autoMergeAllowed defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
->     pullRequest(number:$number) {
->       id number url state baseRefName headRefName headRefOid headRepository { url }
->       isDraft mergeStateStatus reviewDecision isMergeQueueEnabled
->       mergeQueue { configuration { mergeMethod } }
->       mergeQueueEntry { state pullRequest { id headRefOid } }
->       autoMergeRequest { mergeMethod }
->       timelineItems(last:1, itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
->         nodes { __typename ... on RemovedFromMergeQueueEvent { beforeCommit { oid } } }
->       }
->       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
->         totalCount pageInfo { hasNextPage endCursor } nodes {
->           ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
->           ... on StatusContext { context state creator { __typename login } isRequired(pullRequestNumber:$number) }
->         }
->       } } } } }
->       baseRef {
->         refUpdateRule { requiresLinearHistory requiredStatusCheckContexts }
->         rules(first:100, after:$rulesAfter) {
->           pageInfo { hasNextPage endCursor }
->           nodes { type parameters {
->             ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
->             ... on PullRequestParameters { allowedMergeMethods }
->             ... on MergeQueueParameters { mergeMethod }
->           } }
->         }
->       }
->     }
->   }
-> }`;
-> function read(field, cursor) {
->   const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
->   if (field) args.push("-f", field + "=" + cursor);
->   const reply = spawnSync("gh", args, { encoding: "utf8" });
->   let result;
->   try { result = JSON.parse(reply.stdout); } catch { throw Error("GitHub read failed"); }
->   const repo = result.data?.repository;
->   const pr = repo?.pullRequest;
->   const exact = repo?.url === repoUrl && pr?.number === Number(number) && pr.url === url &&
->     pr.baseRefName === base && pr.headRepository?.url === repoUrl && pr.headRefName === branch && pr.headRefOid === head;
->   if (exact && pr.state === "MERGED") process.exit(0);
->   if (reply.status !== 0 || result.errors?.length) throw Error("GitHub read failed");
->   if (!exact || pr.state !== "OPEN" ||
->       repo.defaultBranchRef?.name !== base) refuse("no exact open delivery eligible for submission");
->   return { repo, pr };
-> }
-> function observe() {
->   const { repo, pr } = read();
->   const flags = [repo.mergeCommitAllowed, repo.squashMergeAllowed, repo.rebaseMergeAllowed];
->   if (!pr.id || !flags.every(flag => typeof flag === "boolean") ||
->       typeof pr.isMergeQueueEnabled !== "boolean" || typeof pr.isDraft !== "boolean" ||
->       !pr.mergeStateStatus || !pr.baseRef || !Object.hasOwn(pr.baseRef, "refUpdateRule")) refuse("base policy unavailable");
->   const commit = pr.commits?.nodes?.[0]?.commit;
->   if (commit?.oid !== head || !Object.hasOwn(commit, "statusCheckRollup")) refuse("checks for wrong or unknown revision");
->   const rollup = commit.statusCheckRollup;
->   function collect(field, connection, select) {
->     const seen = new Set();
->     const items = [];
->     for (;;) {
->       if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== "boolean") refuse("incomplete GitHub page");
->       items.push(...connection.nodes);
->       if (!connection.pageInfo.hasNextPage) return (items);
->       const cursor = connection.pageInfo.endCursor;
->       if (!cursor || seen.has(cursor)) refuse("incomplete pagination");
->       seen.add(cursor);
->       const next = read(field, cursor);
->       const other = next.pr.commits?.nodes?.[0]?.commit;
->       if (next.pr.id !== pr.id || other?.oid !== head || other.statusCheckRollup?.state !== rollup?.state ||
->           other.statusCheckRollup?.contexts.totalCount !== rollup?.contexts.totalCount ||
->           JSON.stringify(next.pr.autoMergeRequest) !== JSON.stringify(pr.autoMergeRequest) ||
->           JSON.stringify(next.pr.mergeQueueEntry) !== JSON.stringify(pr.mergeQueueEntry)) refuse("inconsistent observation");
->       connection = select(next.pr);
->     }
->   }
->   let allowed = methods.filter((method, i) => flags[i] && (policy === "repository" || policy.toUpperCase() === method));
->   const protection = pr.baseRef.refUpdateRule;
->   if (protection !== null && (typeof protection.requiresLinearHistory !== "boolean" ||
->       !Array.isArray(protection.requiredStatusCheckContexts))) refuse("branch protection unavailable");
->   const required = (protection?.requiredStatusCheckContexts ?? []).map(context => ({ context }));
->   let linear = protection?.requiresLinearHistory;
->   let opaque = false;
->   for (const rule of collect("rulesAfter", pr.baseRef.rules, p => p.baseRef.rules)) {
->     if (!rule?.type) refuse("missing base rule");
->     if (rule.type === "REQUIRED_LINEAR_HISTORY") linear = true;
->     if (rule.type === "PULL_REQUEST") {
->       const permitted = rule.parameters?.allowedMergeMethods;
->       if (!Array.isArray(permitted)) refuse("missing merge methods");
->       allowed = allowed.filter(method => permitted.includes(method));
->     }
->     if (rule.type === "MERGE_QUEUE") {
->       if (!pr.isMergeQueueEnabled) allowed = [];
->       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
->     }
->     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
->     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) opaque = true;
->   }
->   if (linear) allowed = allowed.filter(method => method !== "MERGE");
->   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
->   const entry = pr.mergeQueueEntry;
->   const auto = pr.autoMergeRequest;
->   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
->       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
->   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
->   const pending = entry !== null || auto !== null;
->   if (pending && !allowed.length) refuse("merge policy incompatible with current acceptance");
->   const events = pr.timelineItems?.nodes;
->   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
->   const latest = events[0];
->   if (!pending && (["AutoMergeDisabledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(latest?.__typename) ||
->       (latest?.__typename === "RemovedFromMergeQueueEvent" && (!latest.beforeCommit?.oid || latest.beforeCommit.oid === head)))) {
->     refuse("GitHub reports loss of merge acceptance");
->   }
->   return { repo, pr, method: allowed[0], pending, rollup, required, opaque, collect };
-> }
-> function requiredState({ rollup, required, opaque, collect, pr, pending }) {
->   const checks = rollup === null ? [] : collect("checksAfter", rollup.contexts, p => p.commits.nodes[0].commit.statusCheckRollup.contexts);
->   if (rollup && checks.length !== rollup.contexts.totalCount) refuse("incomplete check results");
->   function appId(check) {
->     if (check.checkSuite) return (check.checkSuite.app?.databaseId);
->     const login = check.creator?.login;
->     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return;
->     const slug = login.replace(/\[bot\]$/i, "");
->     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
->     return (app.slug === slug ? app.id : undefined);
->   }
->   let running = false;
->   let registering = ["PENDING", "EXPECTED"].includes(rollup?.state);
->   let unknown = !pending && opaque && pr.mergeStateStatus !== "CLEAN";
->   for (const check of checks) {
->     const status = check?.state ?? (check?.status === "COMPLETED" ? check.conclusion : check?.status);
->     const active = ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status);
->     if (active) registering = true;
->     if (check?.isRequired === false) continue;
->     if (check?.isRequired !== true) refuse("required status unavailable");
->     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
->     if (active) running = true;
->     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
->     required = required.filter(({ context, integrationId }) =>
->       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
->   }
->   if (running || (registering && (unknown || required.length || (pending && opaque)))) return ("pending");
->   if (pending && unknown && !required.length) return ("pending");
->   return (unknown || required.length ? "unknown" : "passed");
-> }
-> const enable = `mutation EnableAutoMerge($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
->   enablePullRequestAutoMerge(input:{pullRequestId:$pr, expectedHeadOid: $head, mergeMethod:$method}) { pullRequest { id } }
-> }`;
-> let first = true;
-> let accepted = false;
-> let empty = 0;
-> let uncertain = 0;
-> let unreadable = 0;
-> for (;;) {
->   let observation, required;
->   try {
->     observation = observe();
->     const { repo, pr, method, pending } = observation;
->     if (accepted && !pending) refuse("merge acceptance lost");
->     accepted = pending;
->     if (first) {
->       first = false;
->       if (method && !pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
->         unreadable = 0;
->         spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
->           "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
->         continue;
->       }
->     }
->     required = requiredState(observation);
->     unreadable = 0;
->   } catch {
->     if (++unreadable === 6) refuse("GitHub evidence unavailable");
->     execFileSync("sleep", ["5"]);
->     continue;
->   }
->   const { pending, rollup, opaque } = observation;
->   if (required === "failed") refuse("required check failed");
->   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
->   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
->   if (pending && required === "passed" && !(opaque && absent)) process.exit(0);
->   if (!pending && !absent && rollup.state === "SUCCESS" && required === "passed") process.exit(0);
->   empty = absent && (!pending || required === "passed") ? empty + 1 : 0;
->   if (empty === 6) process.exit(required === "passed" ? 0 : 1);
->   uncertain = (pending || (!absent && rollup.state === "SUCCESS")) && required === "unknown" ? uncertain + 1 : 0;
->   if (uncertain === 6) refuse("required checks not established");
->   execFileSync("sleep", ["10"]);
-> }
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'
+Preserve the ordered repair history across suspension. Append the prior `publishedHead`, its `diagnosis` including remedy, and `finalEvaluatedRevision`. Serialize the array to a compact JSON string for the diagnosis and nested CODE inputs, including `[]` before the first repair. Bind `<repair-history>` to that string identically on resumption.
 
-Only confirmed publication makes `reviewedFixHead` the published head before this wait starts. Preserve the ordered repair history across suspension. Append the prior `publishedHead`, its `diagnosis` including remedy, and `finalEvaluatedRevision`. Serialize the array to a compact JSON string for the diagnosis and nested CODE inputs, including `[]` before the first repair. Bind `<repair-history>` to that string identically on resumption.
-Both waits use the same outcomes. A nonzero exit routes to Coder for diagnosis on the current published head.
+On re-entry to any step before merge confirmation, immediately discard the previous `mergeAction`, `retainedFailure` and its failed `childResult` before the step starts. Keep the current repair evidence and history. On success of the wait set `mergeAction` to the retained `mergePolicy`. For a new `reportedMerged` at opening or diagnosis set `mergeAction` to `confirm-only`. Only a newly retained failure sets `confirm-only` with that failure and its payload. Preserve the action and any retained failure and payload across interruption and retry of that confirmation. Never default an absent or invalid action to submission.
 
-On re-entry to any step before merge confirmation, including a Boss jump, immediately discard the previous `mergeAction`, `retainedFailure` and its failed `childResult` before the step starts. A second jump cannot enter merge using that old action, even during diagnosis, a clean CODE repair or fix publication. Keep the current repair evidence and history. On success of either wait set `mergeAction` to the retained `mergePolicy`. For a new `reportedMerged` at opening or diagnosis set `mergeAction` to `confirm-only`. Only a newly retained failure sets `confirm-only` with that failure and its payload. Preserve the action and any retained failure and payload across interruption and retry of that confirmation. Never default an absent or invalid action to submission. Bind only the pins and this one action to the command.
+When the wait succeeds or read-only confirmation is required, Captain shall confirm the merge (`$`):
 
-When either wait succeeds or read-only confirmation is required, Captain shall confirm the merge by running exactly the following command in the repository, with no other action and without reading its output:
-
+> number='<pull-request>'
+> url='<pull-request-url>'
+> repository='<pull-request-repository>'
+> base='<pull-request-base>'
+> branch='<delivery-branch>'
+> head='<published-head>'
+> action='<merge-action>'
 > node -e '
 > const { execFileSync, spawnSync } = require("node:child_process");
 > const [number, url, repository, base, branch, head, policy] = process.argv.slice(1);
@@ -879,10 +705,12 @@ When either wait succeeds or read-only confirmation is required, Captain shall c
 >   submitted = true;
 >   spawnSync("gh", args, { stdio: ["ignore", "ignore", "inherit"] });
 > }
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-action>'
+> ' -- "$number" "$url" "$repository" "$base" "$branch" "$head" "$action"
 
 On every entry or retry observe the exact delivery first. In either mode retry unreadable evidence every five seconds up to six consecutive failures. In confirmation alone, do nothing but check for the exact merge. In submission mode honor the current default base, fixed method or first permitted repository method and required queue with the published OID as precondition. Poll compatible acceptance without resubmitting through pending checks, reviews, base updates and unknown mergeability. Stop on a blocker including a failed required check, withdrawn acceptance or changed identity. Without acceptance recheck unknown mergeability up to six observations before submission.
 Only exit zero independently confirms an exact merge, supersedes any retained failure and starts the local update. On nonzero exit take the retained failure if present, otherwise `mergeUnconfirmed`. Leave any standing request in place.
+
+When the exact merge is confirmed, the pull request is delivered (`complete milestone: pr`): "Pull request merged", identified by `<pull-request>`, `<pull-request-url>`, `<pull-request-repository>`, `<pull-request-base>`, `<delivery-branch>` and `<published-head>`.
 
 Keep the historical `checksFailed` shape without `coderOutput` readable. Describe that outcome as “Check diagnosis stopped delivery and the exact merge was not confirmed.”
 Supply exactly the following terminal results to the caller, with `pullRequest` always the normalized string and no merge commit field.
@@ -894,8 +722,14 @@ Supply exactly the following terminal results to the caller, with `pullRequest` 
 - `mergeUnconfirmed`: status `merge-unconfirmed`, `pullRequest`, `pullRequestUrl`.
 - `mergedLocalUpdated` and `mergedLocalNotUpdated`: status `merged`, `pullRequest`, `pullRequestUrl`, `localDefaultUpdated` true and false respectively.
 
-When GitHub has confirmed the merge, Captain shall update the local default branch by running exactly the following command in the repository, with no other action and without reading its output:
+When GitHub has confirmed the merge, Captain shall update the local default branch (`$`):
 
+> number='<pull-request>'
+> url='<pull-request-url>'
+> repository='<pull-request-repository>'
+> base='<pull-request-base>'
+> branch='<delivery-branch>'
+> head='<published-head>'
 > node -e '
 > const { execFileSync, spawnSync } = require("node:child_process");
 > const { randomUUID } = require("node:crypto");
@@ -1096,7 +930,7 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 >   console.error("PR local update: " + error.message);
 > }
 > process.exit(updated ? 0 : 1);
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
+> ' -- "$number" "$url" "$repository" "$base" "$branch" "$head"
 
 The command fetches the exact commit advertised for the pinned default branch without writing a ref or `FETCH_HEAD`, then verifies it contains the merge confirmed by GitHub.
 It checks out the local default branch, creates it at the fetched tip when absent, or fast-forwards it when needed, only when those operations preserve local work.

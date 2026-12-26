@@ -1,12 +1,13 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
+<!-- Retired item numbers, never to be used again: code-11, code-19, code-31 -->
 
 # code: Code
 
 ## Intent
 
-`code` has Coder carry out a coding request in phases of one commit each, either directly or task by task through an IR. Coder verifies the completed implementation and hands the results and all phase commits to one `review`.
-It finishes with the final assessment or an authored review failure.
+`code` has Coder carry out a coding request in phases of one commit each, either directly or task by task through an IR, and then hands the checked work to one `review`.
+It ends with the outcome of that review, or parked as failed when a step refuses.
 
 Roles:
 
@@ -16,35 +17,55 @@ Roles:
 
 ### code-4
 
-When `code` starts, its coding request shall supply the work, relevant context and any IR requirement, review criteria, checks and intended use.
+The caller shall supply, in a coding request, the work, relevant context and any IR requirement, review criteria, checks and intended use.
 
 ### code-29
 
-When `code` receives a request [[code-4](#code-4)], it shall preserve the request as ordinary text on direct and nested entry.
+`code` shall preserve the request [[code-4](#code-4)] as ordinary text on both direct and nested entry.
 
 ### code-5
 
-When the correlated `review` result qualifies as an assessment [[code-18](#code-18)], `code` shall route on its verdict:
+When `review` [[code-3](#code-3)] returns a valid result [[code-18](#code-18)] whose verdict is `clean`, `code` shall complete with `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}` [[code-20](#code-20)] [[code-42](#code-42)].
 
-- `clean` reaches `done` with `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}`.
-- `ready-with-findings` reaches `passedWithFindings` with `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}`.
-- `blocked` reaches the failure terminal `reviewBlocked` with `{status:'review-blocked',lastCodeCommit,assessment}`, preserving the entire assessment.
+### code-51
 
-Take `lastCodeCommit` from the last CODE-owned phase receipt [[code-19](#code-19)] and copy the evaluated revision and report from REVIEW verbatim where returned.
+When [[code-3](#code-3)] ends with a valid result [[code-18](#code-18)] whose verdict is `clean`, `code` shall establish the complete delivery milestone `code`, "Reviewed work committed", identified by `evaluatedRevision`.
+
+### code-32
+
+When `review` [[code-3](#code-3)] returns a valid result [[code-18](#code-18)] whose verdict is `ready-with-findings`, `code` shall end as passed with findings with `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}` [[code-20](#code-20)] [[code-42](#code-42)].
+
+### code-52
+
+When [[code-3](#code-3)] ends with a valid result [[code-18](#code-18)] whose verdict is `ready-with-findings`, `code` shall establish the complete delivery milestone `code`, "Work committed, review findings remain", identified by `evaluatedRevision`.
+
+### code-33
+
+When `review` [[code-3](#code-3)] returns a valid result [[code-18](#code-18)] whose verdict is `blocked`, `code` shall end in failure with `{status:'review-blocked',lastCodeCommit,assessment}` [[code-20](#code-20)], preserving the entire assessment.
 
 ### code-6
 
-When `review` [[code-3](#code-3)] returns an invalid assessment [[code-18](#code-18)] or an authored abort or failure, `code` shall enter `reviewFailed` with `{status:'review-failed',lastCodeCommit,error}`.
-Take the last commit from the last CODE-owned phase receipt [[code-19](#code-19)] and report the compact error.
-Retain this unfinished final for resumption.
+When `review` [[code-3](#code-3)] returns an unknown verdict or an invalid record [[code-18](#code-18)], or ends in an authored abort or an authored failure, `code` shall end with `{status:'review-failed',lastCodeCommit,error}` [[code-20](#code-20)] and retain this unfinished final for resumption.
 
 ### code-7
 
-When the `review` call [[code-3](#code-3)] fails outside the authored result contract [[code-5](#code-5)] [[code-6](#code-6)], `code` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.
+When the `review` call [[code-3](#code-3)] fails in the control plane, `code` shall park as failed and retain the error.
+
+### code-34
+
+When the setup of the repository [[code-38](#code-38)] ends with `refused`, `code` shall park as failed with the report "The setup of the repository refused.", then a line break, then the reason this refusal printed, `<base-commit>`, unchanged.
+
+### code-35
+
+When the observation of the folder [[code-39](#code-39)] ends with `refused`, `code` shall park as failed with the report "The observation of the folder before the work refused.", then a line break, then the reason this refusal printed, `<observed>`, unchanged.
+
+### code-36
+
+While Coder has already replied to the correction prompt [[code-41](#code-41)] [[code-44](#code-44)] [[code-45](#code-45)], when the check [[code-40](#code-40)] ends with `refused` again, including on any retry, `code` shall park as failed with the report "The check of the committed work refused it again. Where the reason below is cut, this step's record holds more of it.", then a line break, then the reason this refusal printed, `<check-result>`, unchanged.
 
 ### code-8
 
-`code` shall end each completed phase [[code-1](#code-1)] [[code-2](#code-2)] with one new Coder commit, owned by `code`.
+Coder shall end each completed phase [[code-1](#code-1)] [[code-2](#code-2)] with one new commit.
 
 ### code-9
 
@@ -52,21 +73,102 @@ When the `review` call [[code-3](#code-3)] fails outside the authored result con
 
 ### code-10
 
-`code` shall leave every review round and every review-fix commit to `review` [[code-3](#code-3)], which owns them.
-
-### code-11
-
-While the request may continue an existing IR that it does not identify unambiguously, Coder shall ask Boss in the first phase [[code-1](#code-1)] before changing files.
+`code` shall leave every review round and every review-fix commit to playbook `review` [[code-3](#code-3)], which owns them.
 
 ### code-12
 
-When Boss answers a question Coder asked in a phase [[code-1](#code-1)] [[code-2](#code-2)] [[code-11](#code-11)], `code` shall resume that same phase.
+When Boss answers a question that Coder asked in a phase [[code-1](#code-1)] [[code-2](#code-2)], `code` shall resume that same phase.
+
+### code-37
+
+Boss shall jump only to the following phases [[code-43](#code-43)]:
+
+- the first phase [[code-1](#code-1)] only once `<before>` is kept [[code-53](#code-53)];
+- the later IR-task phase [[code-2](#code-2)] only once both `<before>` [[code-53](#code-53)] and `<ir-number>` [[code-28](#code-28)] are kept.
 
 ## Internal Behavior
 
+### code-38
+
+When a coding request [[code-4](#code-4)] arrives, Captain shall run:
+
+> set -eu
+> fail() { printf '%s\n' "$1"; printf '%s\n' "$1" >&2; exit 1; }
+> command -v git >/dev/null || fail 'There is no git program to run, and this work needs Git.'
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> git() { command git -c core.hooksPath=/dev/null "$@"; }
+>
+> # The nearest folder, from this one up, that holds a .git, usable or not.
+> marked() { [ -e "$root/.git" ] || [ -L "$root/.git" ]; }
+> root=$(pwd -P)
+> until marked || [ -z "$root" ]; do root=${root%/*}; done
+>
+> if marked; then
+>   # Git passes by one it cannot use and takes the next one up.
+>   top=$(git rev-parse --show-toplevel) && [ "$top" -ef "${root:-/}" ] ||
+>     fail "Git cannot use the repository at ${root:-/} as the worktree of this folder."
+> elif git rev-parse --git-dir >/dev/null 2>&1; then
+>   fail 'This folder is in a repository without a worktree.'
+> else
+>   entries=$(LC_ALL=C ls -Aq) || fail 'The files of this folder cannot be listed.'
+>   [ -z "$entries" ] ||
+>     fail 'This folder holds files and is in no Git repository, and this work needs one. If this is the folder for the work, run "git init" in it and list in .gitignore what Git is to leave alone, then retry. If it is not, start in the folder of your project.'
+>   # An empty folder: a repository made here takes in nothing that was there before.
+>   git init --quiet --template= || fail 'Git cannot make a repository here.'
+> fi
+> if ! commit=$(git rev-parse -q --verify 'HEAD^{commit}'); then
+>   tree=$(git mktree </dev/null) &&
+>     commit=$(git -c user.useConfigOnly=true commit-tree --no-gpg-sign -m 'Initialize worktree' "$tree") ||
+>     fail 'Git cannot make the first commit. Does it have a name and an email to commit with?'
+>   # The empty old value: only where nothing stands under the branch's name yet.
+>   branch=$(git symbolic-ref HEAD) && git update-ref "$branch" "$commit" '' ||
+>     fail 'HEAD names a commit that Git cannot read.'
+> fi
+> printf %s "$commit"
+
+Results:
+- `ready`: The command exited with status zero. Output shall include `baseCommit: <standard output>`.
+- `refused`: The command exited with a nonzero status. Output shall include `baseCommit: <standard output>`.
+
+### code-39
+
+When the setup of the repository [[code-38](#code-38)] ends with `ready`, Captain shall run:
+
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$head"
+> git add --all
+> tree=$(git write-tree)
+> printf %s "$head $tree"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+Results:
+- `observed`: The command exited with status zero. Output shall include `observed: <standard output>`.
+- `refused`: The command exited with a nonzero status. Output shall include `observed: <standard output>`.
+
 ### code-1
 
-When the first phase begins for the coding request [[code-4](#code-4)], Captain shall prompt Coder:
+When the observation of the folder [[code-39](#code-39)] ends with `observed` [[code-53](#code-53)] or Boss jumps to the first phase [[code-37](#code-37)], Captain shall prompt Coder:
 
 > First determine whether the request starts a new change intent or continues an existing IR with unfinished work.
 > If the request may continue an existing IR but does not identify it unambiguously, ask Boss before changing files.
@@ -88,7 +190,7 @@ When the first phase begins for the coding request [[code-4](#code-4)], Captain 
 >
 > The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.
 > Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.
-> Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
+> What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 >
 > In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 >
@@ -108,14 +210,14 @@ When the first phase begins for the coding request [[code-4](#code-4)], Captain 
 > > Run results: <run-results>
 
 Results:
-- `directCommit`: Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including all required checks and any original IR reference supplied in the request. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.
-- `irCommit`: Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. The IR records the requested obligations and their task assignments. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.
-- `moreTasks`: Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
-- `finalTask`: Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
+- `directImplementation`: Coder completed a new change intent as a direct implementation in one new commit, and the request allows direct implementation. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. Output shall include `coderOutput: <verbatim final text>`.
+- `newIr`: Coder started a new change intent by creating an IR in one new commit. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the requested obligations and their task assignments are recorded, and identifies the created IR. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`.
+- `moreTasks`: Coder continued an existing IR and implemented its next unfinished task in one new commit, and an IR task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
+- `finalTask`: Coder continued an existing IR and implemented its next unfinished task in one new commit, and that task is the final one: Coder's IR work is complete. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
 
 ### code-2
 
-When the first phase completes as a new-IR phase or a nonfinal IR-task phase [[code-1](#code-1)], or a later IR-task phase completes as nonfinal, Captain shall prompt Coder:
+When the first phase [[code-1](#code-1)] ends with `newIr` or `moreTasks`, a later IR-task phase [[code-2](#code-2)] ends with `moreTasks`, or Boss jumps to the later IR-task phase [[code-37](#code-37)], Captain shall prompt Coder:
 
 > Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.
 > After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.
@@ -126,7 +228,7 @@ When the first phase completes as a new-IR phase or a nonfinal IR-task phase [[c
 >
 > The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.
 > Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.
-> Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
+> What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 >
 > In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 >
@@ -147,12 +249,84 @@ When the first phase completes as a new-IR phase or a nonfinal IR-task phase [[c
 > > Run results: <run-results>
 
 Results:
-- `moreTasks`: Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
-- `finalTask`: Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
+- `moreTasks`: Coder implemented the next unfinished task of the IR in one new commit, and an IR task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
+- `finalTask`: Coder implemented the next unfinished task of the IR in one new commit, and that task is the final one: Coder's IR work is complete. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
+
+### code-40
+
+When the first phase [[code-1](#code-1)] ends with `directImplementation` or `finalTask`, a later IR-task phase [[code-2](#code-2)] ends with `finalTask`, or the correction [[code-41](#code-41)] ends with `replied`, Captain shall run:
+
+> before='<before>'
+>
+> # The folder as it is now, taken as before the work.
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$head"
+> git add --all
+> tree=$(git write-tree)
+>
+> # Unquoted, to split the observation into its two words.
+> set -f
+> set -- $before
+> [ $# = 2 ] && git cat-file -e "$2^{tree}" || fail 'The observation from before the work cannot be read: start the work anew.'
+> paths() { git -c core.quotePath=false diff-tree -r --no-renames --name-only "$2" "$3" >"$tmp/raw" && LC_ALL=C sort "$tmp/raw" >"$tmp/$1"; }
+> paths was "$1" "$2"
+> paths since "$2" "$tree"
+> paths open "$head" "$tree"
+> paths made "$1" "$head"
+> LC_ALL=C comm -23 "$tmp/was" "$tmp/since" >"$tmp/kept"
+> # A file whose change from before the work is gone, while HEAD holds of it what it held before the work.
+> # A file that Git has come to ignore passes while it is there: its content is not compared.
+> git -c core.quotePath=false ls-files --others --ignored --exclude-standard >"$tmp/raw" && LC_ALL=C sort "$tmp/raw" >"$tmp/ignored"
+> LC_ALL=C comm -12 "$tmp/was" "$tmp/since" | LC_ALL=C comm -23 - "$tmp/open" | LC_ALL=C comm -23 - "$tmp/made" | LC_ALL=C comm -23 - "$tmp/ignored" >"$tmp/lost"
+> {
+>   LC_ALL=C sed 's/^/Lost: /' "$tmp/lost"
+>   LC_ALL=C comm -23 "$tmp/open" "$tmp/kept" | LC_ALL=C sed 's/^/Left uncommitted: /'
+>   [ "$1" != "$head" ] || echo 'There is no new commit.'
+>   git merge-base --is-ancestor "$1" "$head" || echo "HEAD does not descend from $1."
+>   [ ! -s "$tmp/lost" ] || echo "A lost file had a change from before the work that is gone, while HEAD holds of that file what it held before the work. Bring each back from the top folder of the worktree with \"git --literal-pathspecs restore --source=$2 --worktree --\" and the name of the file, written as it is on disk."
+> } >"$tmp/wrong"
+> [ ! -s "$tmp/wrong" ] || fail "$(cat "$tmp/wrong")" "Commit the work on top of $1 and leave nothing of it uncommitted."
+> printf %s "$head"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+Results:
+- `passed`: The command exited with status zero. Output shall include `checkResult: <standard output>`.
+- `refused`: The command exited with a nonzero status. Output shall include `checkResult: <standard output>`.
+
+### code-41
+
+While Coder has not been sent back since the completed phase [[code-44](#code-44)], when the check [[code-40](#code-40)] ends with `refused`, Captain shall prompt Coder:
+
+> The check of this work refused it. Put right what this run left, and nothing else: bring back each change that the reason calls lost, as it was; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+>
+> > Reason: <check-result>
+
+Results:
+- `replied`: Coder replied, whatever the reply says, unless Coder asked Boss a question.
 
 ### code-3
 
-When the direct phase [[code-1](#code-1)] or the final IR-task phase [[code-1](#code-1)] [[code-2](#code-2)] ends with its one new commit [[code-8](#code-8)], Captain shall call playbook `review`:
+When the check [[code-40](#code-40)] ends with `passed`, Captain shall call playbook `review`:
 
 > Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.
 > Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.
@@ -160,118 +334,179 @@ When the direct phase [[code-1](#code-1)] or the final IR-task phase [[code-1](#
 > Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.
 >
 > > Original intent: <caller-input>
-> > Review scope: all requested work, including <code-commits> and the resulting repository state.
+> > Review scope: all requested work, including the commits after <base-commit> up to <check-result>, and the resulting repository state.
 > > Coder output: <coder-output>
 >
 > > IR number: <ir-number>
 
 ### code-13
 
-`code` shall run the request [[code-4](#code-4)] as one of these phase sequences [[code-1](#code-1)] [[code-2](#code-2)]:
+`code` shall run the request [[code-4](#code-4)] in phases [[code-1](#code-1)] [[code-2](#code-2)]:
 
-- for a new change intent, including standalone documentation or status maintenance that does not implement an identified unfinished IR task, a new-IR phase followed by one phase per task when the request requires an IR or the work needs multiple commits, and otherwise one direct implementation phase;
-- for an existing IR, one IR-task phase for each remaining unfinished task, starting with its next unfinished task.
+- a new change starts with an IR when the request requires one or the work needs multiple commits, and otherwise follows one direct implementation phase;
+- an existing IR follows one IR-task phase for each remaining unfinished task, starting with its next unfinished task.
 
 ### code-14
 
-`code` shall start no review after a new-IR or a nonfinal IR-task phase [[code-1](#code-1)] [[code-2](#code-2)].
+When a new-IR or a nonfinal IR-task phase completes [[code-1](#code-1)] [[code-2](#code-2)], `code` shall continue with the next unfinished IR-task phase [[code-2](#code-2)] without a review.
 
 ### code-15
 
-`code` shall call `review` [[code-3](#code-3)] once over the requested scope, including every `code`-owned commit of this run [[code-19](#code-19)], oldest first.
+`code` shall call `review` [[code-3](#code-3)] once, after the direct phase or the final IR-task phase [[code-1](#code-1)] [[code-2](#code-2)], over the checked work [[code-40](#code-40)].
 
 ### code-16
 
-`code` shall wait for the result of the `review` call [[code-3](#code-3)] and apply the assessment validation [[code-18](#code-18)].
+`code` shall wait for the result of the `review` call [[code-3](#code-3)].
 
 ### code-17
 
-While the coding intent follows an IR [[code-13](#code-13)], `code` shall additionally input the IR number to `review` [[code-3](#code-3)].
+While the work follows an IR [[code-13](#code-13)], `code` shall additionally input the line `IR number: <ir-number>` in quotes to `review` [[code-3](#code-3)].
 
 ### code-18
 
-When the correlated `review` call [[code-3](#code-3)] resolves, `code` shall validate that its result contains exactly these fields:
-
-- `verdict` equal to `clean`, `ready-with-findings` or `blocked`;
-- receipt-proven `evaluatedRevision` as a full lowercase Git OID of 40 or 64 hexadecimal digits;
-- `reviewerOutput` as the complete nonblank text.
-
-### code-19
-
-`code` shall retain every phase's commit [[code-8](#code-8)], in order, as this run's `code`-owned commits.
+When the correlated `review` result [[code-3](#code-3)] returns, `code` shall validate it as exactly `{verdict,evaluatedRevision,reviewerOutput}` with a full lowercase Git OID (40 or 64 hexadecimal digits) and a nonblank report.
 
 ### code-20
 
-`code` shall use the repository-effect receipt as the authoritative identity of each phase's new commit [[code-8](#code-8)].
+`code` shall take `lastCodeCommit` [[code-5](#code-5)] [[code-32](#code-32)] [[code-33](#code-33)] [[code-6](#code-6)] from the passed check, as `<check-result>` [[code-40](#code-40)], never from Coder's report.
+
+### code-42
+
+`code` shall copy the revision and report of `review` [[code-18](#code-18)] verbatim where returned, as `finalEvaluatedRevision` and `reviewerOutput` [[code-5](#code-5)] [[code-32](#code-32)].
 
 ### code-21
 
 `code` shall require affirmative support in Coder's result for each semantic outcome of a phase [[code-1](#code-1)] [[code-2](#code-2)]:
 
-- what follows a phase depends on no fixed presentation format of Coder's reply;
+- no continuation after a phase depends on a fixed presentation format of Coder's reply;
 - a commit statement alone does not establish semantic completion;
-- a direct or final-task result with a missing check, unresolved failure or pass dependent on uncommitted content does not establish completion;
-- a result with missing accounting for any obligation due in the phase does not establish completion;
-- contradictory or insufficient evidence supports no forced commit outcome.
+- contradictory or insufficient evidence supports no forced commit outcome;
+- a new-IR result must establish that the requested obligations and their task assignments are recorded;
+- an implementation result must establish that the phase commit accounts for every obligation due in that phase;
+- direct implementation requires that the request allow it;
+- a direct or final-task result must account for every required check on inputs matching the commit;
+- a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
 
 ### code-28
 
-When a phase outcome [[code-1](#code-1)] [[code-2](#code-2)] carries an IR or task reference, `code` shall retain each nonblank string supplied by the Judge verbatim, each nonnegative JSON safe integer for `irNumber` as decimal padded on the left to at least three digits, and each positive JSON safe integer for `irTask` as unpadded decimal.
+When a phase outcome [[code-1](#code-1)] [[code-2](#code-2)] identifies an IR or the implemented task, `code` shall retain the identification the Judge gives:
+
+- the new-IR outcome identifies the created IR, and every IR-task phase, including the first phase for an existing IR, identifies the IR and the implemented task;
+- `irNumber` is a nonblank string or a nonnegative JSON safe integer: retain the string verbatim or convert the integer to decimal padded on the left to at least three digits;
+- `irTask` is a nonblank string naming the task or a positive JSON safe integer identifying its ordinal: retain the string verbatim or convert the ordinal to unpadded decimal.
+
+### code-53
+
+When the observation [[code-39](#code-39)] succeeds, `code` shall retain `<observed>` as `<before>` for the check [[code-40](#code-40)].
+
+### code-54
+
+When the observation [[code-39](#code-39)] refuses, `code` shall keep no `<before>`.
+
+### code-43
+
+`code` shall keep `<before>` [[code-53](#code-53)] through an answer from Boss [[code-12](#code-12)] [[code-47](#code-47)], a retry, a correction [[code-41](#code-41)] and a jump [[code-37](#code-37)].
+
+### code-55
+
+When a new request [[code-4](#code-4)] arrives, `code` shall discard `<before>` [[code-53](#code-53)] and observe anew [[code-38](#code-38)] [[code-39](#code-39)].
+
+### code-44
+
+`code` shall send Coder back [[code-41](#code-41)] once, on the first refusal of the check [[code-40](#code-40)] after a completed phase [[code-1](#code-1)] [[code-2](#code-2)].
+
+### code-45
+
+`code` shall take the correction [[code-41](#code-41)] to have one outcome apart from a question: Coder replied, whatever the reply says.
+
+### code-46
+
+`code` shall keep `<coder-output>` as that of the phase [[code-1](#code-1)] [[code-2](#code-2)] through a correction [[code-41](#code-41)].
+
+### code-47
+
+When Boss gives the matching answer to a question that Coder asked in the correction [[code-41](#code-41)], `code` shall reenter the correction.
 
 ## Verification
 
 ### code-22
 
-While Coder has completed a new change intent in one direct phase, when `review` returns clean approval [[code-18](#code-18)], a `code` run shall:
+While Coder completes a new change in one direct implementation phase and the check passes, when `review` returns the verdict `clean`, a `code` run shall:
 
-- prompt Coder once with the request [[code-1](#code-1)] [[code-4](#code-4)];
-- relay the executed checks and results in Coder's final report (or the reason none applies), including any required checks and original IR reference supplied in the request [[code-1](#code-1)] [[code-3](#code-3)];
-- identify the phase's one new commit from the repository-effect receipt [[code-8](#code-8)] [[code-20](#code-20)];
-- call `review` once, including that commit in the requested scope [[code-3](#code-3)] [[code-15](#code-15)] and no IR number [[code-17](#code-17)];
-- return, only once `review` has passed [[code-16](#code-16)], that commit, the evaluated revision `review` returned, and the fact that the review passed with no unsettled findings [[code-5](#code-5)] [[code-18](#code-18)].
+- make sure of the repository [[code-38](#code-38)] and then observe the folder [[code-39](#code-39)] before it prompts anyone, retaining `<observed>` as `<before>` [[code-53](#code-53)];
+- prompt Coder once, for the first phase, with the request the caller supplied [[code-4](#code-4)] preserved as ordinary text [[code-29](#code-29)] [[code-1](#code-1)] [[code-13](#code-13)];
+- check the committed work after Coder's one new commit [[code-8](#code-8)] [[code-40](#code-40)];
+- call `review` once over the checked work [[code-3](#code-3)] [[code-15](#code-15)], without the IR number line [[code-17](#code-17)], and wait for its result [[code-16](#code-16)];
+- return `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}` [[code-5](#code-5)], with the commit the passed check printed [[code-20](#code-20)] and the revision `review` returned [[code-18](#code-18)] [[code-42](#code-42)];
+- establish the complete delivery milestone `code`, "Reviewed work committed", identified by that revision [[code-51](#code-51)].
 
 ### code-23
 
-While Coder creates a required one-task IR or decomposes a larger change into an IR, when `review` passes [[code-18](#code-18)], a `code` run shall:
+While the request requires an IR or the work needs multiple commits, when `review` returns the verdict `clean`, a `code` run shall:
 
-- prompt Coder once for the new-IR phase [[code-1](#code-1)] and then once for each IR task in turn [[code-2](#code-2)] [[code-13](#code-13)], with no review between the phases [[code-14](#code-14)];
-- call `review` once, after the final task, over every phase commit oldest first [[code-15](#code-15)] [[code-19](#code-19)], with the IR number [[code-17](#code-17)] and final verification report [[code-3](#code-3)];
-- return the final task's commit as the last `code`-owned commit, whatever review-fix commits `review` added [[code-5](#code-5)] [[code-10](#code-10)], with no existing commit rewritten [[code-9](#code-9)].
+- prompt Coder for the first phase [[code-1](#code-1)] and then once for each IR task in turn [[code-2](#code-2)] [[code-13](#code-13)], with no review between the phases [[code-14](#code-14)];
+- check the committed work once the final task is complete [[code-40](#code-40)];
+- call `review` once, after the final task [[code-3](#code-3)] [[code-15](#code-15)], with the IR number [[code-17](#code-17)] [[code-28](#code-28)];
+- rewrite no existing commit [[code-9](#code-9)] and make no review-fix commit of its own [[code-10](#code-10)].
 
 ### code-24
 
-While the request identifies an existing IR with one or two unfinished tasks, when `review` passes [[code-18](#code-18)], a `code` run shall:
+While the request continues an existing IR, when a phase outcome identifies the IR and the implemented task, a `code` run shall retain them by case [[code-28](#code-28)]:
 
-- retain numeric IR `48` as `"048"` and task ordinal `2` as `"2"`, and preserve a supplied nonblank IR identifier or task name verbatim [[code-28](#code-28)];
-- prompt Coder once for each remaining task, starting with the IR's next unfinished task [[code-1](#code-1)] [[code-2](#code-2)] [[code-13](#code-13)];
-- call `review` once, after the final task, over every phase commit and with the IR number [[code-3](#code-3)] [[code-15](#code-15)] [[code-17](#code-17)] [[code-19](#code-19)].
+- IR given as the integer 48: retained as `048`;
+- task given as the ordinal 2: retained as `2`;
+- IR or task given as a nonblank string: retained verbatim;
+- in each case, Coder is prompted once for each remaining unfinished task, starting with the next one [[code-1](#code-1)] [[code-2](#code-2)] [[code-13](#code-13)].
 
 ### code-25
 
-While Coder has asked Boss a question in a phase, when Boss answers, a `code` run shall prompt Coder again in that same phase [[code-12](#code-12)], by case:
+While Coder has asked Boss a question, when Boss answers, a `code` run shall prompt Coder again by case:
 
-- on a first-phase question about which existing IR the request continues, which Coder asked before changing files [[code-11](#code-11)], with the first-phase instruction [[code-1](#code-1)];
-- on a question in a later IR-task phase, with the IR-task instruction [[code-2](#code-2)];
-- on a scope choice about Boss's existing changes, with the named paths, alternatives and answer in that phase [[code-1](#code-1)] [[code-2](#code-2)].
+- question asked in the first phase: the first phase again [[code-12](#code-12)] [[code-1](#code-1)];
+- question asked in a later IR-task phase: that phase again [[code-12](#code-12)] [[code-2](#code-2)];
+- question asked in the correction: the correction again [[code-47](#code-47)] [[code-41](#code-41)];
+- in each case, with `<before>` as it was kept [[code-43](#code-43)].
 
 ### code-26
 
-When the `review` call [[code-3](#code-3)] does not return a clean assessment, a `code` run shall end by case:
+While the check has passed, when the `review` call ends otherwise than with the verdict `clean`, a `code` run shall end by case:
 
-- on a valid readiness assessment with findings, complete with the full report and the evaluated revision from REVIEW [[code-5](#code-5)];
-- on a valid blocking assessment, enter the distinct failure terminal with the complete assessment and the last CODE-owned commit [[code-5](#code-5)];
-- on an authored abort or failure or an invalid assessment, end with the compact error and the last CODE-owned commit [[code-6](#code-6)];
-- on a failure outside the authored result contract, park as failed with the control-plane error retained [[code-7](#code-7)].
+- valid result with verdict `ready-with-findings`: `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}` [[code-32](#code-32)], with the revision and report of `review` verbatim [[code-42](#code-42)] and the complete delivery milestone `code`, "Work committed, review findings remain", identified by that revision [[code-52](#code-52)];
+- valid result with verdict `blocked`: failure with `{status:'review-blocked',lastCodeCommit,assessment}` and the entire assessment [[code-33](#code-33)];
+- unknown verdict, invalid record [[code-18](#code-18)], authored abort or authored failure: `{status:'review-failed',lastCodeCommit,error}`, retained for resumption [[code-6](#code-6)];
+- control-plane failure of the call: parked as failed with the error retained [[code-7](#code-7)];
+- in each returned case, `lastCodeCommit` is the commit the passed check printed [[code-20](#code-20)].
 
 ### code-27
 
 When Coder replies at the end of a phase, a `code` run shall settle the phase outcome by case [[code-21](#code-21)]:
 
-- on affirmative support for one semantic outcome, in whatever presentation format, take that outcome;
-- on a commit statement alone, or on contradictory or insufficient evidence, including incomplete verification on the committed inputs, take no commit outcome.
+- affirmative support for one semantic outcome, in whatever presentation format: that outcome;
+- a commit statement alone, or contradictory or insufficient evidence: no commit outcome;
+- a direct or final-task result with a missing check, an unresolved failure or a pass dependent on uncommitted content: implementation incomplete.
 
-### code-31
+### code-48
 
-When a coding request assigns correction of quoted findings to the first implementation task, a `code` run shall relay the whole request to each phase [[code-1](#code-1)] [[code-2](#code-2)] and its one final REVIEW [[code-3](#code-3)].
-The first implementation commit accounts for each finding and REVIEW checks the requested settlement at that commit and at the final evaluated revision.
-An omitted or reverted correction leaves a blocking finding when the request requires the correction for its intended use [[code-5](#code-5)] [[code-18](#code-18)].
+While Coder has completed the direct phase or the final IR-task phase, when the check refuses the work, a `code` run shall proceed by case:
+
+- first refusal: prompt Coder once with the reason [[code-41](#code-41)] [[code-44](#code-44)], take any reply apart from a question as the outcome [[code-45](#code-45)], and check the work again [[code-40](#code-40)];
+- check passing after the correction: call `review` with the Coder output of the phase [[code-46](#code-46)] [[code-3](#code-3)];
+- every refusal after the correction, including on a retry: park as failed without calling `review` and report "The check of the committed work refused it again. Where the reason below is cut, this step's record holds more of it." followed by a line break and that refusal's unchanged standard output [[code-40](#code-40)] [[code-36](#code-36)].
+
+### code-49
+
+When a command before the first phase refuses, a `code` run shall park as failed without prompting Coder, by case:
+
+- the setup of the repository: "The setup of the repository refused." followed by a line break and that refusal's unchanged standard output [[code-38](#code-38)] [[code-34](#code-34)];
+- the observation of the folder: no `<before>` retained [[code-54](#code-54)] and the report "The observation of the folder before the work refused." followed by a line break and that refusal's unchanged standard output [[code-39](#code-39)] [[code-35](#code-35)].
+
+### code-50
+
+When Boss requests a jump, a `code` run shall allow only the following jumps [[code-37](#code-37)], prompting Coder for the selected phase and keeping `<before>` unchanged [[code-43](#code-43)]:
+
+- first phase [[code-1](#code-1)] only with `<before>` retained [[code-53](#code-53)];
+- later IR-task phase [[code-2](#code-2)] only with both `<before>` [[code-53](#code-53)] and `<ir-number>` [[code-28](#code-28)] retained.
+
+### code-56
+
+While `<before>` is kept, when a new coding request arrives, a `code` run shall discard the previous observation [[code-55](#code-55)], perform repository setup [[code-38](#code-38)] and, on success, observe the folder anew [[code-39](#code-39)].

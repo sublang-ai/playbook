@@ -1,5 +1,4 @@
-import { type PlaybookHostCapabilities, type PlaybookRuntime } from './review.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import { type PlaybookRuntime } from './review.playbook.js';
 export interface PlaybookSummaryPolicy {
     stateCountLabels: Readonly<Record<string, string>>;
     copyPasteGuardNames: readonly string[];
@@ -13,27 +12,24 @@ export interface ReviewPlaybookRegistryEntry {
     id: 'review';
     command: 'review';
     intent: string;
-    artifactSchema: 3;
+    artifactSchema: 4;
     runtimeProfile: {
         readonly kind: 'shared-factory';
         readonly compat: {
-            readonly artifactSchema: 3;
+            readonly artifactSchema: 4;
             readonly runtimeAbi: number;
         };
     };
     requiredRoleIds: readonly ['coder', 'reviewer'];
     concurrentRoleSets: readonly [];
-    readonly repositoryEntry: Readonly<{
-        firstReview: 'existing-work';
-    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): ReviewOptions;
-    createRuntime(options: ReviewOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;
+    createRuntime(options: ReviewOptions): PlaybookRuntime;
 }
 export declare const reviewStateCountLabels: {
     readonly firstReview: "review round";
-    readonly reviewAfterFix: "review round";
-    readonly reviewAfterRejection: "rebuttal";
+    readonly fixReview: "review round";
+    readonly rebuttalReview: "rebuttal";
 };
 export declare const reviewCopyPasteGuardNames: readonly ["hasFindings", "readyWithFindings", "committed", "rejectedAll"];
 export declare function reviewSavedCountsLine(counts: {

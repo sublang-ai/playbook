@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
-import createPlaybookRuntime, {
-  type PlaybookHostCapabilities,
-  type PlaybookRuntime,
-} from './dev.playbook.js';
+import createPlaybookRuntime, { type PlaybookRuntime } from './dev.playbook.js';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -22,11 +18,11 @@ export interface DevPlaybookRegistryEntry {
   id: 'dev';
   command: 'dev';
   intent: string;
-  artifactSchema: 3;
+  artifactSchema: 4;
   runtimeProfile: {
     readonly kind: 'shared-factory';
     readonly compat: {
-      readonly artifactSchema: 3;
+      readonly artifactSchema: 4;
       readonly runtimeAbi: number;
     };
   };
@@ -34,20 +30,14 @@ export interface DevPlaybookRegistryEntry {
   concurrentRoleSets: readonly [];
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): DevOptions;
-  // The linked module types live authority as opaque (link-materialization);
-  // the Captain entry binds its own construction capabilities here.
-  createRuntime(
-    options: DevOptions,
-    hostCapabilities: PlaybookHostConstructionCapabilities &
-      PlaybookHostCapabilities,
-  ): PlaybookRuntime;
+  createRuntime(options: DevOptions): PlaybookRuntime;
 }
 
 // CODE and DECIDE own and label the rounds of the paths DEV starts. DEV's
 // suspended call states only delegate to those children and must not
 // double-count their rounds; only the Analyst planning rounds are DEV's own.
 export const devStateCountLabels = {
-  planAnalysis: 'planning round',
+  planning: 'planning round',
 } as const;
 
 export const devCopyPasteGuardNames = [
@@ -109,7 +99,7 @@ export const devPlaybookRegistryEntry: DevPlaybookRegistryEntry = {
   command: 'dev',
   intent:
     'carry a development request through any needed design decision, verified implementation and review, then merge through a pull request by default unless Boss asks for local work or the repository has no remote',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
@@ -118,11 +108,8 @@ export const devPlaybookRegistryEntry: DevPlaybookRegistryEntry = {
   concurrentRoleSets: [],
   summaryPolicy: devSummaryPolicy,
   validateOptions: validateDevOptions,
-  createRuntime(options, hostCapabilities) {
-    return createPlaybookRuntime({
-      configuredOptions: options,
-      hostCapabilities,
-    });
+  createRuntime(options) {
+    return createPlaybookRuntime(options);
   },
 };
 

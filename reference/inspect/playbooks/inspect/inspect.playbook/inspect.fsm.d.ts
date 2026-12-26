@@ -1,86 +1,88 @@
-/**
- * Machine construction input. The caller-supplied inspection request and any
- * relevant discussion context are delivered through the Boss entry event; an
- * optional seed may ride along at construction. No agent call runs before the
- * first Boss-originated event.
- */
-export interface InspectInput {
-    inspectionRequest?: string;
-    discussionContext?: string;
-}
-/**
- * Terminal workflow output returned to the caller. Source declares two terminal
- * returns: `{ status: 'complete', report }` and `{ status: 'unavailable', report }`.
- */
-export type MachineOutput = {
-    status: 'complete';
-    report: string;
+export type ResumableStateId = 'inspecting';
+export type BossQuestionAsker = {
+    readonly kind: 'captain';
 } | {
-    status: 'unavailable';
-    report: string;
+    readonly kind: 'role';
+    readonly roleId: string;
 };
-/** Standard suspended-question record carried while awaiting a Boss reply. */
 export interface PendingBossQuestion {
-    questionId: string;
-    resumeStateId: string;
-    sourceItem: string;
-    asker: {
-        kind: 'captain';
-    } | {
-        kind: 'role';
-        roleId: string;
-    };
-    question: string;
+    readonly questionId: string;
+    readonly resumeStateId: ResumableStateId;
+    readonly sourceItem: string;
+    readonly asker: BossQuestionAsker;
+    readonly question: string;
 }
-/** Typed input for the delegated `player` (Inspector) actor. */
-export interface PlayerInput {
-    stateId: string;
-    role: 'inspector';
-    sourceItem: string;
-    prompt: string;
-    inspectionRequest: string;
-    discussionContext: string;
-    pendingBossQuestion?: PendingBossQuestion;
-    bossReply?: string;
-    result: Record<'completed' | 'unavailable' | 'needsBossReply', string>;
+export interface NormalizedError {
+    readonly name: string;
+    readonly message: string;
+    readonly stack?: string;
 }
-/** Discriminated result contract the Inspector actor returns. */
-export type PlayerOutput = {
-    guard: 'completed';
-    status: string;
-    report: string;
+/** Machine input: optional seeds only; the entry event supplies the request. */
+export interface InspectMachineInput {
+    readonly inspectionRequest?: string;
+    readonly discussionContext?: string;
+}
+/** Terminal result of `inspect` (inspect-4, inspect-5). */
+export type InspectMachineOutput = {
+    readonly status: 'complete';
+    readonly report: string;
 } | {
-    guard: 'unavailable';
-    status: string;
-    report: string;
-} | {
-    guard: 'needsBossReply';
-    question: string;
+    readonly status: 'unavailable';
+    readonly report: string;
 };
-interface LastError {
-    name: string;
-    message: string;
-    stack?: string;
-}
-interface InspectContext {
-    inspectionRequest: string;
+export interface InspectContext {
+    inspectionRequest: string | undefined;
     discussionContext: string;
-    report: string;
-    status: 'complete' | 'unavailable' | null;
-    lastError: LastError | null;
-    pendingBossQuestion: PendingBossQuestion | null;
-    bossReply: string | null;
+    status: 'complete' | 'unavailable' | undefined;
+    report: string | undefined;
+    pendingBossQuestion: PendingBossQuestion | undefined;
+    bossReply: string | undefined;
+    lastError: NormalizedError | undefined;
 }
-interface AcceptedOutcomeParams {
-    source: string;
-    target: string;
-    acceptedOutcome: string;
-}
-export declare const concurrentRoleSets: readonly [];
-export declare const inspectMachine: import("xstate").StateMachine<InspectContext, {
-    type: "START";
+export type InspectEvent = {
+    type: 'BOSS_INTENT';
     inspectionRequest: string;
     discussionContext?: string;
+} | {
+    type: 'BOSS_INTERRUPT';
+    targetId: 'inspecting';
+} | {
+    type: 'BOSS_REPLY';
+    answer: string;
+    questionId?: string;
+};
+export interface PlayerInput {
+    readonly stateId: string;
+    readonly role: string;
+    readonly sourceItem: string;
+    readonly prompt: string;
+    readonly result: Readonly<Record<string, string>>;
+    readonly inspectionRequest: string | undefined;
+    readonly discussionContext: string;
+    readonly pendingBossQuestion?: PendingBossQuestion;
+    readonly bossReply?: string;
+}
+export type PlayerOutput = {
+    readonly guard: 'completed';
+    readonly status: 'complete';
+    readonly report: string;
+} | {
+    readonly guard: 'unavailable';
+    readonly status: 'unavailable';
+    readonly report: string;
+} | {
+    readonly guard: 'needsBossReply';
+    readonly question: string;
+};
+/** No parallel group is declared. */
+export declare const concurrentRoleSets: readonly (readonly string[])[];
+export declare const inspectMachine: import("xstate").StateMachine<InspectContext, {
+    type: "BOSS_INTENT";
+    inspectionRequest: string;
+    discussionContext?: string;
+} | {
+    type: "BOSS_INTERRUPT";
+    targetId: "inspecting";
 } | {
     type: "BOSS_REPLY";
     answer: string;
@@ -93,55 +95,69 @@ export declare const inspectMachine: import("xstate").StateMachine<InspectContex
     id: string | undefined;
 }, {
     type: "playbook.acceptedOutcome";
-    params: AcceptedOutcomeParams;
-} | {
-    type: "clearBossReplyContext";
-    params: unknown;
-} | {
-    type: "setPendingBossQuestion";
-    params: unknown;
-} | {
-    type: "rememberError";
-    params: unknown;
-} | {
-    type: "applyEntry";
-    params: unknown;
-} | {
-    type: "recordCompleted";
-    params: unknown;
-} | {
-    type: "recordUnavailable";
-    params: unknown;
-} | {
-    type: "storeBossReply";
-    params: unknown;
+    params: {
+        source: string;
+        target: string;
+        acceptedOutcome: string;
+    };
 } | {
     type: "rememberMalformedOutput";
-    params: unknown;
+    params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberEmptyReply";
-    params: unknown;
+    type: "setPendingBossQuestion";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "clearBossReplyContext";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberBossReply";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberInvalidReply";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberPlayerError";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "clearForRestart";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "startInspection";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberCompleted";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberUnavailable";
+    params: import("xstate").NonReducibleUnknown;
 }, {
+    type: "canResume";
+    params: {
+        stateId: string;
+    };
+} | {
+    type: "canInterruptTo";
+    params: {
+        targetId: string;
+    };
+} | {
     type: "hasInspectionRequest";
     params: unknown;
 } | {
-    type: "hasBossReply";
+    type: "isCompleted";
     params: unknown;
 } | {
-    type: "playerCompleted";
+    type: "isUnavailable";
     params: unknown;
 } | {
-    type: "playerUnavailable";
+    type: "isBossQuestion";
     params: unknown;
+}, never, "failed" | "complete" | "awaitBossReply" | "ready" | "unavailable" | "inspecting", string, InspectMachineInput, {
+    readonly status: "complete";
+    readonly report: string;
 } | {
-    type: "playerNeedsBossReply";
-    params: unknown;
-}, never, "failed" | "ready" | "complete" | "awaitBossReply" | "unavailable" | "inspecting", string, InspectInput, {
-    status: "complete";
-    report: string;
-} | {
-    status: "unavailable";
-    report: string;
+    readonly status: "unavailable";
+    readonly report: string;
 }, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "inspect";
     states: {
@@ -154,15 +170,14 @@ export declare const inspectMachine: import("xstate").StateMachine<InspectContex
         readonly awaitBossReply: {
             id: "awaitBossReply";
         };
+        readonly failed: {
+            id: "failed";
+        };
         readonly complete: {
             id: "complete";
         };
         readonly unavailable: {
             id: "unavailable";
         };
-        readonly failed: {
-            id: "failed";
-        };
     };
 }>;
-export {};

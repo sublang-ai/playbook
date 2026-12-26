@@ -31,8 +31,8 @@ export function validateInspectOptions(optionSlice) {
 export const inspectPlaybookRegistryEntry = {
     id: 'inspect',
     command: 'inspect',
-    intent: 'inspect supplied material or a running web interface and explain observed evidence without changing the repository',
-    artifactSchema: 3,
+    intent: 'inspect supplied material or a running web interface and explain observed evidence',
+    artifactSchema: 4,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
         compat: createPlaybookRuntime.compat,
@@ -41,11 +41,8 @@ export const inspectPlaybookRegistryEntry = {
     concurrentRoleSets: [],
     summaryPolicy: inspectSummaryPolicy,
     validateOptions: validateInspectOptions,
-    createRuntime(options, hostCapabilities) {
-        return createPlaybookRuntime({
-            configuredOptions: options,
-            hostCapabilities,
-        });
+    createRuntime(options) {
+        return createPlaybookRuntime(options);
     },
 };
 export default inspectPlaybookRegistryEntry;

@@ -4,13 +4,19 @@
 import { describe, expect, it } from 'vitest';
 
 import { prMachine, type PrContext, type PlayerInput } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
-import { enumeratePlayerStates } from './pr.fsm.introspect.js';
 import { _internal } from '../../pr/playbooks/pr/pr.playbook/pr.playbook.js';
+import { machineSteps } from '../code.playbook/test-support/machine-items.js';
 
-const { composePlayerPrompt } = _internal;
+const identity = (roleId: string) => `role ${roleId}`;
+const composePlayerPrompt = (input: PlayerInput) => _internal.composePlayerPrompt(input, identity);
+
+const steps = machineSteps(prMachine);
+const opening = steps.find(({ sourceItem }) => sourceItem === 'pr-1')!;
+const diagnosis = steps.find(({ sourceItem }) => sourceItem === 'pr-40')!;
 
 const ACTUAL_CONTEXT: PrContext = {
   repairHistory: [],
+  publishedHead: 'abcdef01',
   callerInput: [
     'Deliver the reviewed branch for issue #12.',
     'Issue summary: Back off when retrying.',
@@ -25,9 +31,9 @@ const ACTUAL_CONTEXT: PrContext = {
 
 function openInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
   return {
-    stateId: 'openPullRequest',
+    stateId: opening.stateId,
     role: 'coder',
-    sourceItem: 'PR-1',
+    sourceItem: 'pr-1',
     prompt: [
       '> Original request: <caller-input>',
       '',
@@ -36,12 +42,12 @@ function openInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
     result: { opened: 'done' },
     callerInput: 'line one\nline two',
     ...overrides,
-  };
+  } as PlayerInput;
 }
 
 describe('PR player prompt composition', () => {
   it('asks Coder to preserve local work and verify the exact GitHub delivery before reporting success', () => {
-    const input = enumeratePlayerStates(prMachine)[0]!.getInput(ACTUAL_CONTEXT);
+    const input = opening.input(ACTUAL_CONTEXT) as PlayerInput;
     const prompt = composePlayerPrompt(input);
     expect(prompt).toContain('without changing any file or making any commit.');
     expect(prompt).toContain('Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.');
@@ -57,8 +63,7 @@ describe('PR player prompt composition', () => {
   });
 
   it('gives the opening Judge the meanings of reused publication and an exact merge during the call', () => {
-    const opening = enumeratePlayerStates(prMachine).find(({ stateId }) => stateId === 'openPullRequest')!;
-    const { result } = opening.getInput(ACTUAL_CONTEXT);
+    const { result } = opening.input(ACTUAL_CONTEXT);
     expect(result.opened).toMatch(/confirm(?:ed|s an) open delivery, new or reused/i);
     expect(result.opened).toMatch(/even with nothing to push/i);
     expect(result.opened).toMatch(/checks running, passed or failed/i);
@@ -66,7 +71,7 @@ describe('PR player prompt composition', () => {
     expect(result.opened).toMatch(/verified review, passing verification and (?:a )?resolved merge policy/i);
     expect(result.reportedMerged).toMatch(/exact observed merge/i);
     expect(result.reportedMerged).toMatch(/including one performed during this call/i);
-    expect(result.reportedMerged).toMatch(/requires no policy or review evidence|no policy or review evidence is required/i);
+    expect(result.reportedMerged).toMatch(/no policy or review evidence(?: is)? required/i);
   });
 
   it('keeps every line of the relayed caller input inside its Markdown quote', () => {
@@ -80,9 +85,8 @@ describe('PR player prompt composition', () => {
     );
   });
 
-  it('substitutes exactly the machine-tracked caller input into the relay', () => {
-    const state = enumeratePlayerStates(prMachine)[0]!;
-    const input = state.getInput(ACTUAL_CONTEXT);
+  it('relays exactly the caller input and the candidate PR read', () => {
+    const input = opening.input(ACTUAL_CONTEXT) as PlayerInput;
     expect(input.callerInput).toBe(ACTUAL_CONTEXT.callerInput);
     const prompt = composePlayerPrompt(input);
     // The prefix pass moved the relay after the instructions (DR-065).
@@ -97,13 +101,13 @@ describe('PR player prompt composition', () => {
       '> Evaluated revision: abcdef01',
       '> Repository: github.com/acme/widgets',
       '> Default base: main',
+      '> Candidate: abcdef01',
     ].join('\n'))).toBe(true);
     expect(prompt.startsWith('Identify the delivery on GitHub.')).toBe(true);
-    expect(prompt).not.toContain('<caller-input>');
+    expect(prompt).not.toMatch(/<caller-input>|<published-head>/);
   });
 
   it('gives diagnosis the pinned delivery and exact head even when caller text suggests another revision', () => {
-    const state = enumeratePlayerStates(prMachine).find(({ stateId }) => stateId === 'diagnoseChecks')!;
     const context: PrContext = {
       ...ACTUAL_CONTEXT,
       pullRequest: '12',
@@ -122,8 +126,7 @@ describe('PR player prompt composition', () => {
         finalEvaluatedRevision: '0123456789abcdef0123456789abcdef01234567',
       }],
     };
-    const input = state.getInput(context);
-    expect(input).toMatchObject({ stateId: 'diagnoseChecks', sourceItem: 'PR-40', role: 'coder' });
+    const input = diagnosis.input(context) as PlayerInput;
     const prompt = composePlayerPrompt(input);
     for (const evidence of [
       context.pullRequestUrl, context.pullRequestRepository, context.pullRequestBase,
@@ -141,7 +144,7 @@ describe('PR player prompt composition', () => {
   });
 
   it('links both governed Coder states as resumable and the diagnostic report as verbatim', () => {
-    expect([..._internal.RESUMABLE_STATE_IDS].sort()).toEqual(['diagnoseChecks', 'openPullRequest']);
+    expect([..._internal.RESUMABLE_STATE_IDS].sort()).toEqual([diagnosis.stateId, opening.stateId].sort());
     expect([..._internal.VERBATIM_PAYLOAD_FIELDS]).toEqual(['coderOutput']);
   });
 
@@ -161,9 +164,9 @@ describe('PR player prompt composition', () => {
     const prompt = composePlayerPrompt(
       openInput({
         pendingBossQuestion: {
-          questionId: 'openPullRequest',
-          resumeStateId: 'openPullRequest',
-          sourceItem: 'PR-1',
+          questionId: opening.stateId,
+          resumeStateId: 'opening',
+          sourceItem: 'pr-1',
           asker: { kind: 'role', roleId: 'coder' },
           question: 'Which remote is the GitHub remote?',
         },

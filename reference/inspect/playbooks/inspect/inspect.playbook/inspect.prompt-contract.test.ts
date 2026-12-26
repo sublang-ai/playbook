@@ -18,7 +18,7 @@ import * as playbook from "./inspect.playbook.js";
 const CONTRACT = [
   {
     "state": "inspecting",
-    "sourceItem": "INSPECT-1",
+    "sourceItem": "inspect-1",
     "player": "",
     "role": "inspector",
     "reads": [
@@ -33,6 +33,9 @@ const CONTRACT = [
       ],
       "discussionContext": [
         "discussionContext"
+      ],
+      "bossReply": [
+        "bossReply"
       ]
     },
     "placeholders": [
@@ -71,7 +74,7 @@ const composePlayer = (
         config: findMachineConfig(fsm),
         compose: composePlayer,
         actor: 'player',
-        artifactSchema: 3,
+        artifactSchema: 4,
       }),
     ).toEqual([]);
   });
