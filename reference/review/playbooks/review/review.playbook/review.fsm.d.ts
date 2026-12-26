@@ -1,244 +1,311 @@
-/** Canonical lowercase local ids of the source roles Coder and Reviewer. */
-export type ReviewRole = 'coder' | 'reviewer';
-/** One role-id array per parallel group; REVIEW declares no parallel group. */
-export declare const concurrentRoleSets: readonly (readonly ReviewRole[])[];
-/** Delegated-player working leaves (REVIEW-1 through REVIEW-4). */
-export type WorkingStateId = 'firstReview' | 'fixFindings' | 'reviewAfterFix' | 'reviewAfterRejection';
-/** Working leaves that may suspend for, and resume from, a Boss reply. */
-export type ResumableStateId = WorkingStateId;
-/** Root `BOSS_INTERRUPT` targets. */
-export type JumpableStateId = WorkingStateId;
-export type ReviewSourceItem = 'REVIEW-1' | 'REVIEW-2' | 'REVIEW-3' | 'REVIEW-4';
-/** Coder's accepted disposition of the latest findings. */
-export type CoderOutcome = 'committed' | 'rejectedAll';
-export interface PendingBossQuestion {
-    readonly questionId: ResumableStateId;
-    readonly resumeStateId: ResumableStateId;
-    readonly sourceItem: ReviewSourceItem;
-    readonly asker: {
-        readonly kind: 'role';
-        readonly roleId: ReviewRole;
-    };
-    readonly question: string;
-}
-interface PlayerInputBase {
-    /** The source item's full final prompt, verbatim. */
-    readonly prompt: string;
-    /** This state's local result contract: guard name → description. */
-    readonly result: Readonly<Record<string, string>>;
-    /** `<caller-input>`: the caller's complete review request. */
-    readonly callerInput?: string;
-    readonly pendingBossQuestion?: PendingBossQuestion;
-    readonly bossReply?: string;
-}
-export interface FirstReviewPlayerInput extends PlayerInputBase {
-    readonly stateId: 'firstReview';
-    readonly role: 'reviewer';
-    readonly sourceItem: 'REVIEW-1';
-}
-export interface FixFindingsPlayerInput extends PlayerInputBase {
-    readonly stateId: 'fixFindings';
-    readonly role: 'coder';
-    readonly sourceItem: 'REVIEW-2';
-    /** `<reviewer-output>`: Reviewer's verbatim final text of the latest round. */
-    readonly reviewerOutput?: string;
-}
-export interface ReviewAfterFixPlayerInput extends PlayerInputBase {
-    readonly stateId: 'reviewAfterFix';
-    readonly role: 'reviewer';
-    readonly sourceItem: 'REVIEW-3';
-    readonly dispositionFindings?: string;
-    /** `<latest-commit>`: the receipt-owned latest review-fix commit. */
-    readonly latestCommit?: string;
-    /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
-    readonly coderOutput?: string;
-}
-export interface ReviewAfterRejectionPlayerInput extends PlayerInputBase {
-    readonly stateId: 'reviewAfterRejection';
-    readonly role: 'reviewer';
-    readonly sourceItem: 'REVIEW-4';
-    readonly dispositionFindings?: string;
-    /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
-    readonly coderOutput?: string;
-}
-export type PlayerInput = FirstReviewPlayerInput | FixFindingsPlayerInput | ReviewAfterFixPlayerInput | ReviewAfterRejectionPlayerInput;
-export type NeedsBossReplyOutput = {
-    readonly guard: 'needsBossReply';
-    readonly question: string;
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
+    readonly [key: string]: JsonValue;
 };
-/** Reviewer outcomes (REVIEW-1, REVIEW-3, REVIEW-4). */
-export type ReviewerOutput = {
-    readonly guard: 'hasFindings' | 'readyWithFindings' | 'noFindings';
-    readonly reviewerOutput: string;
-    /** Effect-owned: the HEAD observed by the unchanged receipt. */
-    readonly evaluatedRevision: string;
-} | NeedsBossReplyOutput;
-/** Coder outcomes (REVIEW-2). */
-export type CoderOutput = {
-    readonly guard: 'committed';
-    readonly coderOutput: string;
-    /** Effect-owned: the runtime fills it from the repository receipt. */
-    readonly latestCommit: string;
+export type ReviewVerdict = 'clean' | 'ready-with-findings' | 'blocked';
+export type ReviewerStateId = 'firstReview' | 'fixReview' | 'rebuttalReview';
+export type ResumableStateId = ReviewerStateId | 'disposition' | 'correction';
+export type JumpTargetId = ReviewerStateId | 'disposition';
+export type DispositionKind = 'committed' | 'rejectedAll';
+export type BossQuestionAsker = {
+    readonly kind: 'captain';
 } | {
-    readonly guard: 'rejectedAll';
-    readonly coderOutput: string;
-} | NeedsBossReplyOutput;
-export type PlayerOutput = ReviewerOutput | CoderOutput;
-export interface ErrorRecord {
+    readonly kind: 'role';
+    readonly roleId: string;
+};
+export interface PendingBossQuestion {
+    readonly questionId: string;
+    readonly resumeStateId: string;
+    readonly sourceItem: string;
+    readonly asker: BossQuestionAsker;
+    readonly question: string;
+}
+export interface ReviewError {
     readonly name: string;
     readonly message: string;
     readonly stack?: string;
 }
-/** Reviewer rounds REVIEW runs at most: the first and one after each of two Coder dispositions. */
-export declare const MAX_REVIEW_ROUNDS = 3;
-/** Public output interface of the packaged builtin `review`. */
+export interface ReviewMachineInput {
+    readonly callerInput?: string;
+}
 export interface ReviewOutput {
-    readonly verdict: 'clean' | 'ready-with-findings' | 'blocked';
+    readonly verdict: ReviewVerdict;
     readonly evaluatedRevision: string;
     readonly reviewerOutput: string;
 }
-/** The machine reads no input: the caller input arrives on `START_REVIEW`. */
-export type ReviewInput = Readonly<Record<never, never>>;
 export interface ReviewContext {
-    /** `<caller-input>`: the caller's intent, review scope, and context. */
+    callerInput: string | undefined;
+    round: number;
+    evaluatedRevision: string | undefined;
+    observed?: string | undefined;
+    before: string | undefined;
+    checkResult: string | undefined;
+    reviewerOutput: string | undefined;
+    findingsRound: number | undefined;
+    coderOutput: string | undefined;
+    dispositionFindings: string | undefined;
+    dispositionKind: DispositionKind | undefined;
+    correctionSent: boolean;
+    verdict: ReviewVerdict | undefined;
+    failureReport: string | undefined;
+    pendingBossQuestion: PendingBossQuestion | undefined;
+    bossReply: string | undefined;
+    lastError: ReviewError | undefined;
+}
+export type ReviewEvent = {
+    type: 'BOSS_TASK';
+    callerInput?: string;
+} | {
+    type: 'BOSS_INTERRUPT';
+    targetId: JumpTargetId;
+} | {
+    type: 'BOSS_REPLY';
+    answer: string;
+    questionId?: string;
+};
+export interface PlayerInput {
+    readonly stateId: ResumableStateId;
+    readonly role: 'coder' | 'reviewer';
+    readonly sourceItem: string;
+    readonly prompt: string;
+    readonly result: Readonly<Record<string, string>>;
     readonly callerInput?: string;
-    /** The current round's completed assessment, when present. */
-    readonly assessment?: ReviewOutput;
-    /** Older checkpoints kept their current or preceding report in this slot. */
     readonly reviewerOutput?: string;
-    /** `<disposition-findings>`: the findings supplied for the accepted disposition. */
     readonly dispositionFindings?: string;
-    /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
     readonly coderOutput?: string;
-    /** `<latest-commit>`: the accepted, receipt-owned latest review-fix commit. */
-    readonly latestCommit?: string;
-    /** Coder's accepted disposition of the latest findings. */
-    readonly coderOutcome?: CoderOutcome;
-    /** The Reviewer round in progress: 1 at the first review, +1 per Coder disposition. */
-    readonly round?: number;
-    readonly lastError?: ErrorRecord;
+    readonly evaluatedRevision?: string;
+    readonly checkResult?: string;
     readonly pendingBossQuestion?: PendingBossQuestion;
     readonly bossReply?: string;
 }
-export type ReviewEvent = {
-    readonly type: 'START_REVIEW';
-    readonly callerInput: string;
+export type PlayerOutput = {
+    readonly guard: 'noFindings';
+    readonly reviewerOutput: string;
 } | {
-    readonly type: 'BOSS_INTERRUPT';
-    readonly targetId: JumpableStateId;
+    readonly guard: 'readyWithFindings';
+    readonly reviewerOutput: string;
 } | {
-    readonly type: 'BOSS_REPLY';
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    readonly guard: 'hasFindings';
+    readonly reviewerOutput: string;
+} | {
+    readonly guard: 'committed';
+    readonly coderOutput: string;
+} | {
+    readonly guard: 'rejectedAll';
+    readonly coderOutput: string;
+} | {
+    readonly guard: 'replied';
+} | {
+    readonly guard: 'needsBossReply';
+    readonly question: string;
 };
+export interface ScriptInput {
+    readonly stateId: 'readHead' | 'observeFolder' | 'checkFix';
+    readonly sourceItem: string;
+    readonly command: string;
+    readonly values: Readonly<Record<string, string | undefined>>;
+    readonly result: Readonly<Record<string, string>>;
+    readonly keepStdout?: true;
+}
+export type ScriptOutput = {
+    readonly guard: 'read';
+    readonly exitStatus: number;
+    readonly stdout: string;
+} | {
+    readonly guard: 'failed';
+    readonly exitStatus: number;
+    readonly stdout: string;
+} | {
+    readonly guard: 'observed';
+    readonly exitStatus: number;
+    readonly stdout: string;
+} | {
+    readonly guard: 'passed';
+    readonly exitStatus: number;
+    readonly stdout: string;
+} | {
+    readonly guard: 'refused';
+    readonly exitStatus: number;
+    readonly stdout: string;
+};
+export declare const concurrentRoleSets: readonly (readonly string[])[];
 export declare const reviewMachine: import("xstate").StateMachine<ReviewContext, {
-    readonly type: "START_REVIEW";
-    readonly callerInput: string;
+    type: "BOSS_TASK";
+    callerInput?: string;
 } | {
-    readonly type: "BOSS_INTERRUPT";
-    readonly targetId: JumpableStateId;
+    type: "BOSS_INTERRUPT";
+    targetId: JumpTargetId;
 } | {
-    readonly type: "BOSS_REPLY";
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    type: "BOSS_REPLY";
+    answer: string;
+    questionId?: string;
 }, {
-    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | undefined;
+    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>> | undefined;
 }, {
     src: "player";
     logic: import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>;
     id: string | undefined;
+} | {
+    src: "script";
+    logic: import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>;
+    id: string | undefined;
 }, {
     type: "playbook.acceptedOutcome";
     params: {
-        readonly source: string;
-        readonly target: string;
-        readonly acceptedOutcome: string;
+        source: string;
+        target: string;
+        acceptedOutcome: string;
     };
 } | {
-    type: "rememberActorError";
-    params: import("xstate").NonReducibleUnknown;
+    type: "rememberMalformedOutput";
+    params: {
+        stateId: string;
+    };
 } | {
-    type: "resetForInterrupt";
-    params: import("xstate").NonReducibleUnknown;
+    type: "prepareJump";
+    params: {
+        targetId: JumpTargetId;
+    };
 } | {
-    type: "rememberBossReply";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberMalformedPlayerOutput";
-    params: import("xstate").NonReducibleUnknown;
+    type: "setPendingBossQuestion";
+    params: {
+        stateId: ResumableStateId;
+        sourceItem: string;
+        roleId: "coder" | "reviewer";
+    };
 } | {
     type: "clearBossReplyContext";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "setPendingBossQuestion";
-    params: {
-        readonly resumeStateId: ResumableStateId;
-    };
-} | {
-    type: "rememberAssessment";
+    type: "rememberActorError";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberMalformedBossReply";
+    type: "recordBossReply";
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "startReview";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberCoderDisposition";
+    type: "discardBefore";
     params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "keepEvaluatedRevision";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "keepObservation";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "keepCheckResult";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "keepRefusalForCorrection";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "acceptAssessment";
+    params: {
+        verdict: ReviewVerdict;
+    };
+} | {
+    type: "acceptFindings";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "acceptDisposition";
+    params: {
+        kind: DispositionKind;
+    };
+} | {
+    type: "rememberBlankReply";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "reportFailure";
+    params: {
+        report: string;
+    };
 }, {
-    type: "emptyBossReply";
+    type: "canResume";
+    params: {
+        stateId: ResumableStateId;
+    };
+} | {
+    type: "asksBoss";
     params: unknown;
 } | {
-    type: "acceptHasFindings";
+    type: "canInterruptTo";
+    params: {
+        targetId: JumpTargetId;
+    };
+} | {
+    type: "entryHasRequest";
     params: unknown;
 } | {
-    type: "acceptReady";
+    type: "headRead";
+    params: {
+        due: ReviewerStateId;
+    };
+} | {
+    type: "scriptExitedNonzero";
+    params: {
+        guard: "failed" | "refused";
+    };
+} | {
+    type: "folderObserved";
     params: unknown;
 } | {
-    type: "acceptHasFindingsBeforeBound";
+    type: "fixPassed";
     params: unknown;
 } | {
-    type: "acceptHasFindingsAtBound";
+    type: "fixRefused";
+    params: {
+        correctionSent: boolean;
+    };
+} | {
+    type: "reviewerOutcome";
+    params: {
+        guard: "noFindings" | "readyWithFindings" | "hasFindings";
+        bound: "any" | "before" | "at";
+    };
+} | {
+    type: "coderDisposed";
+    params: {
+        guard: DispositionKind;
+    };
+} | {
+    type: "coderReplied";
     params: unknown;
 } | {
-    type: "acceptReadyBeforeBound";
+    type: "replyMatches";
     params: unknown;
 } | {
-    type: "acceptReadyAtBound";
+    type: "replyIsBlank";
     params: unknown;
-} | {
-    type: "acceptNoFindings";
-    params: unknown;
-} | {
-    type: "validStartReview";
-    params: unknown;
-} | {
-    type: "acceptNeedsBossReply";
-    params: unknown;
-} | {
-    type: "acceptCommitted";
-    params: unknown;
-} | {
-    type: "acceptRejectedAll";
-    params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "passedWithFindings" | "firstReview" | "fixFindings" | "reviewAfterFix" | "reviewAfterRejection" | "unsettled", string, Readonly<Record<never, never>>, ReviewOutput, import("xstate").EventObject, import("xstate").MetaObject, {
+}, never, "done" | "failed" | "awaitBossReply" | "ready" | "disposition" | "correction" | "passedWithFindings" | "firstReview" | "fixReview" | "rebuttalReview" | "readHead" | "observeFolder" | "checkFix" | "unsettled", string, ReviewMachineInput, ReviewOutput, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "review";
     states: {
         readonly ready: {
             id: "ready";
         };
+        readonly readHead: {
+            id: "readHead";
+        };
         readonly firstReview: {
             id: "firstReview";
         };
-        readonly fixFindings: {
-            id: "fixFindings";
+        readonly fixReview: {
+            id: "fixReview";
         };
-        readonly reviewAfterFix: {
-            id: "reviewAfterFix";
+        readonly rebuttalReview: {
+            id: "rebuttalReview";
         };
-        readonly reviewAfterRejection: {
-            id: "reviewAfterRejection";
+        readonly observeFolder: {
+            id: "observeFolder";
+        };
+        readonly disposition: {
+            id: "disposition";
+        };
+        readonly checkFix: {
+            id: "checkFix";
+        };
+        readonly correction: {
+            id: "correction";
         };
         readonly awaitBossReply: {
             id: "awaitBossReply";
@@ -257,4 +324,3 @@ export declare const reviewMachine: import("xstate").StateMachine<ReviewContext,
         };
     };
 }>;
-export default reviewMachine;

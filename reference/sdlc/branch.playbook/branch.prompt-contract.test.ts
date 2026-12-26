@@ -32,9 +32,9 @@ const ACTUAL_CONTEXT: BranchContext = {
 
 function branchInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
   return {
-    stateId: 'createBranch',
+    stateId: 'nameBranch',
     role: 'coder',
-    sourceItem: 'BRANCH-1',
+    sourceItem: 'branch-1',
     prompt: [
       'Name the delivery branch.',
       '',
@@ -113,9 +113,9 @@ describe('BRANCH player prompt composition', () => {
 
   it('prepends the universal continuation before authored content', () => {
     const pendingBossQuestion = {
-      questionId: 'createBranch',
-      resumeStateId: 'createBranch',
-      sourceItem: 'BRANCH-1',
+      questionId: 'nameBranch',
+      resumeStateId: 'nameBranch',
+      sourceItem: 'branch-1',
       asker: { kind: 'role', roleId: 'coder' },
       question: 'Which issue?',
     } as const;

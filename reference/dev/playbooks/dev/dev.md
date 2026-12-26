@@ -10,7 +10,8 @@ Roles:
 
 The caller supplies a development request including any desired outcome, scope, and context.
 
-`dev` coordinates design when needed, implementation, verification, review and delivery. Analyst chooses the path and destination. `dev` owns no commit.
+`dev` coordinates design when needed, implementation, verification, review and delivery. Analyst chooses the path and destination. `dev` owns no commit. Immediately before it calls `pr`, it checks once that the commit at HEAD is the one that `code` returned as reviewed.
+`<run-results>` is the optional startup option `runResults` of `dev`, a string, and is empty where none is given. No step, child result or new request changes it.
 
 At the start of `dev` and after each Boss reply, Captain shall relay the development request, relevant discussion context, and any relevant run results to Analyst in quotes (`>`), along with the following instruction:
 
@@ -52,7 +53,7 @@ For needs Boss reply, `dev` shall use the standard Boss-question suspension with
 The session Captain shall present that response to Boss and, after Boss replies, resume `dev` with the answer in the same Analyst conversation; include the previous question only when that conversation must start fresh.
 
 Discussion complete is available only after a Boss reply, when that reply settles that no repository work should follow.
-It completes `dev` without a child call or repository change.
+It completes `dev` without a child call.
 
 Every child request begins with this common context in quotes (`>`):
 
@@ -61,6 +62,7 @@ Every child request begins with this common context in quotes (`>`):
 > Planning result: <planning-result>
 
 On either pull-request path, `dev` first calls `branch` with the common context, including the planned destination. On success it continues with the corresponding plain path through implementation.
+A successful `branch` establishes (`partial milestone: branch`): "Local branch prepared", identified by `<branch>` and `<base-revision>`.
 
 For decide then code, `dev` calls `decide` and adds this use in quotes (`>`):
 
@@ -79,7 +81,22 @@ For code, or after any required decision succeeds, `dev` calls `code` with the c
 
 The scope covers the entire authorized change, including any decision commit and its review fixes through its evaluated revision. For PR delivery include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry. Use the same scope in both the CODE and PR requests.
 
-Clean, verified CODE success completes a plain path. On a PR path, call `pr` with the common context and these delivery details in quotes (`>`), using CODE's clean result as its sole review evidence:
+Clean, verified CODE success, with or without a decision before it, establishes the reviewed work and leads on:
+
+- On a plain path it completes `dev` (`complete milestone: code`): "Reviewed local work", identified by `<final-evaluated-revision>`.
+- On a PR path the check of HEAD follows (`partial milestone: code`): "Reviewed local work", identified by `<final-evaluated-revision>`.
+
+On a PR path, Captain shall then check that the commit at HEAD is the reviewed one (`$`):
+
+> reviewed='<final-evaluated-revision>'
+>
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || head='no commit'
+> [ "$head" = "$reviewed" ] ||
+>   { echo "HEAD is at $head, not at the reviewed commit $reviewed." >&2; exit 1; }
+
+A refusal parks `dev` as failed: "The commit at HEAD is not the commit that was reviewed, so nothing was published. Put the branch back at the reviewed commit and retry, or end this run and ask again, so that the commits made since are reviewed too." A retry runs this check again and no step before it.
+
+When the check passes, call `pr` (`relay milestones`) with the common context and these delivery details in quotes (`>`), using CODE's clean result as its sole review evidence:
 
 > Issue summary: <issue-summary>
 > Branch: <branch>
@@ -92,8 +109,11 @@ Clean, verified CODE success completes a plain path. On a PR path, call `pr` wit
 `dev` shall use each child's canonical structured result as the source of its summary, identities and review evidence, with full lowercase Git OIDs for every revision:
 
 - BRANCH requires exactly `status` of `branched` or `continued`, a nonblank `branch` and `issueSummary`, and the revision at branch entry as `baseRevision`.
-- DECIDE gives the sole design assessment before implementation, with the decision commit and evaluated revision in its exact clean or ready-with-findings shape. Its status is `complete` or `ready-with-findings`. The latter carries nonblank `reviewerOutput`.
-- CODE gives the implementation commit and final evaluated revision in its exact `complete` result with `allReviewsPassed: true` on both routes.
-- PR proves the merge, the pull request number and URL, and whether the local default branch was updated.
+- DECIDE gives the sole design assessment before implementation, exactly `{status:'complete',decideCommit,evaluatedRevision}` or `{status:'ready-with-findings',decideCommit,evaluatedRevision,reviewerOutput}`. The nonblank `reviewerOutput` is `<design-findings>`.
+- CODE gives the implementation commit and the reviewed final revision, exactly `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}` on both routes.
+- PR proves the merge with `{status:'merged',pullRequest,pullRequestUrl,localDefaultUpdated}`: the number as an unpadded decimal string, the address, and whether the local default branch was updated.
 
 `dev` completes with its final child's successful result. An authored child abort, failure or insufficient success stops the path and relays its canonical result. An out-of-contract call failure parks `dev` with its control-plane error.
+`dev` returns exactly one of three records. Discussion complete returns `{status:'discussion-complete'}`. Completion returns `{status:'complete',childPlaybookId,childOutput}`: `childPlaybookId` is `code` on a plain path and `pr` on a PR path, and `childOutput` is that final child's output, omitted where it has none. A stopped path returns `{status:'child-failed',childResult}` with the child's canonical result.
+Boss jumps to no step.
+An answer resumes the waiting Analyst. A new request, while a question waits or where a failure has parked `dev`, abandons that question or failure and starts `dev` anew with that request alone: no discussion, plan or child result of the earlier request remains.

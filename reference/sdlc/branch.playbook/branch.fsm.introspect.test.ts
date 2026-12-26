@@ -7,7 +7,7 @@ import { branchMachine, type BranchContext } from '../../branch/playbooks/branch
 import {
   enumerateAwaitBossReply,
   enumeratePlayerStates,
-  enumerateRootEvents,
+  enumerateRequestEvents,
   enumerateScriptStates,
 } from './branch.fsm.introspect.js';
 
@@ -23,7 +23,7 @@ describe('BRANCH FSM introspection', () => {
     const states = enumeratePlayerStates(branchMachine);
     expect(
       states.map(({ stateId, sourceItem }) => ({ stateId, sourceItem })),
-    ).toEqual([{ stateId: 'createBranch', sourceItem: 'BRANCH-1' }]);
+    ).toEqual([{ stateId: 'nameBranch', sourceItem: 'branch-1' }]);
     expect(states.map((state) => state.getInput(CONTEXT).role)).toEqual([
       'coder',
     ]);
@@ -32,35 +32,40 @@ describe('BRANCH FSM introspection', () => {
     );
     expect(states[0]?.transitions.map(({ target }) => target)).toEqual([
       'checkNewBranch',
-      'checkContinuation',
-      'refused',
+      'verifyContinuation',
+      'refusedByCoder',
       'awaitBossReply',
       'failed',
     ]);
   });
 
-  it('enumerates only the three mechanical script states and their exit routes', () => {
+  it('enumerates only the four mechanical script states and their exit routes', () => {
     const states = enumerateScriptStates(branchMachine);
     expect(states.map(({ stateId, sourceItem }) => ({ stateId, sourceItem }))).toEqual([
-      { stateId: 'checkNewBranch', sourceItem: 'BRANCH-14' },
-      { stateId: 'switchNewBranch', sourceItem: 'BRANCH-15' },
-      { stateId: 'checkContinuation', sourceItem: 'BRANCH-16' },
+      { stateId: 'readHead', sourceItem: 'branch-20' },
+      { stateId: 'checkNewBranch', sourceItem: 'branch-14' },
+      { stateId: 'createBranch', sourceItem: 'branch-15' },
+      { stateId: 'verifyContinuation', sourceItem: 'branch-16' },
     ]);
     expect(states.map(({ transitions }) => transitions.map(({ target }) => target))).toEqual([
-      ['switchNewBranch', 'checksRefused', 'failed'],
+      ['nameBranch', 'failed', 'failed'],
+      ['createBranch', 'newBranchChecksFailed', 'failed'],
       ['branched', 'checkoutUnconfirmed', 'failed'],
-      ['continued', 'checksRefused', 'failed'],
+      ['continued', 'continuationChecksFailed', 'failed'],
     ]);
   });
 
-  it('exposes one entry, one resume arm, and the malformed-reply failure', () => {
-    expect(enumerateRootEvents(branchMachine)).toEqual({
-      startBranch: { target: 'createBranch' },
+  it('takes a request at every parked state, and exposes one resume arm and the malformed-reply failure', () => {
+    const entry = { event: 'BOSS_INTENT', target: 'readHead' };
+    expect(enumerateRequestEvents(branchMachine)).toEqual({
+      ready: entry,
+      awaitBossReply: entry,
+      failed: entry,
     });
     expect(
       enumerateAwaitBossReply(branchMachine).bossReplyTransitions.map(
         ({ target }) => target,
       ),
-    ).toEqual(['createBranch', 'failed']);
+    ).toEqual(['nameBranch', 'failed']);
   });
 });

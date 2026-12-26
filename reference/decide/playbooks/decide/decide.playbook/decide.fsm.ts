@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-//
-// FSM object artifact compiled from ./decide.gears.md by gears2fsm.
-// It declares only the machine, its actor contracts, and typed inputs; the
-// linked runtime supplies the `player` and `playbook` actor implementations.
 
 import { assign, fromPromise, setup } from 'xstate';
 import { validatePlaybookCallResult } from '@sublang/playbook/xstate-runtime';
-import type { PlaybookCallResult, PlaybookTerminalOutcome } from '@sublang/playbook/runtime';
+import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 
 // ---------------------------------------------------------------------------
-// Shared JSON and error shapes (exact readonly variance of the shared boundary)
+// Shared value types
 // ---------------------------------------------------------------------------
 
 export type JsonValue =
@@ -21,615 +17,528 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [key: string]: JsonValue };
 
-export interface CompactError {
+export type RoleId = 'coder' | 'reviewer';
+
+export type ResumableStateId = 'coderProposal' | 'reviewerProposal' | 'synthesis' | 'correcting';
+
+export type InterruptTargetId = 'proposals' | 'synthesis';
+
+export const concurrentRoleSets: readonly (readonly RoleId[])[] = [['coder', 'reviewer']];
+
+export type BossQuestionAsker =
+  | { readonly kind: 'captain' }
+  | { readonly kind: 'role'; readonly roleId: string };
+
+export type PendingBossQuestion = {
+  readonly questionId: ResumableStateId;
+  readonly resumeStateId: ResumableStateId;
+  readonly sourceItem: string;
+  readonly asker: BossQuestionAsker;
+  readonly question: string;
+};
+
+export type CompactError = {
   readonly name: string;
   readonly message: string;
-}
+};
 
-export interface ErrorRecord {
+export type RetainedError = {
   readonly name: string;
   readonly message: string;
   readonly stack?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Identities
-// ---------------------------------------------------------------------------
-
-/** Canonical lowercase local ids of the source roles Coder and Reviewer. */
-export type DecideRoleId = 'coder' | 'reviewer';
-
-export type DecideSourceItem = 'DECIDE-1' | 'DECIDE-2' | 'DECIDE-3' | 'DECIDE-4';
-
-/** Delegated-player working leaves; each is its own Boss-reply resume target. */
-export type ResumableStateId =
-  | 'askCoderProposal'
-  | 'askReviewerProposal'
-  | 'synthesizeCommit';
-
-/**
- * Root `BOSS_INTERRUPT` targets: the parallel proposal pair as one jumpable
- * unit (DECIDE-1, DECIDE-2), and the synthesis leaf (DECIDE-3). Branch working
- * leaves and waits are never interrupt targets.
- */
-export type JumpableStateId = 'independentProposals' | 'synthesizeCommit';
-
-/**
- * One role-id array per parallel group, in first-item source order; the inner
- * array follows the `independent-proposals` item order (DECIDE-1, DECIDE-2).
- */
-export const concurrentRoleSets: readonly (readonly DecideRoleId[])[] = [
-  ['coder', 'reviewer'],
-] as const;
-
-/** The literal nested-call target of DECIDE-4. */
-const REVIEW_PLAYBOOK_ID = 'review' as const;
-
-// ---------------------------------------------------------------------------
-// Boss-reply suspension (keyed form: the machine has parallel player tasks)
-// ---------------------------------------------------------------------------
-
-export interface PendingBossQuestion {
-  readonly questionId: ResumableStateId;
-  readonly resumeStateId: ResumableStateId;
-  readonly sourceItem: 'DECIDE-1' | 'DECIDE-2' | 'DECIDE-3';
-  readonly asker: { readonly kind: 'role'; readonly roleId: DecideRoleId };
-  readonly question: string;
-}
-
-export type PendingBossQuestions = Partial<
-  Record<ResumableStateId, PendingBossQuestion>
->;
-
-export type BossReplies = Partial<Record<ResumableStateId, string>>;
-
-const RESUMABLE_STATES = {
-  askCoderProposal: { sourceItem: 'DECIDE-1', roleId: 'coder' },
-  askReviewerProposal: { sourceItem: 'DECIDE-2', roleId: 'reviewer' },
-  synthesizeCommit: { sourceItem: 'DECIDE-3', roleId: 'coder' },
-} as const satisfies Record<
-  ResumableStateId,
-  {
-    readonly sourceItem: PendingBossQuestion['sourceItem'];
-    readonly roleId: DecideRoleId;
-  }
->;
-
-// ---------------------------------------------------------------------------
-// Prompts (each item's blockquote, verbatim) and local result contracts
-// ---------------------------------------------------------------------------
-
-const NEEDS_BOSS_REPLY_DESCRIPTION =
-  "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
-
-/** Shared by DECIDE-1 and DECIDE-2; `<caller-topic>` is carried as `callerTopic`. */
-const INDEPENDENT_PROPOSAL_PROMPT = [
-  'Propose a concise design and identify the necessary spec items or DRs.',
-  'Choose the simplest design that reliably meets the request, and design nothing beyond it.',
-  'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
-  'Consult @specs/map.md and @specs/meta.md as needed.',
-  'Do not change any files.',
-  '',
-  '> Original topic: <caller-topic>',
-].join('\n');
-
-/**
- * DECIDE-3 blockquote. `<caller-topic>` is carried as `callerTopic` and
- * `<reviewer-proposal>` as `reviewerProposal`. `<coder-llm>` and
- * `<reviewer-llm>` are local-role prompt identities of Coder and Reviewer: the
- * linker resolves them through the invocation-scoped `promptIdentity(roleId)`
- * lookup, so they stay literal here and have no machine or actor-input field.
- */
-const SYNTHESIZE_COMMIT_PROMPT = [
-  "Synthesize your independent proposal with Reviewer's proposal below.",
-  'Use the sound, essential parts to write only the DRs and spec items the topic requires.',
-  'Choose the simplest design that reliably meets the request, and design nothing beyond it.',
-  'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
-  'Follow @specs/meta.md and update @specs/map.md when needed.',
-  'Do not change code or implement the design.',
-  '',
-  'Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.',
-  'Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.',
-  '',
-  '> Original topic: <caller-topic>',
-  "> Reviewer's independent proposal: <reviewer-proposal>",
-].join('\n');
-
-const CODER_PROPOSAL_RESULT = {
-  proposed:
-    'Coder affirmatively provided a complete design proposal; a progress report, status update, or promise of a later proposal supports no proposal outcome. Output shall include `coderProposal: <verbatim final text>`.',
-  needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-} as const;
-
-const REVIEWER_PROPOSAL_RESULT = {
-  proposed:
-    'Reviewer affirmatively provided a complete design proposal; a progress report, status update, or promise of a later proposal supports no proposal outcome. Output shall include `reviewerProposal: <verbatim final text>`.',
-  needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-} as const;
-
-const SYNTHESIZE_COMMIT_RESULT = {
-  committed:
-    'Coder synthesized the proposals into the necessary DRs and/or spec items and committed the result as one new commit. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.',
-  needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-} as const;
-
-/** DECIDE-4 blockquote: the `review` call-text template, verbatim. */
-const REVIEW_COMMIT_TEMPLATE = [
-  'Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.',
-  'Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.',
-  '',
-  '> Original intent: <caller-topic>',
-  '> Review scope: the `decide`-owned commit <decide-commit> and its resulting repository state.',
-  "> Coder's independent proposal: <coder-proposal>",
-  '> Coder output: <coder-output>',
-].join('\n');
-
-// ---------------------------------------------------------------------------
-// Delegated player actor contract
-// ---------------------------------------------------------------------------
-
-interface PlayerInputBase {
-  readonly pendingBossQuestion?: PendingBossQuestion;
-  readonly bossReply?: string;
-}
-
-/** DECIDE-1: relays `<caller-topic>` as `callerTopic`. */
-export interface CoderProposalInput extends PlayerInputBase {
-  readonly stateId: 'askCoderProposal';
-  readonly role: 'coder';
-  readonly sourceItem: 'DECIDE-1';
-  readonly prompt: string;
-  readonly result: typeof CODER_PROPOSAL_RESULT;
-  /** `<caller-topic>`: the caller's complete topic. */
-  readonly callerTopic: string;
-}
-
-/** DECIDE-2: relays `<caller-topic>` as `callerTopic`. */
-export interface ReviewerProposalInput extends PlayerInputBase {
-  readonly stateId: 'askReviewerProposal';
-  readonly role: 'reviewer';
-  readonly sourceItem: 'DECIDE-2';
-  readonly prompt: string;
-  readonly result: typeof REVIEWER_PROPOSAL_RESULT;
-  /** `<caller-topic>`: the caller's complete topic. */
-  readonly callerTopic: string;
-}
-
-/**
- * DECIDE-3: relays `<caller-topic>` as `callerTopic` and
- * `<reviewer-proposal>` as `reviewerProposal`.
- */
-export interface SynthesizeCommitInput extends PlayerInputBase {
-  readonly stateId: 'synthesizeCommit';
-  readonly role: 'coder';
-  readonly sourceItem: 'DECIDE-3';
-  readonly prompt: string;
-  readonly result: typeof SYNTHESIZE_COMMIT_RESULT;
-  /** `<caller-topic>`: the caller's complete topic. */
-  readonly callerTopic: string;
-  /** `<reviewer-proposal>`: Reviewer's complete independent proposal. */
-  readonly reviewerProposal: string;
-}
-
-export type PlayerInput =
-  | CoderProposalInput
-  | ReviewerProposalInput
-  | SynthesizeCommitInput;
-
-export interface NeedsBossReplyOutput {
-  readonly guard: 'needsBossReply';
-  readonly question: string;
-}
-
-export type CoderProposalOutput =
-  | { readonly guard: 'proposed'; readonly coderProposal: string }
-  | NeedsBossReplyOutput;
-
-export type ReviewerProposalOutput =
-  | { readonly guard: 'proposed'; readonly reviewerProposal: string }
-  | NeedsBossReplyOutput;
-
-export type SynthesizeCommitOutput =
-  | {
-      readonly guard: 'committed';
-      readonly coderOutput: string;
-      /** Effect-owned: the runtime fills it from the repository receipt. */
-      readonly latestCommit: string;
-    }
-  | NeedsBossReplyOutput;
-
-export type PlayerOutput =
-  | CoderProposalOutput
-  | ReviewerProposalOutput
-  | SynthesizeCommitOutput;
-
-// ---------------------------------------------------------------------------
-// Nested playbook actor contract
-// ---------------------------------------------------------------------------
-
-/** DECIDE-4: literal call of the builtin `review` playbook. */
-export interface PlaybookInput {
-  readonly stateId: 'reviewCommit';
-  readonly sourceItem?: 'DECIDE-4';
-  readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
-  readonly text: string;
-}
-
-/** A successful call yields the child's own JSON-safe machine output. */
-export type PlaybookOutput = JsonValue | undefined;
-
-type ReviewVerdict = 'clean' | 'ready-with-findings' | 'blocked';
-
-/** A completed assessment returned by REVIEW, including its full report. */
-export type ReviewOutput = {
-  readonly [Verdict in ReviewVerdict]: {
-    readonly verdict: Verdict;
-    readonly evaluatedRevision: string;
-    readonly reviewerOutput: string;
-  };
-}[ReviewVerdict];
-
-type BlockedAssessment = Extract<ReviewOutput, { verdict: 'blocked' }>;
-
-type CompletedDecision = {
-  readonly decideCommit: string;
-  readonly evaluatedRevision: string;
 };
 
-/** Sanitized completed-result evidence of the `review` call that ended DECIDE. */
-export type CompletedReviewResult =
-  | {
-      readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
-      readonly status: 'ok';
-      readonly output?: JsonValue;
-      readonly terminal?: PlaybookTerminalOutcome;
-    }
-  | {
-      readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
-      readonly status: 'aborted' | 'error';
-      readonly error?: CompactError;
-    };
+export type ReviewVerdict = 'clean' | 'ready-with-findings' | 'blocked';
 
-// ---------------------------------------------------------------------------
-// Machine input, context, events, and output
-// ---------------------------------------------------------------------------
-
-/** The machine reads no input: the caller's topic arrives on `START_DECIDE`. */
-export type DecideInput = Readonly<Record<string, never>>;
-
-export type ReviewStatus = 'aborted' | 'error';
-
-/**
- * Typed run context. A text field holds `''` until its producer runs; every
- * transition that enters a consumer guards the fields it reads as non-empty.
- */
-export interface DecideContext {
-  /** `<caller-topic>`: set by `START_DECIDE` or a restarting interrupt. */
-  readonly callerTopic: string;
-  /** Branch-staged proposals; the parallel join promotes them atomically. */
-  readonly stagedCoderProposal: string;
-  readonly stagedReviewerProposal: string;
-  /** `<coder-proposal>`: Coder's promoted independent proposal. */
-  readonly coderProposal: string;
-  /** `<reviewer-proposal>`: Reviewer's promoted independent proposal. */
-  readonly reviewerProposal: string;
-  /** `<coder-output>`: Coder's verbatim final synthesis text. */
-  readonly coderOutput: string;
-  /** `<decide-commit>`: DECIDE-3's accepted, receipt-owned `latestCommit`. */
-  readonly decideCommit: string;
-  /** Revision from the completed assessment. */
+export type ReviewAssessment = {
+  readonly verdict: ReviewVerdict;
   readonly evaluatedRevision: string;
-  /** Reported status when `review` did not pass the commit. */
-  readonly reviewStatus: ReviewStatus | null;
-  /** Compact failure DECIDE reports when `review` did not pass the commit. */
-  readonly reviewError: CompactError | null;
-  /** Sanitized evidence of the `review` result that ended DECIDE. */
-  readonly reviewEvidence: CompletedReviewResult | null;
-  readonly lastError: ErrorRecord | null;
-  readonly pendingBossQuestions: PendingBossQuestions;
-  readonly bossReplies: BossReplies;
+  readonly reviewerOutput: string;
+};
+
+// ---------------------------------------------------------------------------
+// Machine input, events, output
+// ---------------------------------------------------------------------------
+
+export interface DecideInput {
+  readonly callerTopic?: string | undefined;
 }
 
 export type DecideEvent =
-  | { readonly type: 'START_DECIDE'; readonly callerTopic: string }
-  | {
-      readonly type: 'BOSS_INTERRUPT';
-      readonly targetId: 'independentProposals';
-      /** The new topic both proposal players receive. */
-      readonly callerTopic: string;
-    }
-  | {
-      readonly type: 'BOSS_INTERRUPT';
-      readonly targetId: 'synthesizeCommit';
-    }
-  | {
-      readonly type: 'BOSS_REPLY';
-      readonly questionId: string;
-      readonly answer: string;
-    };
+  | { type: 'BOSS_INTENT'; bossIntent: string }
+  | { type: 'BOSS_INTERRUPT'; targetId: InterruptTargetId; bossIntent?: string }
+  | { type: 'BOSS_REPLY'; questionId: ResumableStateId; answer: string };
 
-/** Exactly the catalog's public `decide` output interface. */
 export type DecideOutput =
-  | (CompletedDecision & { readonly status: 'complete' })
-  | (CompletedDecision & { readonly status: 'ready-with-findings'; readonly reviewerOutput: string })
+  | {
+      readonly status: 'complete';
+      readonly decideCommit: string;
+      readonly evaluatedRevision: string;
+    }
+  | {
+      readonly status: 'ready-with-findings';
+      readonly decideCommit: string;
+      readonly evaluatedRevision: string;
+      readonly reviewerOutput: string;
+    }
   | {
       readonly status: 'review-blocked';
       readonly lastDecideCommit: string;
-      readonly assessment: BlockedAssessment;
+      readonly assessment: ReviewAssessment;
     }
   | {
       readonly status: 'review-failed';
       readonly lastDecideCommit: string;
-      readonly reviewStatus: ReviewStatus;
+      readonly reviewStatus: 'aborted' | 'error';
       readonly error?: CompactError;
     };
 
 // ---------------------------------------------------------------------------
-// State descriptions and public metadata
+// Actor contracts
 // ---------------------------------------------------------------------------
 
-const STATE_DESCRIPTIONS = {
-  ready: 'Waiting for the caller to give a topic to decide.',
-  independentProposals:
-    'Coder and Reviewer independently propose designs for the topic in parallel.',
-  coderProposalRegion: "Coder's independent proposal branch.",
-  askCoderProposal: 'Coder is independently proposing a design for the topic.',
-  awaitCoderProposalReply:
-    "Waiting for Boss to answer Coder's question about its independent proposal.",
-  coderProposalStaged:
-    "Coder's independent proposal is complete and staged for the join.",
-  reviewerProposalRegion: "Reviewer's independent proposal branch.",
-  askReviewerProposal:
-    'Reviewer is independently proposing a design for the topic.',
-  awaitReviewerProposalReply:
-    "Waiting for Boss to answer Reviewer's question about its independent proposal.",
-  reviewerProposalStaged:
-    "Reviewer's independent proposal is complete and staged for the join.",
-  synthesizeCommit:
-    'Coder synthesizes both proposals into the necessary DRs and/or spec items and commits the result as one new commit.',
-  awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
-  reviewCommit: 'The review playbook examines the decide-owned commit.',
-  failed:
-    'DECIDE parked after a control-plane failure and waits for Boss to restart or resume it.',
-  reportedReviewFailure:
-    'DECIDE could not obtain a valid review assessment and reported the last decision commit.',
-  reviewBlocked: 'The decision review found issues that block readiness and returned the complete assessment with the last decision commit.',
-  done: 'The decision review completed with no remaining findings at the reported evaluated revision.',
-  passedWithFindings: 'The decision review established readiness for the stated use and returned the remaining findings.',
-} as const;
-
-type DescribedStateId = keyof typeof STATE_DESCRIPTIONS;
-
-function playbookMeta(stateId: DescribedStateId, role?: DecideRoleId) {
-  return {
-    playbook: {
-      stateId,
-      description: STATE_DESCRIPTIONS[stateId],
-      ...(role === undefined ? {} : { role }),
-    },
-  };
+export interface PlayerInput {
+  stateId: ResumableStateId;
+  role: RoleId;
+  sourceItem: string;
+  prompt: string;
+  result: Readonly<Record<string, string>>;
+  callerTopic?: string;
+  reviewerProposal?: string;
+  checkResult?: string;
+  pendingBossQuestion?: PendingBossQuestion;
+  bossReply?: string;
 }
 
-function terminalMeta(
-  stateId: 'reportedReviewFailure' | 'reviewBlocked' | 'done' | 'passedWithFindings',
-  terminal: 'success' | 'failure',
-) {
-  return {
-    playbook: {
-      stateId,
-      description: STATE_DESCRIPTIONS[stateId],
-      terminal,
-    },
-  };
+export type PlayerOutput =
+  | { guard: 'proposed'; coderProposal: string }
+  | { guard: 'proposed'; reviewerProposal: string }
+  | { guard: 'synthesized'; coderOutput: string }
+  | { guard: 'replied' }
+  | { guard: 'needsBossReply'; question: string };
+
+export interface ScriptInput {
+  stateId: 'setup' | 'observing' | 'checking';
+  sourceItem: string;
+  command: string;
+  values: Readonly<Record<string, string | undefined>>;
+  result: Readonly<Record<string, string>>;
+  keepStdout?: true;
+}
+
+export type ScriptOutput =
+  | { guard: 'ready'; exitStatus: number; stdout: string }
+  | { guard: 'observed'; exitStatus: number; stdout: string }
+  | { guard: 'passed'; exitStatus: number; stdout: string }
+  | { guard: 'refused'; exitStatus: number; stdout: string };
+
+export interface PlaybookInput {
+  stateId: 'reviewing';
+  playbookId: string;
+  text: string;
+  sourceItem?: string;
+}
+
+export type PlaybookOutput = JsonValue | undefined;
+
+// ---------------------------------------------------------------------------
+// Context
+// ---------------------------------------------------------------------------
+
+export interface DecideContext {
+  callerTopic?: string | undefined;
+  baseCommit?: string | undefined;
+  observed?: string | undefined;
+  before?: string | undefined;
+  stagedCoderProposal?: string | undefined;
+  stagedReviewerProposal?: string | undefined;
+  coderProposal?: string | undefined;
+  reviewerProposal?: string | undefined;
+  coderOutput?: string | undefined;
+  checkResult?: string | undefined;
+  decideCommit?: string | undefined;
+  corrected: boolean;
+  terminalResult?: DecideOutput | undefined;
+  pendingBossQuestions: Partial<Record<ResumableStateId, PendingBossQuestion>>;
+  bossReplies: Partial<Record<ResumableStateId, string>>;
+  lastError?: RetainedError | undefined;
 }
 
 // ---------------------------------------------------------------------------
-// Structural narrowing helpers
+// Static text
 // ---------------------------------------------------------------------------
 
-function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null;
+const NEEDS_BOSS_REPLY =
+  "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
+
+const SETUP_REFUSED = "The setup of the repository refused.";
+const OBSERVATION_REFUSED =
+  "The observation of the folder before the work refused.";
+const CHECK_REFUSED_AGAIN =
+  "The check of the committed work refused it again. Where the reason below is cut, this step's record holds more of it.";
+
+const SETUP_COMMAND = [
+  "set -eu",
+  "fail() { printf '%s\\n' \"$1\"; printf '%s\\n' \"$1\" >&2; exit 1; }",
+  "command -v git >/dev/null || fail 'There is no git program to run, and this work needs Git.'",
+  "# The repository is the one this folder is in, whatever the environment names.",
+  "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+  "git() { command git -c core.hooksPath=/dev/null \"$@\"; }",
+  "",
+  "# The nearest folder, from this one up, that holds a .git, usable or not.",
+  "marked() { [ -e \"$root/.git\" ] || [ -L \"$root/.git\" ]; }",
+  "root=$(pwd -P)",
+  "until marked || [ -z \"$root\" ]; do root=${root%/*}; done",
+  "",
+  "if marked; then",
+  "  # Git passes by one it cannot use and takes the next one up.",
+  "  top=$(git rev-parse --show-toplevel) && [ \"$top\" -ef \"${root:-/}\" ] ||",
+  "    fail \"Git cannot use the repository at ${root:-/} as the worktree of this folder.\"",
+  "elif git rev-parse --git-dir >/dev/null 2>&1; then",
+  "  fail 'This folder is in a repository without a worktree.'",
+  "else",
+  "  entries=$(LC_ALL=C ls -Aq) || fail 'The files of this folder cannot be listed.'",
+  "  [ -z \"$entries\" ] ||",
+  "    fail 'This folder holds files and is in no Git repository, and this work needs one. If this is the folder for the work, run \"git init\" in it and list in .gitignore what Git is to leave alone, then retry. If it is not, start in the folder of your project.'",
+  "  # An empty folder: a repository made here takes in nothing that was there before.",
+  "  git init --quiet --template= || fail 'Git cannot make a repository here.'",
+  "fi",
+  "if ! commit=$(git rev-parse -q --verify 'HEAD^{commit}'); then",
+  "  tree=$(git mktree </dev/null) &&",
+  "    commit=$(git -c user.useConfigOnly=true commit-tree --no-gpg-sign -m 'Initialize worktree' \"$tree\") ||",
+  "    fail 'Git cannot make the first commit. Does it have a name and an email to commit with?'",
+  "  # The empty old value: only where nothing stands under the branch's name yet.",
+  "  branch=$(git symbolic-ref HEAD) && git update-ref \"$branch\" \"$commit\" '' ||",
+  "    fail 'HEAD names a commit that Git cannot read.'",
+  "fi",
+  "printf %s \"$commit\"",
+].join('\n');
+
+const OBSERVING_COMMAND = [
+  "tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }",
+  "trap 'rm -rf \"$tmp\"; exit 1' HUP INT TERM",
+  "fail() { printf '%s\\n' \"$@\" >&2; exit 1; }",
+  "(",
+  "set -e",
+  "# The repository is the one this folder is in, whatever the environment names.",
+  "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+  "top=$(git rev-parse --show-toplevel)",
+  "cd \"$top\"",
+  "head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'",
+  "# The files as \"git add --all\" would stage them over HEAD, in an index of their own.",
+  "export GIT_INDEX_FILE=\"$tmp/index\"",
+  "git read-tree \"$head\"",
+  "git add --all",
+  "tree=$(git write-tree)",
+  "printf %s \"$head $tree\"",
+  ") 2>\"$tmp/said\"",
+  "code=$?",
+  "# What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.",
+  "cat \"$tmp/said\" >&2",
+  "if [ $code = 0 ]; then :",
+  "elif [ ! -s \"$tmp/said\" ]; then echo 'A command failed and did not say why: make room for temporary files.'",
+  "elif [ \"$(wc -c <\"$tmp/said\")\" -le 8000 ]; then cat \"$tmp/said\"",
+  "else echo '(and more)'; tail -c 8000 \"$tmp/said\" | LC_ALL=C sed 1d; fi",
+  "rm -rf \"$tmp\"",
+  "exit $code",
+].join('\n');
+
+const CHECKING_COMMAND = [
+  "before='<before>'",
+  "",
+  "# The folder as it is now, taken as before the work.",
+  "tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }",
+  "trap 'rm -rf \"$tmp\"; exit 1' HUP INT TERM",
+  "fail() { printf '%s\\n' \"$@\" >&2; exit 1; }",
+  "(",
+  "set -e",
+  "# The repository is the one this folder is in, whatever the environment names.",
+  "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+  "top=$(git rev-parse --show-toplevel)",
+  "cd \"$top\"",
+  "head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'",
+  "# The files as \"git add --all\" would stage them over HEAD, in an index of their own.",
+  "export GIT_INDEX_FILE=\"$tmp/index\"",
+  "git read-tree \"$head\"",
+  "git add --all",
+  "tree=$(git write-tree)",
+  "",
+  "# Unquoted, to split the observation into its two words.",
+  "set -f",
+  "set -- $before",
+  "[ $# = 2 ] && git cat-file -e \"$2^{tree}\" || fail 'The observation from before the work cannot be read: start the work anew.'",
+  "paths() { git -c core.quotePath=false diff-tree -r --no-renames --name-only \"$2\" \"$3\" >\"$tmp/raw\" && LC_ALL=C sort \"$tmp/raw\" >\"$tmp/$1\"; }",
+  "paths was \"$1\" \"$2\"",
+  "paths since \"$2\" \"$tree\"",
+  "paths open \"$head\" \"$tree\"",
+  "paths made \"$1\" \"$head\"",
+  "LC_ALL=C comm -23 \"$tmp/was\" \"$tmp/since\" >\"$tmp/kept\"",
+  "# A file whose change from before the work is gone, while HEAD holds of it what it held before the work.",
+  "# A file that Git has come to ignore passes while it is there: its content is not compared.",
+  "git -c core.quotePath=false ls-files --others --ignored --exclude-standard >\"$tmp/raw\" && LC_ALL=C sort \"$tmp/raw\" >\"$tmp/ignored\"",
+  "LC_ALL=C comm -12 \"$tmp/was\" \"$tmp/since\" | LC_ALL=C comm -23 - \"$tmp/open\" | LC_ALL=C comm -23 - \"$tmp/made\" | LC_ALL=C comm -23 - \"$tmp/ignored\" >\"$tmp/lost\"",
+  "{",
+  "  LC_ALL=C sed 's/^/Lost: /' \"$tmp/lost\"",
+  "  LC_ALL=C comm -23 \"$tmp/open\" \"$tmp/kept\" | LC_ALL=C sed 's/^/Left uncommitted: /'",
+  "  [ \"$1\" != \"$head\" ] || echo 'There is no new commit.'",
+  "  git merge-base --is-ancestor \"$1\" \"$head\" || echo \"HEAD does not descend from $1.\"",
+  "  [ ! -s \"$tmp/lost\" ] || echo \"A lost file had a change from before the work that is gone, while HEAD holds of that file what it held before the work. Bring each back from the top folder of the worktree with \\\"git --literal-pathspecs restore --source=$2 --worktree --\\\" and the name of the file, written as it is on disk.\"",
+  "} >\"$tmp/wrong\"",
+  "[ ! -s \"$tmp/wrong\" ] || fail \"$(cat \"$tmp/wrong\")\" \"Commit the work on top of $1 and leave nothing of it uncommitted.\"",
+  "printf %s \"$head\"",
+  ") 2>\"$tmp/said\"",
+  "code=$?",
+  "# What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.",
+  "cat \"$tmp/said\" >&2",
+  "if [ $code = 0 ]; then :",
+  "elif [ ! -s \"$tmp/said\" ]; then echo 'A command failed and did not say why: make room for temporary files.'",
+  "elif [ \"$(wc -c <\"$tmp/said\")\" -le 8000 ]; then cat \"$tmp/said\"",
+  "else echo '(and more)'; tail -c 8000 \"$tmp/said\" | LC_ALL=C sed 1d; fi",
+  "rm -rf \"$tmp\"",
+  "exit $code",
+].join('\n');
+
+const CODER_PROPOSAL_PROMPT = [
+  "Propose a concise design and identify the necessary spec items or DRs.",
+  "Choose the simplest design that reliably meets the request, and design nothing beyond it.",
+  "If each caller or case needs its own exception, replace the underlying design and remove the exceptions.",
+  "Consult @specs/map.md and @specs/meta.md as needed.",
+  "Do not change any files.",
+  "",
+  "> Original topic: <caller-topic>",
+].join('\n');
+
+const REVIEWER_PROPOSAL_PROMPT = [
+  "Propose a concise design and identify the necessary spec items or DRs.",
+  "Choose the simplest design that reliably meets the request, and design nothing beyond it.",
+  "If each caller or case needs its own exception, replace the underlying design and remove the exceptions.",
+  "Consult @specs/map.md and @specs/meta.md as needed.",
+  "Do not change any files.",
+  "",
+  "> Original topic: <caller-topic>",
+].join('\n');
+
+const SYNTHESIS_PROMPT = [
+  "Synthesize your independent proposal with Reviewer's proposal below.",
+  "Use the sound, essential parts to write only the DRs and spec items the topic requires.",
+  "Choose the simplest design that reliably meets the request, and design nothing beyond it.",
+  "If each caller or case needs its own exception, replace the underlying design and remove the exceptions.",
+  "Follow @specs/meta.md and update @specs/map.md when needed.",
+  "Do not change code or implement the design.",
+  "What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted.",
+  "",
+  "Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.",
+  "Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.",
+  "",
+  "> Original topic: <caller-topic>",
+  "> Reviewer's independent proposal: <reviewer-proposal>",
+].join('\n');
+
+const CORRECTING_PROMPT = [
+  "The check of this work refused it. Put right what this run left, and nothing else: bring back each change that the reason calls lost, as it was; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.",
+  "",
+  "> Reason: <check-result>",
+].join('\n');
+
+const REVIEW_REQUEST = [
+  "Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.",
+  "Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.",
+  "",
+  "> Original intent: <caller-topic>",
+  "> Review scope: the decision in the commits after <base-commit> up to <check-result>, and the resulting repository state.",
+  "> Coder's independent proposal: <coder-proposal>",
+  "> Coder output: <coder-output>",
+].join('\n');
+
+// ---------------------------------------------------------------------------
+// Structural helpers
+// ---------------------------------------------------------------------------
+
+function nonblank(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
 }
 
-function isPlainRecord(
-  value: unknown,
-): value is Readonly<Record<string, unknown>> {
-  if (!isObject(value) || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
+function isPlainDataRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (!isRecord(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) return false;
+  }
+  return true;
 }
 
-function isResumableStateId(value: unknown): value is ResumableStateId {
-  return (
-    value === 'askCoderProposal' ||
-    value === 'askReviewerProposal' ||
-    value === 'synthesizeCommit'
-  );
+function outputOf(event: unknown): unknown {
+  return isRecord(event) ? event.output : undefined;
 }
 
-/** The actor's `output`, narrowed structurally from an unknown done event. */
-function actorOutput(
-  event: unknown,
-): Readonly<Record<string, unknown>> | undefined {
-  if (!isObject(event)) return undefined;
-  const output = event.output;
-  return isPlainRecord(output) ? output : undefined;
+function errorOf(event: unknown): unknown {
+  return isRecord(event) ? event.error : undefined;
 }
 
-function outputString(event: unknown, field: string): string | undefined {
-  const value = actorOutput(event)?.[field];
-  return isNonEmptyString(value) ? value : undefined;
+/** The text an accepted player outcome carries in `field`, or undefined when the output is not that outcome. */
+function acceptedText(event: unknown, guard: string, field: string): string | undefined {
+  const output = outputOf(event);
+  if (!isPlainDataRecord(output) || output.guard !== guard) return undefined;
+  if (Object.keys(output).length !== 2 || !Object.hasOwn(output, field)) return undefined;
+  const value = output[field];
+  return typeof value === 'string' ? value : undefined;
 }
 
-function outputGuardIs(event: unknown, guard: PlayerOutput['guard']): boolean {
-  return actorOutput(event)?.guard === guard;
+function acceptedGuard(event: unknown, guard: string): boolean {
+  const output = outputOf(event);
+  return isPlainDataRecord(output) && Object.keys(output).length === 1 && output.guard === guard;
 }
 
-/** The actor's `error`, narrowed structurally from an unknown error event. */
-function actorError(event: unknown): unknown {
-  return isObject(event) ? event.error : undefined;
+function askedQuestion(event: unknown): string | undefined {
+  const question = acceptedText(event, 'needsBossReply', 'question');
+  return nonblank(question) ? question : undefined;
 }
 
-/** Normalizes any thrown or malformed value to a JSON-safe error record. */
-function errorRecord(value: unknown): ErrorRecord {
-  if (value instanceof Error) {
+/** The kept standard output of a script result with the named guard and a consistent exit status. */
+function scriptStdout(event: unknown, guard: string, zeroExit: boolean): string | undefined {
+  const output = outputOf(event);
+  if (!isPlainDataRecord(output) || output.guard !== guard) return undefined;
+  if (Object.keys(output).length !== 3) return undefined;
+  const exitStatus = output.exitStatus;
+  if (typeof exitStatus !== 'number' || !Number.isInteger(exitStatus) || exitStatus < 0) return undefined;
+  if (zeroExit ? exitStatus !== 0 : exitStatus === 0) return undefined;
+  return typeof output.stdout === 'string' ? output.stdout : undefined;
+}
+
+function retainedError(error: unknown): RetainedError {
+  if (error instanceof Error) {
+    const name = nonblank(error.name) ? error.name : 'Error';
+    return typeof error.stack === 'string'
+      ? { name, message: error.message, stack: error.stack }
+      : { name, message: error.message };
+  }
+  return { name: 'Error', message: typeof error === 'string' ? error : 'Unknown error.' };
+}
+
+function compactError(error: unknown, fallbackName: string, fallbackMessage: string): CompactError {
+  if (isRecord(error)) {
     return {
-      name: isNonEmptyString(value.name) ? value.name : 'Error',
-      message: typeof value.message === 'string' ? value.message : '',
-      ...(typeof value.stack === 'string' ? { stack: value.stack } : {}),
+      name: nonblank(error.name) ? error.name : fallbackName,
+      message: nonblank(error.message) ? error.message : fallbackMessage,
     };
   }
-  if (isObject(value) && typeof value.message === 'string') {
-    return {
-      name: isNonEmptyString(value.name) ? value.name : 'Error',
-      message: value.message,
-    };
-  }
-  return {
-    name: 'Error',
-    message:
-      typeof value === 'string'
-        ? value
-        : 'The actor failed with a non-Error value.',
-  };
+  return { name: fallbackName, message: fallbackMessage };
 }
 
-function withoutKey<Value>(
-  record: Partial<Record<ResumableStateId, Value>>,
-  stateId: ResumableStateId,
-): Partial<Record<ResumableStateId, Value>> {
-  const next: Partial<Record<ResumableStateId, Value>> = {};
-  for (const key of Object.keys(record)) {
-    if (!isResumableStateId(key) || key === stateId) continue;
-    const value = record[key];
-    if (value !== undefined) next[key] = value;
-  }
+function without<T>(
+  record: Partial<Record<ResumableStateId, T>>,
+  id: ResumableStateId,
+): Partial<Record<ResumableStateId, T>> {
+  const next = { ...record };
+  delete next[id];
   return next;
 }
 
-/**
- * Strict JSON validation: null, booleans, finite numbers, strings, exact
- * arrays, and plain records of enumerable own data properties. Cycle
- * detection tracks only the active recursion path.
- */
-function isJsonValue(
-  value: unknown,
-  path: Set<object> = new Set(),
-): value is JsonValue {
-  if (value === null) return true;
-  switch (typeof value) {
-    case 'boolean':
-    case 'string':
-      return true;
-    case 'number':
-      return Number.isFinite(value);
-    case 'object':
-      break;
-    default:
-      return false;
-  }
-  const container = value as object;
-  if (path.has(container)) return false;
-  path.add(container);
-  try {
-    if (Array.isArray(container)) {
-      if (Object.getPrototypeOf(container) !== Array.prototype) return false;
-      const keys = Reflect.ownKeys(container);
-      if (keys.length !== container.length + 1) return false;
-      const lengthDescriptor = Object.getOwnPropertyDescriptor(
-        container,
-        'length',
-      );
-      if (
-        lengthDescriptor === undefined ||
-        lengthDescriptor.configurable !== false ||
-        lengthDescriptor.enumerable !== false ||
-        lengthDescriptor.value !== container.length
-      ) {
-        return false;
-      }
-      for (let index = 0; index < container.length; index += 1) {
-        const descriptor = Object.getOwnPropertyDescriptor(
-          container,
-          String(index),
-        );
-        if (
-          descriptor === undefined ||
-          !descriptor.enumerable ||
-          !('value' in descriptor) ||
-          !isJsonValue(descriptor.value, path)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    }
-    const prototype = Object.getPrototypeOf(container);
-    if (prototype !== Object.prototype && prototype !== null) return false;
-    for (const key of Reflect.ownKeys(container)) {
-      if (typeof key !== 'string') return false;
-      const descriptor = Object.getOwnPropertyDescriptor(container, key);
-      if (
-        descriptor === undefined ||
-        !descriptor.enumerable ||
-        !('value' in descriptor) ||
-        !isJsonValue(descriptor.value, path)
-      ) {
-        return false;
-      }
-    }
-    return true;
-  } finally {
-    path.delete(container);
-  }
+function pendingQuestion(
+  stateId: ResumableStateId,
+  sourceItem: string,
+  roleId: RoleId,
+  question: string,
+): PendingBossQuestion {
+  return {
+    questionId: stateId,
+    resumeStateId: stateId,
+    sourceItem,
+    asker: { kind: 'role', roleId },
+    question,
+  };
+}
+
+/** The pending question and reply of one working leaf, present only when both exist. */
+function continuation(
+  context: DecideContext,
+  stateId: ResumableStateId,
+): { pendingBossQuestion?: PendingBossQuestion; bossReply?: string } {
+  const pendingBossQuestion = context.pendingBossQuestions[stateId];
+  const bossReply = context.bossReplies[stateId];
+  return pendingBossQuestion !== undefined && typeof bossReply === 'string'
+    ? { pendingBossQuestion, bossReply }
+    : {};
 }
 
 // ---------------------------------------------------------------------------
-// Actor-output narrowing (declared per-state result contracts)
+// Nested `review` call
 // ---------------------------------------------------------------------------
 
-function isCoderProposed(event: unknown): boolean {
-  return (
-    outputGuardIs(event, 'proposed') &&
-    outputString(event, 'coderProposal') !== undefined
-  );
-}
-
-function isReviewerProposed(event: unknown): boolean {
-  return (
-    outputGuardIs(event, 'proposed') &&
-    outputString(event, 'reviewerProposal') !== undefined
-  );
-}
-
-function isCommitted(event: unknown): boolean {
-  return (
-    outputGuardIs(event, 'committed') &&
-    outputString(event, 'coderOutput') !== undefined &&
-    outputString(event, 'latestCommit') !== undefined
-  );
-}
-
-function isNeedsBossReply(event: unknown): boolean {
-  return (
-    outputGuardIs(event, 'needsBossReply') &&
-    outputString(event, 'question') !== undefined
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Nested `review` results
-// ---------------------------------------------------------------------------
+const PLACEHOLDER = /<([a-z][a-z0-9-]*)>/g;
 
 /**
- * Recognizes an authored rejected child result: a validated public result
- * whose status is `aborted` or `error`, or `ok` at the child's own authored
- * failure terminal. Anything else is a control-plane error.
+ * Composes a nested call's text from its template in one pass: a quoted relay
+ * line whose value is empty is omitted, a multi-line value is quoted line by
+ * line, and inserted text is never read for placeholders again.
  */
+function composeCallText(
+  template: string,
+  values: Readonly<Record<string, string | undefined>>,
+): string {
+  const lines: string[] = [];
+  for (const line of template.split('\n')) {
+    const relay = /^(> [^<]*)<([a-z][a-z0-9-]*)>$/.exec(line);
+    const prefix = relay?.[1];
+    const name = relay?.[2];
+    const value = name === undefined ? undefined : values[name];
+    if (prefix !== undefined && typeof value === 'string') {
+      if (value === '') continue;
+      const [first, ...rest] = value.split('\n');
+      lines.push(`${prefix}${first ?? ''}`);
+      for (const next of rest) lines.push(next.trim() === '' ? next : `> ${next}`);
+      continue;
+    }
+    lines.push(line.replace(PLACEHOLDER, (token: string, key: string) => values[key] ?? token));
+  }
+  return lines.join('\n');
+}
+
+function reviewRequest(context: DecideContext): string {
+  return composeCallText(REVIEW_REQUEST, {
+    'caller-topic': context.callerTopic,
+    'base-commit': context.baseCommit,
+    'check-result': context.checkResult,
+    'coder-proposal': context.coderProposal,
+    'coder-output': context.coderOutput,
+  });
+}
+
+/** Every value the `review` request relays is held. */
+function canReview(context: DecideContext): boolean {
+  return (
+    nonblank(context.callerTopic) &&
+    typeof context.baseCommit === 'string' &&
+    typeof context.coderProposal === 'string' &&
+    typeof context.coderOutput === 'string'
+  );
+}
+
+const GIT_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** The exact `{verdict,evaluatedRevision,reviewerOutput}` assessment, or undefined. */
+function reviewAssessment(value: unknown): ReviewAssessment | undefined {
+  if (!isPlainDataRecord(value)) return undefined;
+  const keys = Object.keys(value);
+  if (keys.length !== 3) return undefined;
+  const { verdict, evaluatedRevision, reviewerOutput } = value;
+  if (verdict !== 'clean' && verdict !== 'ready-with-findings' && verdict !== 'blocked') return undefined;
+  if (typeof evaluatedRevision !== 'string' || !GIT_OID.test(evaluatedRevision)) return undefined;
+  if (!nonblank(reviewerOutput)) return undefined;
+  return { verdict, evaluatedRevision, reviewerOutput };
+}
+
+function returnedVerdict(event: unknown): ReviewVerdict | undefined {
+  return reviewAssessment(outputOf(event))?.verdict;
+}
+
 export function authoredChildResult(
   error: unknown,
   expectedPlaybookId: string,
@@ -640,282 +549,173 @@ export function authoredChildResult(
       (error as Error & { result?: unknown }).result,
       expectedPlaybookId,
     );
-    return result.status !== 'ok' || result.terminal?.kind === 'failure'
-      ? result
-      : undefined;
+    return result.status !== 'ok' || result.terminal?.kind === 'failure' ? result : undefined;
   } catch {
     return undefined;
   }
 }
 
-const GIT_REVISION = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-
-/** The bridge correlates the call. REVIEW's receipt owns the evaluated revision. */
-function isReviewAssessment(output: unknown): output is ReviewOutput {
-  return isPlainRecord(output) && Reflect.ownKeys(output).length === 3 &&
-    Object.hasOwn(output, 'verdict') && Object.hasOwn(output, 'evaluatedRevision') &&
-    Object.hasOwn(output, 'reviewerOutput') && isJsonValue(output) &&
-    (output.verdict === 'clean' || output.verdict === 'ready-with-findings' || output.verdict === 'blocked') &&
-    typeof output.evaluatedRevision === 'string' && GIT_REVISION.test(output.evaluatedRevision) &&
-    isNonEmptyString(output.reviewerOutput);
+/** The blocking assessment a `review` that ended at its own failure terminal returned, or undefined. */
+function blockedAssessment(result: PlaybookCallResult | undefined): ReviewAssessment | undefined {
+  if (result === undefined || result.status !== 'ok') return undefined;
+  const assessment = reviewAssessment(result.output);
+  return assessment !== undefined && assessment.verdict === 'blocked' ? assessment : undefined;
 }
 
-function hasReviewVerdict(event: unknown, verdict: ReviewVerdict): boolean {
-  const output = actorOutput(event);
-  return isReviewAssessment(output) && output.verdict === verdict;
-}
-
-/** Reported status, compact error, and evidence of an authored review failure. */
-function authoredReviewFailureOf(event: unknown):
-  | {
-      readonly status: ReviewStatus;
-      readonly error: CompactError | null;
-      readonly evidence: CompletedReviewResult;
-    }
-  | undefined {
-  const result = authoredChildResult(actorError(event), REVIEW_PLAYBOOK_ID);
-  if (result === undefined) return undefined;
-  if (result.status === 'ok') {
-    // `ok` at review's own authored failure terminal: a review failure whose
-    // own output is relayed as evidence.
-    const description = result.terminal?.description;
+function reviewFailed(result: PlaybookCallResult, lastDecideCommit: string): DecideOutput {
+  if (result.status === 'aborted') {
+    return result.error === undefined
+      ? { status: 'review-failed', lastDecideCommit, reviewStatus: 'aborted' }
+      : {
+          status: 'review-failed',
+          lastDecideCommit,
+          reviewStatus: 'aborted',
+          error: compactError(result.error, 'AbortError', 'review was aborted.'),
+        };
+  }
+  if (result.status === 'error') {
     return {
-      status: 'error',
-      error: {
-        name: 'ReviewFailed',
-        message: isNonEmptyString(description)
-          ? `review ended at its authored failure terminal: ${description}`
-          : 'review ended at its authored failure terminal.',
-      },
-      evidence: {
-        playbookId: REVIEW_PLAYBOOK_ID,
-        status: 'ok',
-        ...(result.output === undefined ? {} : { output: result.output }),
-        ...(result.terminal === undefined ? {} : { terminal: result.terminal }),
-      },
+      status: 'review-failed',
+      lastDecideCommit,
+      reviewStatus: 'error',
+      error: compactError(result.error, 'Error', 'review failed.'),
     };
   }
-  const error = result.error === undefined
-    ? null
-    : { name: result.error.name, message: result.error.message };
   return {
-    status: result.status,
-    error,
-    evidence: {
-      playbookId: REVIEW_PLAYBOOK_ID,
-      status: result.status,
-      ...(error === null ? {} : { error }),
+    status: 'review-failed',
+    lastDecideCommit,
+    reviewStatus: 'error',
+    error: { name: 'ReviewFailed', message: 'review ended in an authored failure.' },
+  };
+}
+
+function reviewOutputInvalid(lastDecideCommit: string): DecideOutput {
+  return {
+    status: 'review-failed',
+    lastDecideCommit,
+    reviewStatus: 'error',
+    error: {
+      name: 'InvalidReviewOutput',
+      message:
+        'review did not return the exact {verdict,evaluatedRevision,reviewerOutput} assessment with a full lowercase Git OID and a nonblank report.',
     },
   };
 }
 
-const REVIEW_NOT_ESTABLISHED: CompactError = {
-  name: 'ReviewNotEstablished',
-  message: 'The review returned an invalid assessment.',
-};
-
 // ---------------------------------------------------------------------------
-// Nested call text composition (DECIDE-4 quoted relays)
+// Run lifecycle
 // ---------------------------------------------------------------------------
 
-const REVIEW_PLACEHOLDER =
-  /<caller-topic>|<decide-commit>|<coder-proposal>|<coder-output>/g;
-
-/**
- * Composes the `review` call text from the verbatim template, one line at a
- * time: a quoted relay line whose value is empty contributes no line, and a
- * multi-line value is quoted line by line. The composer adds no empty quoted
- * line of its own.
- */
-function reviewCallText(context: DecideContext): string {
-  const values: Readonly<Record<string, string>> = {
-    '<caller-topic>': context.callerTopic,
-    '<decide-commit>': context.decideCommit,
-    '<coder-proposal>': context.coderProposal,
-    '<coder-output>': context.coderOutput,
-  };
-  const lines: string[] = [];
-  for (const line of REVIEW_COMMIT_TEMPLATE.split('\n')) {
-    const tokens = line.match(REVIEW_PLACEHOLDER) ?? [];
-    if (tokens.some((token) => values[token] === '')) continue;
-    lines.push(
-      line.replace(REVIEW_PLACEHOLDER, (token: string) =>
-        (values[token] ?? token).split('\n').join('\n> '),
-      ),
-    );
-  }
-  return lines.join('\n');
-}
-
-// ---------------------------------------------------------------------------
-// Player input mapping (pure reads of typed, entry-validated context)
-// ---------------------------------------------------------------------------
-
-function bossReplyFields(
-  context: DecideContext,
-  stateId: ResumableStateId,
-): PlayerInputBase {
-  const pendingBossQuestion = context.pendingBossQuestions[stateId];
-  const bossReply = context.bossReplies[stateId];
+function freshContext(callerTopic: string | undefined): DecideContext {
   return {
-    ...(pendingBossQuestion === undefined ? {} : { pendingBossQuestion }),
-    ...(bossReply === undefined ? {} : { bossReply }),
+    ...(callerTopic === undefined ? {} : { callerTopic }),
+    corrected: false,
+    pendingBossQuestions: {},
+    bossReplies: {},
   };
 }
 
-// ---------------------------------------------------------------------------
-// Context snapshots
-// ---------------------------------------------------------------------------
-
-const INITIAL_CONTEXT: DecideContext = {
-  callerTopic: '',
-  stagedCoderProposal: '',
-  stagedReviewerProposal: '',
-  coderProposal: '',
-  reviewerProposal: '',
-  coderOutput: '',
-  decideCommit: '',
-  evaluatedRevision: '',
-  reviewStatus: null,
-  reviewError: null,
-  reviewEvidence: null,
-  lastError: null,
-  pendingBossQuestions: {},
-  bossReplies: {},
-};
-
-/**
- * A fresh run for a topic: clears every staged and promoted proposal, the
- * commit, review evidence, errors, and every pending Boss question and reply.
- */
-function freshRun(callerTopic: string): DecideContext {
-  return { ...INITIAL_CONTEXT, callerTopic };
-}
-
-/** Context reset shared by every exit into `failed`. */
-const FAILURE_RESET = {
-  pendingBossQuestions: {},
-  bossReplies: {},
-  stagedCoderProposal: '',
-  stagedReviewerProposal: '',
+/** Everything a run produces after `<before>` is kept; a new call also clears what precedes it. */
+const CLEARED_WORK = {
+  stagedCoderProposal: undefined,
+  stagedReviewerProposal: undefined,
+  coderOutput: undefined,
+  checkResult: undefined,
+  decideCommit: undefined,
+  corrected: false,
+  terminalResult: undefined,
+  lastError: undefined,
 } as const;
 
-/**
- * A synthesis restart keeps the topic and the promoted proposals, and clears
- * the prior commit, review evidence, error, and every pending question.
- */
-const SYNTHESIS_RESTART = {
-  coderOutput: '',
-  decideCommit: '',
-  evaluatedRevision: '',
-  reviewStatus: null,
-  reviewError: null,
-  reviewEvidence: null,
-  lastError: null,
-  pendingBossQuestions: {},
-  bossReplies: {},
-} as const;
-
-// ---------------------------------------------------------------------------
-// Transition helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Accepted-outcome marker (artifact schema 3). `target` names the public
- * state the next snapshot shows after the transition's macrostep.
- */
-function acceptedOutcome(
-  source: ResumableStateId,
-  target: DescribedStateId,
-  outcome: 'proposed' | 'committed' | 'needsBossReply',
-) {
-  return {
-    type: 'playbook.acceptedOutcome',
-    params: { source, target, acceptedOutcome: outcome },
-  } as const;
+function failure(name: string, message: string): {
+  lastError: RetainedError;
+  pendingBossQuestions: Partial<Record<ResumableStateId, PendingBossQuestion>>;
+  bossReplies: Partial<Record<ResumableStateId, string>>;
+} {
+  return { lastError: { name, message }, pendingBossQuestions: {}, bossReplies: {} };
 }
 
-/** Root `BOSS_INTERRUPT` arms, one per jumpable state. */
-function bossInterrupts<const Ids extends readonly JumpableStateId[]>(
-  ids: Ids,
-) {
-  return ids.map(
-    (targetId) =>
-      ({
-        guard: { type: 'interruptTargets', params: { targetId } },
-        target: `#${targetId}`,
-        reenter: true,
-        actions: 'restartFromInterrupt',
-      }) as const,
+function malformed(stateId: string): ReturnType<typeof failure> {
+  return failure('MalformedOutput', `The ${stateId} step returned no accepted outcome.`);
+}
+
+function actorFailure(event: unknown): ReturnType<typeof failure> {
+  return { lastError: retainedError(errorOf(event)), pendingBossQuestions: {}, bossReplies: {} };
+}
+
+type TransitionArgs = { readonly context: DecideContext; readonly event: DecideEvent };
+
+/** The typed context a Boss jump needs before it may enter its target. */
+function canEnter(targetId: InterruptTargetId, context: DecideContext, bossIntent: unknown): boolean {
+  if (typeof context.before !== 'string' || typeof context.baseCommit !== 'string') return false;
+  if (targetId === 'proposals') return nonblank(bossIntent) || nonblank(context.callerTopic);
+  return (
+    nonblank(context.callerTopic) &&
+    typeof context.coderProposal === 'string' &&
+    typeof context.reviewerProposal === 'string'
   );
 }
 
-/** Keyed `BOSS_REPLY` arms of the wait that resumes the given working leaves. */
-function resumableStates<const Ids extends readonly ResumableStateId[]>(
-  ids: Ids,
-) {
-  return ids.flatMap((stateId) => [
-    {
-      guard: { type: 'bossReplyIsEmpty', params: { stateId } },
-      target: '#failed',
-      actions: 'rememberEmptyBossReply',
-    } as const,
-    {
-      guard: { type: 'bossReplyResumes', params: { stateId } },
-      target: `#${stateId}`,
-      reenter: true,
-      actions: { type: 'rememberBossReply', params: { stateId } },
-    } as const,
-  ]);
+function bossInterrupts<const Ids extends readonly InterruptTargetId[]>(ids: Ids) {
+  return ids.map((id) => ({
+    guard: ({ context, event }: TransitionArgs): boolean =>
+      event.type === 'BOSS_INTERRUPT' &&
+      event.targetId === id &&
+      canEnter(id, context, event.bossIntent),
+    actions: 'applyBossInterrupt' as const,
+    target: `#${id}` as const,
+    reenter: true as const,
+  }));
 }
 
-/**
- * At the root synthesis wait, where no other task is active, a keyed
- * `BOSS_REPLY` that names no pending question fails the run.
- */
-const unknownBossReplyArm = {
-  guard: 'bossReplyNamesNoPendingQuestion',
-  target: '#failed',
-  actions: 'rememberUnknownBossReply',
+const restartWhileWaiting = {
+  guard: ({ context, event }: TransitionArgs): boolean =>
+    event.type === 'BOSS_INTENT' &&
+    nonblank(event.bossIntent) &&
+    canEnter('proposals', context, event.bossIntent) &&
+    Object.values(context.pendingBossQuestions).some(
+      question => question !== undefined && context.bossReplies[question.questionId] === undefined,
+    ),
+  actions: 'applyBossInterrupt',
+  target: '#proposals',
+  reenter: true,
 } as const;
 
-const startDecideArm = {
-  guard: 'validStartTopic',
-  target: '#independentProposals',
-  actions: 'startDecide',
-} as const;
-
-function suspendArm(
-  stateId: ResumableStateId,
-  wait: 'awaitCoderProposalReply' | 'awaitReviewerProposalReply' | 'awaitBossReply',
-) {
-  return {
-    guard: 'needsBossReply',
-    target: `#${wait}`,
-    actions: [
-      acceptedOutcome(stateId, wait, 'needsBossReply'),
-      { type: 'setPendingBossQuestion', params: { stateId } },
-    ],
+function answersPending(context: DecideContext, event: DecideEvent, id: ResumableStateId): boolean {
+  const pending = context.pendingBossQuestions[id];
+  const sourceItems = {
+    coderProposal: 'decide-1', reviewerProposal: 'decide-2',
+    synthesis: 'decide-3', correcting: 'decide-24',
   } as const;
+  return (
+    event.type === 'BOSS_REPLY' &&
+    event.questionId === id &&
+    nonblank(event.answer) &&
+    (id !== 'correcting' || typeof context.checkResult === 'string') &&
+    pending?.questionId === id &&
+    pending.resumeStateId === id &&
+    pending.sourceItem === sourceItems[id] &&
+    pending.asker?.kind === 'role' &&
+    pending.asker.roleId === (id === 'reviewerProposal' ? 'reviewer' : 'coder') &&
+    nonblank(pending.question) &&
+    context.bossReplies[id] === undefined
+  );
 }
 
-function malformedPlayerOutputArm(sourceItem: DecideSourceItem) {
-  return {
-    target: '#failed',
-    actions: { type: 'rememberMalformedPlayerOutput', params: { sourceItem } },
-  } as const;
+function resumableStates<const Ids extends readonly ResumableStateId[]>(ids: Ids) {
+  return ids.map((id) => ({
+    guard: ({ context, event }: TransitionArgs): boolean => answersPending(context, event, id),
+    actions: 'storeBossReply' as const,
+    target: `#${id}` as const,
+  }));
 }
 
-const playerOnError = {
-  target: '#failed',
-  actions: 'rememberActorError',
-} as const;
-
-type EventArgs = { readonly event: unknown };
-type ContextEventArgs = {
-  readonly context: DecideContext;
-  readonly event: unknown;
-};
+function decideOutput(context: DecideContext): DecideOutput {
+  if (context.terminalResult === undefined) {
+    throw new Error('decide reached a final state without a terminal result');
+  }
+  return context.terminalResult;
+}
 
 // ---------------------------------------------------------------------------
 // Machine
@@ -932,577 +732,955 @@ export const decideMachine = setup({
     player: fromPromise<PlayerOutput, PlayerInput>(async () => {
       throw new Error('player actor must be provided by the runner');
     }),
+    script: fromPromise<ScriptOutput, ScriptInput>(async () => {
+      throw new Error('script actor must be provided by the runner');
+    }),
     playbook: fromPromise<PlaybookOutput, PlaybookInput>(async () => {
       throw new Error('playbook actor must be provided by the runner');
     }),
   },
-  guards: {
-    validStartTopic: ({ event }) =>
-      event.type === 'START_DECIDE' && isNonEmptyString(event.callerTopic),
-    // Each arm guards its target id and every typed precondition for
-    // entering that target safely.
-    interruptTargets: (
-      { context, event },
-      params: { readonly targetId: JumpableStateId },
-    ) => {
-      if (event.type !== 'BOSS_INTERRUPT') return false;
-      if (event.targetId !== params.targetId) return false;
-      if (event.targetId === 'independentProposals') {
-        return isNonEmptyString(event.callerTopic);
-      }
-      return (
-        isNonEmptyString(context.callerTopic) &&
-        isNonEmptyString(context.coderProposal) &&
-        isNonEmptyString(context.reviewerProposal)
-      );
-    },
-    // A branch completing after its sibling has staged its proposal also
-    // completes the join, so its accepted outcome lands on `synthesizeCommit`.
-    coderProposedJoining: ({ context, event }: ContextEventArgs) =>
-      isCoderProposed(event) &&
-      isNonEmptyString(context.stagedReviewerProposal) &&
-      isNonEmptyString(context.callerTopic),
-    coderProposed: ({ event }: EventArgs) => isCoderProposed(event),
-    reviewerProposedJoining: ({ context, event }: ContextEventArgs) =>
-      isReviewerProposed(event) &&
-      isNonEmptyString(context.stagedCoderProposal) &&
-      isNonEmptyString(context.callerTopic),
-    reviewerProposed: ({ event }: EventArgs) => isReviewerProposed(event),
-    committed: ({ context, event }: ContextEventArgs) =>
-      isCommitted(event) &&
-      isNonEmptyString(context.callerTopic) &&
-      isNonEmptyString(context.coderProposal),
-    needsBossReply: ({ event }: EventArgs) => isNeedsBossReply(event),
-    reviewClean: ({ event }: EventArgs) => hasReviewVerdict(event, 'clean'),
-    reviewReadyWithFindings: ({ event }: EventArgs) => hasReviewVerdict(event, 'ready-with-findings'),
-    reviewHasBlocker: ({ event }: EventArgs) => hasReviewVerdict(event, 'blocked'),
-    authoredReviewFailure: ({ context, event }: ContextEventArgs) =>
-      isNonEmptyString(context.decideCommit) &&
-      authoredReviewFailureOf(event) !== undefined,
-    bossReplyNamesNoPendingQuestion: ({ context, event }) =>
-      event.type === 'BOSS_REPLY' &&
-      (!isResumableStateId(event.questionId) ||
-        context.pendingBossQuestions[event.questionId] === undefined),
-    bossReplyIsEmpty: (
-      { context, event },
-      params: { readonly stateId: ResumableStateId },
-    ) =>
-      event.type === 'BOSS_REPLY' &&
-      event.questionId === params.stateId &&
-      context.pendingBossQuestions[params.stateId] !== undefined &&
-      !isNonEmptyString(event.answer),
-    bossReplyResumes: (
-      { context, event },
-      params: { readonly stateId: ResumableStateId },
-    ) =>
-      event.type === 'BOSS_REPLY' &&
-      event.questionId === params.stateId &&
-      context.pendingBossQuestions[params.stateId] !== undefined &&
-      isNonEmptyString(event.answer) &&
-      isNonEmptyString(context.callerTopic),
-  },
   actions: {
+    'playbook.deliveryMilestone': (_args, _params: JsonValue) => undefined,
     'playbook.acceptedOutcome': (
       _args,
-      _params: {
-        readonly source: string;
-        readonly target: string;
-        readonly acceptedOutcome: string;
-      },
+      _params: { source: string; target: string; acceptedOutcome: string },
     ) => undefined,
-    startDecide: assign(({ event }) =>
-      event.type === 'START_DECIDE' ? freshRun(event.callerTopic) : {},
-    ),
-    // A new topic restarts the whole proposal pair from a fresh run; a
-    // synthesis restart keeps the topic and the promoted proposals.
-    restartFromInterrupt: assign(({ event }) => {
-      if (event.type !== 'BOSS_INTERRUPT') return {};
-      return event.targetId === 'independentProposals'
-        ? freshRun(event.callerTopic)
-        : SYNTHESIS_RESTART;
-    }),
-    // Each branch assigns only its own staged result.
-    stageCoderProposal: assign(({ context, event }) => ({
-      stagedCoderProposal: outputString(event, 'coderProposal') ?? '',
-      pendingBossQuestions: withoutKey(
-        context.pendingBossQuestions,
-        'askCoderProposal',
-      ),
-      bossReplies: withoutKey(context.bossReplies, 'askCoderProposal'),
-    })),
-    stageReviewerProposal: assign(({ context, event }) => ({
-      stagedReviewerProposal: outputString(event, 'reviewerProposal') ?? '',
-      pendingBossQuestions: withoutKey(
-        context.pendingBossQuestions,
-        'askReviewerProposal',
-      ),
-      bossReplies: withoutKey(context.bossReplies, 'askReviewerProposal'),
-    })),
-    // The join promotes both staged proposals atomically.
-    promoteProposals: assign(({ context }) => ({
-      coderProposal: context.stagedCoderProposal,
-      reviewerProposal: context.stagedReviewerProposal,
-      stagedCoderProposal: '',
-      stagedReviewerProposal: '',
+    startCall: assign(({ context, event }) => ({
+      ...CLEARED_WORK,
+      callerTopic:
+        event.type === 'BOSS_INTENT' && nonblank(event.bossIntent)
+          ? event.bossIntent
+          : context.callerTopic,
+      baseCommit: undefined,
+      observed: undefined,
+      before: undefined,
+      coderProposal: undefined,
+      reviewerProposal: undefined,
       pendingBossQuestions: {},
       bossReplies: {},
     })),
-    rememberCommit: assign(({ context, event }) => ({
-      coderOutput: outputString(event, 'coderOutput') ?? '',
-      decideCommit: outputString(event, 'latestCommit') ?? '',
-      lastError: null,
-      pendingBossQuestions: withoutKey(
-        context.pendingBossQuestions,
-        'synthesizeCommit',
-      ),
-      bossReplies: withoutKey(context.bossReplies, 'synthesizeCommit'),
-    })),
-    setPendingBossQuestion: assign(
-      (
-        { context, event },
-        params: { readonly stateId: ResumableStateId },
-      ) => {
-        const question = outputString(event, 'question');
-        if (question === undefined) return {};
-        const { sourceItem, roleId } = RESUMABLE_STATES[params.stateId];
-        const pending: PendingBossQuestion = {
-          questionId: params.stateId,
-          resumeStateId: params.stateId,
-          sourceItem,
-          asker: { kind: 'role', roleId },
-          question,
-        };
-        return {
-          pendingBossQuestions: {
-            ...context.pendingBossQuestions,
-            [params.stateId]: pending,
-          },
-          bossReplies: withoutKey(context.bossReplies, params.stateId),
-        };
-      },
-    ),
-    rememberBossReply: assign(
-      (
-        { context, event },
-        params: { readonly stateId: ResumableStateId },
-      ) =>
-        event.type === 'BOSS_REPLY'
-          ? {
-              bossReplies: {
-                ...context.bossReplies,
-                [params.stateId]: event.answer,
-              },
-            }
-          : {},
-    ),
-    rememberEmptyBossReply: assign({
-      lastError: {
-        name: 'MalformedBossReply',
-        message: 'BOSS_REPLY carried an empty answer.',
-      },
-      ...FAILURE_RESET,
-    }),
-    rememberUnknownBossReply: assign({
-      lastError: {
-        name: 'MalformedBossReply',
-        message: 'BOSS_REPLY names no pending question.',
-      },
-      ...FAILURE_RESET,
-    }),
-    rememberMalformedPlayerOutput: assign(
-      ({ event }, params: { readonly sourceItem: DecideSourceItem }) => {
-        const output = actorOutput(event);
-        return {
-          lastError: {
-            name: 'MalformedPlayerOutput',
-            message:
-              output?.guard === 'needsBossReply'
-                ? `Player output for ${params.sourceItem} declared needsBossReply without a question.`
-                : `Player output for ${params.sourceItem} did not match an outcome declared for its state.`,
-          },
-          ...FAILURE_RESET,
-        };
-      },
-    ),
-    rememberActorError: assign(({ event }) => ({
-      lastError: errorRecord(actorError(event)),
-      ...FAILURE_RESET,
-    })),
-    rememberReviewAssessment: assign(({ event }) => {
-      const output = actorOutput(event);
-      const reviewEvidence: CompletedReviewResult = {
-        playbookId: REVIEW_PLAYBOOK_ID,
-        status: 'ok',
-        ...(isJsonValue(output) ? { output } : {}),
-      };
+    applyBossInterrupt: assign(({ context, event }) => {
+      if (event.type !== 'BOSS_INTERRUPT' && event.type !== 'BOSS_INTENT') return {};
+      if (event.type === 'BOSS_INTERRUPT' && event.targetId === 'synthesis') {
+        return { ...CLEARED_WORK, pendingBossQuestions: {}, bossReplies: {} };
+      }
       return {
-        evaluatedRevision: outputString(event, 'evaluatedRevision') ?? '',
-        reviewStatus: null,
-        reviewError: null,
-        reviewEvidence,
-        lastError: null,
+        ...CLEARED_WORK,
+        callerTopic: nonblank(event.bossIntent) ? event.bossIntent : context.callerTopic,
+        coderProposal: undefined,
+        reviewerProposal: undefined,
+        pendingBossQuestions: {},
+        bossReplies: {},
       };
     }),
-    rememberUnestablishedReview: assign(({ event }) => {
-      const output = isObject(event) ? event.output : undefined;
-      const reviewEvidence: CompletedReviewResult = {
-        playbookId: REVIEW_PLAYBOOK_ID,
-        status: 'ok',
-        ...(isJsonValue(output) ? { output } : {}),
-      };
-      return {
-        evaluatedRevision: '',
-        reviewStatus: 'error' as const,
-        reviewError: REVIEW_NOT_ESTABLISHED,
-        reviewEvidence,
-        lastError: null,
-      };
-    }),
-    rememberAuthoredReviewFailure: assign(({ event }) => {
-      const failure = authoredReviewFailureOf(event);
-      return failure === undefined
-        ? {}
-        : {
-            evaluatedRevision: '',
-            reviewStatus: failure.status,
-            reviewError: failure.error,
-            reviewEvidence: failure.evidence,
-            lastError: null,
-          };
-    }),
+    storeBossReply: assign(({ context, event }) =>
+      event.type === 'BOSS_REPLY'
+        ? { bossReplies: { ...context.bossReplies, [event.questionId]: event.answer } }
+        : {},
+    ),
+    rejectBossReply: assign(() =>
+      failure('InvalidBossReply', 'The Boss reply was empty or named no pending question.'),
+    ),
+    clearStagedProposals: assign(() => ({
+      stagedCoderProposal: undefined,
+      stagedReviewerProposal: undefined,
+    })),
   },
 }).createMachine({
   id: 'decide',
   description:
-    'DECIDE: independent Coder and Reviewer proposals, a synthesized decide-owned commit, and a nested review.',
+    'Settles a topic as DRs and spec items: independent proposals, a checked synthesis commit, then a review.',
+  context: ({ input }) => freshContext(input?.callerTopic),
   initial: 'ready',
-  context: (): DecideContext => INITIAL_CONTEXT,
-  output: ({ context }): DecideOutput => {
-    const commit = context.decideCommit;
-    if (!isNonEmptyString(commit)) {
-      throw new Error(
-        'DECIDE reached a final state without its decide-owned commit',
-      );
-    }
-    if (context.reviewStatus !== null) {
-      return {
-        status: 'review-failed',
-        lastDecideCommit: commit,
-        reviewStatus: context.reviewStatus,
-        ...(context.reviewError === null ? {} : { error: context.reviewError }),
-      };
-    }
-    const evidence = context.reviewEvidence;
-    const assessment = evidence?.status === 'ok' ? evidence.output : undefined;
-    if (!isReviewAssessment(assessment)) {
-      throw new Error('DECIDE reached a final state without a valid review assessment');
-    }
-    const { verdict, evaluatedRevision, reviewerOutput } = assessment;
-    switch (verdict) {
-      case 'clean':
-        return { status: 'complete', decideCommit: commit, evaluatedRevision };
-      case 'ready-with-findings':
-        return { status: verdict, decideCommit: commit, evaluatedRevision, reviewerOutput };
-      case 'blocked':
-        return { status: 'review-blocked', lastDecideCommit: commit, assessment };
-    }
-  },
+  output: ({ context }) => decideOutput(context),
   on: {
-    BOSS_INTERRUPT: bossInterrupts([
-      'independentProposals',
-      'synthesizeCommit',
-    ] as const),
+    BOSS_INTERRUPT: bossInterrupts(['proposals', 'synthesis']),
   },
   states: {
     ready: {
       id: 'ready',
-      description: STATE_DESCRIPTIONS.ready,
-      meta: playbookMeta('ready'),
+      description: 'Waiting for the caller to give a topic.',
       tags: ['playbook.parked'],
+      meta: {
+        playbook: { stateId: 'ready', description: 'Waiting for the caller to give a topic.' },
+      },
       on: {
-        START_DECIDE: startDecideArm,
+        BOSS_INTENT: {
+          guard: ({ context, event }) => nonblank(event.bossIntent) || nonblank(context.callerTopic),
+          actions: 'startCall',
+          target: 'setup',
+        },
       },
     },
-    independentProposals: {
-      id: 'independentProposals',
-      description: STATE_DESCRIPTIONS.independentProposals,
-      meta: playbookMeta('independentProposals'),
+
+    setup: {
+      id: 'setup',
+      description: 'Making sure the folder has a repository with a commit.',
+      tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'setup',
+          description: 'Making sure the folder has a repository with a commit.',
+        },
+      },
+      invoke: {
+        src: 'script',
+        input: (): ScriptInput => ({
+          stateId: 'setup',
+          sourceItem: 'decide-21',
+          command: SETUP_COMMAND,
+          values: {},
+          result: {
+            ready: "The command exited with status zero. Output shall include `baseCommit: <standard output>`.",
+            refused: "The command exited with a nonzero status. Output shall include `baseCommit: <standard output>`.",
+          },
+          keepStdout: true,
+        }),
+        onDone: [
+          {
+            guard: ({ event }) => scriptStdout(event, 'ready', true) !== undefined,
+            actions: assign(({ event }) => ({ baseCommit: scriptStdout(event, 'ready', true) })),
+            target: 'observing',
+          },
+          {
+            guard: ({ event }) => scriptStdout(event, 'refused', false) !== undefined,
+            actions: assign(({ event }) => {
+              const baseCommit = scriptStdout(event, 'refused', false);
+              return {
+                ...failure('SetupRefused', SETUP_REFUSED + '\n' + baseCommit),
+                baseCommit,
+              };
+            }),
+            target: 'failed',
+          },
+          { actions: assign(() => malformed('setup')), target: 'failed' },
+        ],
+        onError: { actions: assign(({ event }) => actorFailure(event)), target: 'failed' },
+      },
+    },
+
+    observing: {
+      id: 'observing',
+      description: 'Observing the folder before the work.',
+      tags: ['playbook.busy'],
+      meta: {
+        playbook: { stateId: 'observing', description: 'Observing the folder before the work.' },
+      },
+      invoke: {
+        src: 'script',
+        input: (): ScriptInput => ({
+          stateId: 'observing',
+          sourceItem: 'decide-22',
+          command: OBSERVING_COMMAND,
+          values: {},
+          result: {
+            observed: "The command exited with status zero. Output shall include `observed: <standard output>`.",
+            refused: "The command exited with a nonzero status. Output shall include `observed: <standard output>`.",
+          },
+          keepStdout: true,
+        }),
+        onDone: [
+          {
+            guard: ({ context, event }) =>
+              scriptStdout(event, 'observed', true) !== undefined && nonblank(context.callerTopic),
+            actions: assign(({ event }) => {
+              const observed = scriptStdout(event, 'observed', true);
+              return { observed, before: observed };
+            }),
+            target: 'proposals',
+          },
+          {
+            guard: ({ event }) => scriptStdout(event, 'refused', false) !== undefined,
+            actions: assign(({ event }) => {
+              const observed = scriptStdout(event, 'refused', false);
+              return {
+                ...failure('ObservationRefused', OBSERVATION_REFUSED + '\n' + observed),
+                observed,
+                before: undefined,
+              };
+            }),
+            target: 'failed',
+          },
+          { actions: assign(() => malformed('observing')), target: 'failed' },
+        ],
+        onError: { actions: assign(({ event }) => actorFailure(event)), target: 'failed' },
+      },
+    },
+
+    proposals: {
+      id: 'proposals',
       type: 'parallel',
-      // No group-level BOSS_REPLY handler: a reply is handled only by the
-      // branch wait whose pending question it names, and a reply naming no
-      // pending branch question moves no branch.
+      description: 'Coder and Reviewer each propose a design independently.',
+      meta: {
+        playbook: {
+          stateId: 'proposals',
+          description: 'Coder and Reviewer each propose a design independently.',
+        },
+      },
+      entry: 'clearStagedProposals',
+      on: {
+        BOSS_INTENT: restartWhileWaiting,
+        BOSS_REPLY: { actions: 'rejectBossReply', target: '#failed' },
+      },
       states: {
         coderProposalRegion: {
           id: 'coderProposalRegion',
-          description: STATE_DESCRIPTIONS.coderProposalRegion,
-          meta: playbookMeta('coderProposalRegion'),
-          initial: 'askCoderProposal',
+          description: "Coder's independent proposal.",
+          meta: {
+            playbook: {
+              stateId: 'coderProposalRegion',
+              description: "Coder's independent proposal.",
+            },
+          },
+          initial: 'coderProposal',
           states: {
-            askCoderProposal: {
-              id: 'askCoderProposal',
-              description: STATE_DESCRIPTIONS.askCoderProposal,
-              meta: playbookMeta('askCoderProposal', 'coder'),
+            coderProposal: {
+              id: 'coderProposal',
+              description: 'Coder proposes a design for the topic.',
               tags: ['playbook.busy'],
+              meta: {
+                playbook: {
+                  stateId: 'coderProposal',
+                  description: 'Coder proposes a design for the topic.',
+                  role: 'coder',
+                },
+              },
               invoke: {
                 src: 'player',
-                input: ({ context }): CoderProposalInput => ({
-                  stateId: 'askCoderProposal',
+                input: ({ context }): PlayerInput => ({
+                  stateId: 'coderProposal',
                   role: 'coder',
-                  sourceItem: 'DECIDE-1',
-                  prompt: INDEPENDENT_PROPOSAL_PROMPT,
-                  result: CODER_PROPOSAL_RESULT,
-                  callerTopic: context.callerTopic,
-                  ...bossReplyFields(context, 'askCoderProposal'),
+                  sourceItem: 'decide-1',
+                  prompt: CODER_PROPOSAL_PROMPT,
+                  result: {
+                    proposed: "Coder gave a complete design proposal; only a complete design proposal qualifies, and a progress report, status update or promise does not. Output shall include `coderProposal: <verbatim final text>`.",
+                    needsBossReply: NEEDS_BOSS_REPLY,
+                  },
+                  ...(typeof context.callerTopic === 'string'
+                    ? { callerTopic: context.callerTopic }
+                    : {}),
+                  ...continuation(context, 'coderProposal'),
                 }),
                 onDone: [
-                  suspendArm('askCoderProposal', 'awaitCoderProposalReply'),
                   {
-                    guard: 'coderProposedJoining',
-                    target: 'coderProposalStaged',
+                    guard: ({ context, event }) =>
+                      acceptedText(event, 'proposed', 'coderProposal') !== undefined &&
+                      typeof context.stagedReviewerProposal === 'string',
                     actions: [
-                      acceptedOutcome(
-                        'askCoderProposal',
-                        'synthesizeCommit',
-                        'proposed',
-                      ),
-                      'stageCoderProposal',
+                      {
+                        type: 'playbook.acceptedOutcome',
+                        params: {
+                          source: 'coderProposal',
+                          target: 'synthesis',
+                          acceptedOutcome: 'proposed',
+                        },
+                      },
+                      assign(({ context, event }) => ({
+                        stagedCoderProposal: acceptedText(event, 'proposed', 'coderProposal'),
+                        pendingBossQuestions: without(context.pendingBossQuestions, 'coderProposal'),
+                        bossReplies: without(context.bossReplies, 'coderProposal'),
+                      })),
                     ],
+                    target: 'coderProposalDone',
                   },
                   {
-                    guard: 'coderProposed',
-                    target: 'coderProposalStaged',
+                    guard: ({ event }) =>
+                      acceptedText(event, 'proposed', 'coderProposal') !== undefined,
                     actions: [
-                      acceptedOutcome(
-                        'askCoderProposal',
-                        'coderProposalStaged',
-                        'proposed',
-                      ),
-                      'stageCoderProposal',
+                      {
+                        type: 'playbook.acceptedOutcome',
+                        params: {
+                          source: 'coderProposal',
+                          target: 'coderProposalDone',
+                          acceptedOutcome: 'proposed',
+                        },
+                      },
+                      assign(({ context, event }) => ({
+                        stagedCoderProposal: acceptedText(event, 'proposed', 'coderProposal'),
+                        pendingBossQuestions: without(context.pendingBossQuestions, 'coderProposal'),
+                        bossReplies: without(context.bossReplies, 'coderProposal'),
+                      })),
                     ],
+                    target: 'coderProposalDone',
                   },
-                  malformedPlayerOutputArm('DECIDE-1'),
+                  {
+                    guard: ({ event }) => askedQuestion(event) !== undefined,
+                    actions: [
+                      {
+                        type: 'playbook.acceptedOutcome',
+                        params: {
+                          source: 'coderProposal',
+                          target: 'coderProposalWait',
+                          acceptedOutcome: 'needsBossReply',
+                        },
+                      },
+                      assign(({ context, event }) => ({
+                        pendingBossQuestions: {
+                          ...context.pendingBossQuestions,
+                          coderProposal: pendingQuestion(
+                            'coderProposal',
+                            'decide-1',
+                            'coder',
+                            askedQuestion(event) ?? '',
+                          ),
+                        },
+                        bossReplies: without(context.bossReplies, 'coderProposal'),
+                      })),
+                    ],
+                    target: 'coderProposalWait',
+                  },
+                  { actions: assign(() => malformed('coderProposal')), target: '#failed' },
                 ],
-                onError: playerOnError,
+                onError: { actions: assign(({ event }) => actorFailure(event)), target: '#failed' },
               },
             },
-            awaitCoderProposalReply: {
-              id: 'awaitCoderProposalReply',
-              description: STATE_DESCRIPTIONS.awaitCoderProposalReply,
-              meta: playbookMeta('awaitCoderProposalReply'),
+            coderProposalWait: {
+              id: 'coderProposalWait',
+              description: "Waiting for Boss to answer Coder's question about the proposal.",
               tags: ['playbook.parked'],
+              meta: {
+                playbook: {
+                  stateId: 'coderProposalWait',
+                  description: "Waiting for Boss to answer Coder's question about the proposal.",
+                },
+              },
               on: {
-                BOSS_REPLY: resumableStates(['askCoderProposal'] as const),
+                BOSS_REPLY: {
+                  guard: ({ context, event }) => answersPending(context, event, 'coderProposal'),
+                  actions: 'storeBossReply',
+                  target: 'coderProposal',
+                },
               },
             },
-            coderProposalStaged: {
-              id: 'coderProposalStaged',
-              description: STATE_DESCRIPTIONS.coderProposalStaged,
-              meta: playbookMeta('coderProposalStaged'),
+            coderProposalDone: {
+              id: 'coderProposalDone',
               type: 'final',
+              description: "Coder's proposal is complete.",
+              meta: {
+                playbook: {
+                  stateId: 'coderProposalDone',
+                  description: "Coder's proposal is complete.",
+                },
+              },
             },
           },
         },
         reviewerProposalRegion: {
           id: 'reviewerProposalRegion',
-          description: STATE_DESCRIPTIONS.reviewerProposalRegion,
-          meta: playbookMeta('reviewerProposalRegion'),
-          initial: 'askReviewerProposal',
+          description: "Reviewer's independent proposal.",
+          meta: {
+            playbook: {
+              stateId: 'reviewerProposalRegion',
+              description: "Reviewer's independent proposal.",
+            },
+          },
+          initial: 'reviewerProposal',
           states: {
-            askReviewerProposal: {
-              id: 'askReviewerProposal',
-              description: STATE_DESCRIPTIONS.askReviewerProposal,
-              meta: playbookMeta('askReviewerProposal', 'reviewer'),
+            reviewerProposal: {
+              id: 'reviewerProposal',
+              description: 'Reviewer proposes a design for the topic.',
               tags: ['playbook.busy'],
+              meta: {
+                playbook: {
+                  stateId: 'reviewerProposal',
+                  description: 'Reviewer proposes a design for the topic.',
+                  role: 'reviewer',
+                },
+              },
               invoke: {
                 src: 'player',
-                input: ({ context }): ReviewerProposalInput => ({
-                  stateId: 'askReviewerProposal',
+                input: ({ context }): PlayerInput => ({
+                  stateId: 'reviewerProposal',
                   role: 'reviewer',
-                  sourceItem: 'DECIDE-2',
-                  prompt: INDEPENDENT_PROPOSAL_PROMPT,
-                  result: REVIEWER_PROPOSAL_RESULT,
-                  callerTopic: context.callerTopic,
-                  ...bossReplyFields(context, 'askReviewerProposal'),
+                  sourceItem: 'decide-2',
+                  prompt: REVIEWER_PROPOSAL_PROMPT,
+                  result: {
+                    proposed: "Reviewer gave a complete design proposal; only a complete design proposal qualifies, and a progress report, status update or promise does not. Output shall include `reviewerProposal: <verbatim final text>`.",
+                    needsBossReply: NEEDS_BOSS_REPLY,
+                  },
+                  ...(typeof context.callerTopic === 'string'
+                    ? { callerTopic: context.callerTopic }
+                    : {}),
+                  ...continuation(context, 'reviewerProposal'),
                 }),
                 onDone: [
-                  suspendArm('askReviewerProposal', 'awaitReviewerProposalReply'),
                   {
-                    guard: 'reviewerProposedJoining',
-                    target: 'reviewerProposalStaged',
+                    guard: ({ context, event }) =>
+                      acceptedText(event, 'proposed', 'reviewerProposal') !== undefined &&
+                      typeof context.stagedCoderProposal === 'string',
                     actions: [
-                      acceptedOutcome(
-                        'askReviewerProposal',
-                        'synthesizeCommit',
-                        'proposed',
-                      ),
-                      'stageReviewerProposal',
+                      {
+                        type: 'playbook.acceptedOutcome',
+                        params: {
+                          source: 'reviewerProposal',
+                          target: 'synthesis',
+                          acceptedOutcome: 'proposed',
+                        },
+                      },
+                      assign(({ context, event }) => ({
+                        stagedReviewerProposal: acceptedText(event, 'proposed', 'reviewerProposal'),
+                        pendingBossQuestions: without(
+                          context.pendingBossQuestions,
+                          'reviewerProposal',
+                        ),
+                        bossReplies: without(context.bossReplies, 'reviewerProposal'),
+                      })),
                     ],
+                    target: 'reviewerProposalDone',
                   },
                   {
-                    guard: 'reviewerProposed',
-                    target: 'reviewerProposalStaged',
+                    guard: ({ event }) =>
+                      acceptedText(event, 'proposed', 'reviewerProposal') !== undefined,
                     actions: [
-                      acceptedOutcome(
-                        'askReviewerProposal',
-                        'reviewerProposalStaged',
-                        'proposed',
-                      ),
-                      'stageReviewerProposal',
+                      {
+                        type: 'playbook.acceptedOutcome',
+                        params: {
+                          source: 'reviewerProposal',
+                          target: 'reviewerProposalDone',
+                          acceptedOutcome: 'proposed',
+                        },
+                      },
+                      assign(({ context, event }) => ({
+                        stagedReviewerProposal: acceptedText(event, 'proposed', 'reviewerProposal'),
+                        pendingBossQuestions: without(
+                          context.pendingBossQuestions,
+                          'reviewerProposal',
+                        ),
+                        bossReplies: without(context.bossReplies, 'reviewerProposal'),
+                      })),
                     ],
+                    target: 'reviewerProposalDone',
                   },
-                  malformedPlayerOutputArm('DECIDE-2'),
+                  {
+                    guard: ({ event }) => askedQuestion(event) !== undefined,
+                    actions: [
+                      {
+                        type: 'playbook.acceptedOutcome',
+                        params: {
+                          source: 'reviewerProposal',
+                          target: 'reviewerProposalWait',
+                          acceptedOutcome: 'needsBossReply',
+                        },
+                      },
+                      assign(({ context, event }) => ({
+                        pendingBossQuestions: {
+                          ...context.pendingBossQuestions,
+                          reviewerProposal: pendingQuestion(
+                            'reviewerProposal',
+                            'decide-2',
+                            'reviewer',
+                            askedQuestion(event) ?? '',
+                          ),
+                        },
+                        bossReplies: without(context.bossReplies, 'reviewerProposal'),
+                      })),
+                    ],
+                    target: 'reviewerProposalWait',
+                  },
+                  { actions: assign(() => malformed('reviewerProposal')), target: '#failed' },
                 ],
-                onError: playerOnError,
+                onError: { actions: assign(({ event }) => actorFailure(event)), target: '#failed' },
               },
             },
-            awaitReviewerProposalReply: {
-              id: 'awaitReviewerProposalReply',
-              description: STATE_DESCRIPTIONS.awaitReviewerProposalReply,
-              meta: playbookMeta('awaitReviewerProposalReply'),
+            reviewerProposalWait: {
+              id: 'reviewerProposalWait',
+              description: "Waiting for Boss to answer Reviewer's question about the proposal.",
               tags: ['playbook.parked'],
+              meta: {
+                playbook: {
+                  stateId: 'reviewerProposalWait',
+                  description: "Waiting for Boss to answer Reviewer's question about the proposal.",
+                },
+              },
               on: {
-                BOSS_REPLY: resumableStates(['askReviewerProposal'] as const),
+                BOSS_REPLY: {
+                  guard: ({ context, event }) => answersPending(context, event, 'reviewerProposal'),
+                  actions: 'storeBossReply',
+                  target: 'reviewerProposal',
+                },
               },
             },
-            reviewerProposalStaged: {
-              id: 'reviewerProposalStaged',
-              description: STATE_DESCRIPTIONS.reviewerProposalStaged,
-              meta: playbookMeta('reviewerProposalStaged'),
+            reviewerProposalDone: {
+              id: 'reviewerProposalDone',
               type: 'final',
+              description: "Reviewer's proposal is complete.",
+              meta: {
+                playbook: {
+                  stateId: 'reviewerProposalDone',
+                  description: "Reviewer's proposal is complete.",
+                },
+              },
             },
           },
         },
       },
-      // The join: taken only after both regions reach final; it promotes both
-      // staged proposals atomically before DECIDE-3 begins.
-      onDone: {
-        target: 'synthesizeCommit',
-        actions: 'promoteProposals',
-      },
+      onDone: [
+        {
+          guard: ({ context }) =>
+            typeof context.stagedCoderProposal === 'string' &&
+            typeof context.stagedReviewerProposal === 'string' &&
+            typeof context.before === 'string' &&
+            nonblank(context.callerTopic),
+          actions: assign(({ context }) => ({
+            coderProposal: context.stagedCoderProposal,
+            reviewerProposal: context.stagedReviewerProposal,
+            stagedCoderProposal: undefined,
+            stagedReviewerProposal: undefined,
+            pendingBossQuestions: {},
+            bossReplies: {},
+          })),
+          target: 'synthesis',
+        },
+        {
+          actions: assign(() =>
+            failure('IncompleteProposals', 'The proposals ended without both proposals complete.'),
+          ),
+          target: 'failed',
+        },
+      ],
     },
-    synthesizeCommit: {
-      id: 'synthesizeCommit',
-      description: STATE_DESCRIPTIONS.synthesizeCommit,
-      meta: playbookMeta('synthesizeCommit', 'coder'),
+
+    synthesis: {
+      id: 'synthesis',
+      description: 'Coder synthesizes both proposals into one new commit.',
       tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'synthesis',
+          description: 'Coder synthesizes both proposals into one new commit.',
+          role: 'coder',
+        },
+      },
       invoke: {
         src: 'player',
-        input: ({ context }): SynthesizeCommitInput => ({
-          stateId: 'synthesizeCommit',
+        input: ({ context }): PlayerInput => ({
+          stateId: 'synthesis',
           role: 'coder',
-          sourceItem: 'DECIDE-3',
-          prompt: SYNTHESIZE_COMMIT_PROMPT,
-          result: SYNTHESIZE_COMMIT_RESULT,
-          callerTopic: context.callerTopic,
-          reviewerProposal: context.reviewerProposal,
-          ...bossReplyFields(context, 'synthesizeCommit'),
+          sourceItem: 'decide-3',
+          prompt: SYNTHESIS_PROMPT,
+          result: {
+            synthesized: "Coder completed the synthesis. Output shall include `coderOutput: <verbatim final text>`.",
+            needsBossReply: NEEDS_BOSS_REPLY,
+          },
+          ...(typeof context.callerTopic === 'string' ? { callerTopic: context.callerTopic } : {}),
+          ...(typeof context.reviewerProposal === 'string'
+            ? { reviewerProposal: context.reviewerProposal }
+            : {}),
+          ...continuation(context, 'synthesis'),
         }),
         onDone: [
-          suspendArm('synthesizeCommit', 'awaitBossReply'),
           {
-            guard: 'committed',
-            target: 'reviewCommit',
+            guard: ({ context, event }) =>
+              acceptedText(event, 'synthesized', 'coderOutput') !== undefined &&
+              typeof context.before === 'string',
             actions: [
-              acceptedOutcome('synthesizeCommit', 'reviewCommit', 'committed'),
-              'rememberCommit',
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'synthesis', target: 'checking', acceptedOutcome: 'synthesized' },
+              },
+              assign(({ context, event }) => ({
+                coderOutput: acceptedText(event, 'synthesized', 'coderOutput'),
+                corrected: false,
+                pendingBossQuestions: without(context.pendingBossQuestions, 'synthesis'),
+                bossReplies: without(context.bossReplies, 'synthesis'),
+              })),
             ],
+            target: 'checking',
           },
-          malformedPlayerOutputArm('DECIDE-3'),
+          {
+            guard: ({ event }) => askedQuestion(event) !== undefined,
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: {
+                  source: 'synthesis',
+                  target: 'awaitBossReply',
+                  acceptedOutcome: 'needsBossReply',
+                },
+              },
+              assign(({ context, event }) => ({
+                pendingBossQuestions: {
+                  ...context.pendingBossQuestions,
+                  synthesis: pendingQuestion(
+                    'synthesis',
+                    'decide-3',
+                    'coder',
+                    askedQuestion(event) ?? '',
+                  ),
+                },
+                bossReplies: without(context.bossReplies, 'synthesis'),
+              })),
+            ],
+            target: 'awaitBossReply',
+          },
+          { actions: assign(() => malformed('synthesis')), target: 'failed' },
         ],
-        onError: playerOnError,
+        onError: { actions: assign(({ event }) => actorFailure(event)), target: 'failed' },
       },
     },
-    awaitBossReply: {
-      id: 'awaitBossReply',
-      description: STATE_DESCRIPTIONS.awaitBossReply,
-      meta: playbookMeta('awaitBossReply'),
-      tags: ['playbook.parked'],
-      on: {
-        BOSS_REPLY: [
-          unknownBossReplyArm,
-          ...resumableStates(['synthesizeCommit'] as const),
+
+    checking: {
+      id: 'checking',
+      description: 'Checking that the work is committed.',
+      tags: ['playbook.busy'],
+      meta: {
+        playbook: { stateId: 'checking', description: 'Checking that the work is committed.' },
+      },
+      invoke: {
+        src: 'script',
+        input: ({ context }): ScriptInput => ({
+          stateId: 'checking',
+          sourceItem: 'decide-23',
+          command: CHECKING_COMMAND,
+          values: { before: context.before },
+          result: {
+            passed: "The command exited with status zero. Output shall include `checkResult: <standard output>`.",
+            refused: "The command exited with a nonzero status. Output shall include `checkResult: <standard output>`.",
+          },
+          keepStdout: true,
+        }),
+        onDone: [
+          {
+            guard: ({ context, event }) =>
+              scriptStdout(event, 'passed', true) !== undefined && canReview(context),
+            actions: assign(({ event }) => ({
+              checkResult: scriptStdout(event, 'passed', true),
+              decideCommit: scriptStdout(event, 'passed', true),
+            })),
+            target: 'reviewing',
+          },
+          {
+            guard: ({ context, event }) =>
+              scriptStdout(event, 'refused', false) !== undefined && !context.corrected,
+            actions: assign(({ event }) => ({
+              checkResult: scriptStdout(event, 'refused', false),
+            })),
+            target: 'correcting',
+          },
+          {
+            guard: ({ context, event }) =>
+              scriptStdout(event, 'refused', false) !== undefined && context.corrected,
+            actions: assign(({ event }) => {
+              const checkResult = scriptStdout(event, 'refused', false);
+              return {
+                ...failure('CheckRefusedAgain', CHECK_REFUSED_AGAIN + '\n' + checkResult),
+                checkResult,
+              };
+            }),
+            target: 'failed',
+          },
+          { actions: assign(() => malformed('checking')), target: 'failed' },
         ],
-        START_DECIDE: startDecideArm,
+        onError: { actions: assign(({ event }) => actorFailure(event)), target: 'failed' },
       },
     },
-    reviewCommit: {
-      id: 'reviewCommit',
-      description: STATE_DESCRIPTIONS.reviewCommit,
-      meta: playbookMeta('reviewCommit'),
+
+    correcting: {
+      id: 'correcting',
+      description: 'Coder puts right what the check of the work refused.',
+      tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'correcting',
+          description: 'Coder puts right what the check of the work refused.',
+          role: 'coder',
+        },
+      },
+      invoke: {
+        src: 'player',
+        input: ({ context }): PlayerInput => ({
+          stateId: 'correcting',
+          role: 'coder',
+          sourceItem: 'decide-24',
+          prompt: CORRECTING_PROMPT,
+          result: {
+            replied: "Coder replied, whatever the reply says, except for a question that suspends for Boss.",
+            needsBossReply: NEEDS_BOSS_REPLY,
+          },
+          ...(typeof context.checkResult === 'string' ? { checkResult: context.checkResult } : {}),
+          ...continuation(context, 'correcting'),
+        }),
+        onDone: [
+          {
+            guard: ({ context, event }) =>
+              acceptedGuard(event, 'replied') && typeof context.before === 'string',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'correcting', target: 'checking', acceptedOutcome: 'replied' },
+              },
+              assign(({ context }) => ({
+                corrected: true,
+                pendingBossQuestions: without(context.pendingBossQuestions, 'correcting'),
+                bossReplies: without(context.bossReplies, 'correcting'),
+              })),
+            ],
+            target: 'checking',
+          },
+          {
+            guard: ({ event }) => askedQuestion(event) !== undefined,
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: {
+                  source: 'correcting',
+                  target: 'awaitBossReply',
+                  acceptedOutcome: 'needsBossReply',
+                },
+              },
+              assign(({ context, event }) => ({
+                pendingBossQuestions: {
+                  ...context.pendingBossQuestions,
+                  correcting: pendingQuestion(
+                    'correcting',
+                    'decide-24',
+                    'coder',
+                    askedQuestion(event) ?? '',
+                  ),
+                },
+                bossReplies: without(context.bossReplies, 'correcting'),
+              })),
+            ],
+            target: 'awaitBossReply',
+          },
+          { actions: assign(() => malformed('correcting')), target: 'failed' },
+        ],
+        onError: { actions: assign(({ event }) => actorFailure(event)), target: 'failed' },
+      },
+    },
+
+    reviewing: {
+      id: 'reviewing',
+      description: 'Waiting for review to assess the decision.',
       tags: ['playbook.suspended'],
+      meta: {
+        playbook: { stateId: 'reviewing', description: 'Waiting for review to assess the decision.' },
+      },
       invoke: {
         src: 'playbook',
         input: ({ context }): PlaybookInput => ({
-          stateId: 'reviewCommit',
-          sourceItem: 'DECIDE-4',
-          playbookId: REVIEW_PLAYBOOK_ID,
-          text: reviewCallText(context),
+          stateId: 'reviewing',
+          sourceItem: 'decide-4',
+          playbookId: 'review',
+          text: reviewRequest(context),
         }),
         onDone: [
           {
-            guard: 'reviewClean',
-            target: 'done',
-            actions: 'rememberReviewAssessment',
+            guard: ({ context, event }) =>
+              returnedVerdict(event) === 'clean' && typeof context.decideCommit === 'string',
+            actions: [
+              assign(({ context, event }) => {
+                const assessment = reviewAssessment(outputOf(event));
+                return assessment === undefined || typeof context.decideCommit !== 'string'
+                  ? {}
+                  : {
+                      terminalResult: {
+                        status: 'complete' as const,
+                        decideCommit: context.decideCommit,
+                        evaluatedRevision: assessment.evaluatedRevision,
+                      },
+                      lastError: undefined,
+                    };
+              }),
+              {
+                type: 'playbook.deliveryMilestone',
+                params: {
+                  key: 'decide',
+                  meaning: 'Reviewed decision committed',
+                  complete: true,
+                  identifiers: [{ name: 'evaluatedRevision', from: 'result', path: ['evaluatedRevision'] }],
+                },
+              },
+            ],
+            target: 'complete',
           },
           {
-            guard: 'reviewReadyWithFindings',
-            target: 'passedWithFindings',
-            actions: 'rememberReviewAssessment',
+            guard: ({ context, event }) =>
+              returnedVerdict(event) === 'ready-with-findings' &&
+              typeof context.decideCommit === 'string',
+            actions: [
+              assign(({ context, event }) => {
+                const assessment = reviewAssessment(outputOf(event));
+                return assessment === undefined || typeof context.decideCommit !== 'string'
+                  ? {}
+                  : {
+                      terminalResult: {
+                        status: 'ready-with-findings' as const,
+                        decideCommit: context.decideCommit,
+                        evaluatedRevision: assessment.evaluatedRevision,
+                        reviewerOutput: assessment.reviewerOutput,
+                      },
+                      lastError: undefined,
+                    };
+              }),
+              {
+                type: 'playbook.deliveryMilestone',
+                params: {
+                  key: 'decide',
+                  meaning: 'Decision committed, review findings remain',
+                  complete: true,
+                  identifiers: [{ name: 'evaluatedRevision', from: 'result', path: ['evaluatedRevision'] }],
+                },
+              },
+            ],
+            target: 'readyWithFindings',
           },
           {
-            guard: 'reviewHasBlocker',
+            guard: ({ context, event }) =>
+              returnedVerdict(event) === 'blocked' && typeof context.decideCommit === 'string',
+            actions: assign(({ context, event }) => {
+              const assessment = reviewAssessment(outputOf(event));
+              return assessment === undefined || typeof context.decideCommit !== 'string'
+                ? {}
+                : {
+                    terminalResult: {
+                      status: 'review-blocked' as const,
+                      lastDecideCommit: context.decideCommit,
+                      assessment,
+                    },
+                    lastError: undefined,
+                  };
+            }),
             target: 'reviewBlocked',
-            actions: 'rememberReviewAssessment',
           },
           {
-            target: 'reportedReviewFailure',
-            actions: 'rememberUnestablishedReview',
+            guard: ({ context, event }) =>
+              returnedVerdict(event) === undefined && typeof context.decideCommit === 'string',
+            actions: assign(({ context }) =>
+              typeof context.decideCommit !== 'string'
+                ? {}
+                : { terminalResult: reviewOutputInvalid(context.decideCommit), lastError: undefined },
+            ),
+            target: 'reviewFailed',
           },
+          { actions: assign(() => malformed('reviewing')), target: 'failed' },
         ],
         onError: [
           {
-            guard: 'authoredReviewFailure',
-            target: 'reportedReviewFailure',
-            actions: 'rememberAuthoredReviewFailure',
+            guard: ({ context, event }) =>
+              blockedAssessment(authoredChildResult(errorOf(event), 'review')) !== undefined &&
+              typeof context.decideCommit === 'string',
+            actions: assign(({ context, event }) => {
+              const assessment = blockedAssessment(authoredChildResult(errorOf(event), 'review'));
+              return assessment === undefined || typeof context.decideCommit !== 'string'
+                ? {}
+                : {
+                    terminalResult: {
+                      status: 'review-blocked' as const,
+                      lastDecideCommit: context.decideCommit,
+                      assessment,
+                    },
+                    lastError: undefined,
+                  };
+            }),
+            target: 'reviewBlocked',
           },
-          { target: 'failed', actions: 'rememberActorError' },
+          {
+            guard: ({ context, event }) =>
+              authoredChildResult(errorOf(event), 'review') !== undefined &&
+              typeof context.decideCommit === 'string',
+            actions: assign(({ context, event }) => {
+              const result = authoredChildResult(errorOf(event), 'review');
+              return result === undefined || typeof context.decideCommit !== 'string'
+                ? {}
+                : { terminalResult: reviewFailed(result, context.decideCommit), lastError: undefined };
+            }),
+            target: 'reviewFailed',
+          },
+          { actions: assign(({ event }) => actorFailure(event)), target: 'failed' },
         ],
       },
     },
-    failed: {
-      id: 'failed',
-      description: STATE_DESCRIPTIONS.failed,
-      meta: playbookMeta('failed'),
+
+    awaitBossReply: {
+      id: 'awaitBossReply',
+      description: "Waiting for Boss to answer the acting agent's question.",
       tags: ['playbook.parked'],
+      meta: {
+        playbook: {
+          stateId: 'awaitBossReply',
+          description: "Waiting for Boss to answer the acting agent's question.",
+        },
+      },
       on: {
-        START_DECIDE: startDecideArm,
+        BOSS_INTENT: restartWhileWaiting,
+        BOSS_REPLY: [
+          ...resumableStates(['synthesis', 'correcting']),
+          { actions: 'rejectBossReply' as const, target: '#failed' as const },
+        ],
       },
     },
-    reportedReviewFailure: {
-      id: 'reportedReviewFailure',
-      description: STATE_DESCRIPTIONS.reportedReviewFailure,
-      meta: terminalMeta('reportedReviewFailure', 'failure'),
-      type: 'final',
+
+    failed: {
+      id: 'failed',
+      description: 'Parked as failed; the reason is on the failed step.',
+      tags: ['playbook.parked'],
+      meta: {
+        playbook: {
+          stateId: 'failed',
+          description: 'Parked as failed; the reason is on the failed step.',
+        },
+      },
+      on: {
+        BOSS_INTENT: {
+          guard: ({ context, event }) => nonblank(event.bossIntent) || nonblank(context.callerTopic),
+          actions: 'startCall',
+          target: 'setup',
+        },
+      },
     },
+
+    complete: {
+      id: 'complete',
+      type: 'final',
+      description: 'The review found the decision clean; decide is complete.',
+      meta: {
+        playbook: {
+          stateId: 'complete',
+          description: 'The review found the decision clean; decide is complete.',
+          terminal: 'success',
+        },
+      },
+    },
+
+    readyWithFindings: {
+      id: 'readyWithFindings',
+      type: 'final',
+      description: 'The review found the decision ready with findings.',
+      meta: {
+        playbook: {
+          stateId: 'readyWithFindings',
+          description: 'The review found the decision ready with findings.',
+          terminal: 'success',
+        },
+      },
+    },
+
     reviewBlocked: {
       id: 'reviewBlocked',
-      description: STATE_DESCRIPTIONS.reviewBlocked,
-      meta: terminalMeta('reviewBlocked', 'failure'),
       type: 'final',
+      description: 'The review blocked the decision; decide returns the complete assessment.',
+      meta: {
+        playbook: {
+          stateId: 'reviewBlocked',
+          description: 'The review blocked the decision; decide returns the complete assessment.',
+          terminal: 'failure',
+        },
+      },
     },
-    done: {
-      id: 'done',
-      description: STATE_DESCRIPTIONS.done,
-      meta: terminalMeta('done', 'success'),
+
+    reviewFailed: {
+      id: 'reviewFailed',
       type: 'final',
-    },
-    passedWithFindings: {
-      id: 'passedWithFindings',
-      description: STATE_DESCRIPTIONS.passedWithFindings,
-      meta: terminalMeta('passedWithFindings', 'success'),
-      type: 'final',
+      description: 'The review failed, was aborted or returned invalid output; no assessment was obtained.',
+      meta: {
+        playbook: {
+          stateId: 'reviewFailed',
+          description:
+            'The review failed, was aborted or returned invalid output; no assessment was obtained.',
+          terminal: 'failure',
+        },
+      },
     },
   },
 });
-
-export default decideMachine;

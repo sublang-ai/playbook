@@ -7,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { checkGearsFsmConformance, findConcurrentRoleSets, findMachineConfig } from "./.slc-verify/verify.js";
+import { checkGearsFsmConformanceAsync } from "./.slc-verify/verify.js";
 import * as fsm from "./inspect.fsm.js";
+
+const controllerCompletionContract = null;
 
 const SCHEMA_FINDINGS: readonly string[] = [];
 
@@ -17,15 +19,17 @@ describe("inspect: GEARS↔FSM conformance", () => {
     expect(SCHEMA_FINDINGS).toEqual([]);
   });
 
-  it('maps every GEARS item to a state with its player and verbatim prompt', () => {
+  it('maps every GEARS action item to a state with its actor and preserved prompt', async () => {
     const gears = readFileSync(
       fileURLToPath(new URL("./inspect.gears.md", import.meta.url)),
       'utf8',
     );
     expect(
-      checkGearsFsmConformance(gears, findMachineConfig(fsm), {
-        concurrentRoleSets: findConcurrentRoleSets(fsm),
-        artifactSchema: 3,
+      await checkGearsFsmConformanceAsync(gears, fsm, {
+        controllerCompletionContract,
+        onAdvisory: (finding) => console.info(JSON.stringify({ information: [finding] })),
+        sourceText: readFileSync(fileURLToPath(new URL("./inspect.fsm.ts", import.meta.url)), 'utf8'),
+        artifactSchema: 4,
       }),
     ).toEqual([]);
   });

@@ -8,12 +8,9 @@ import {
   createXStatePlaybookRuntime, snapshotJsonValue,
   composePlayerContinuation, type XStatePromptIdentity,
   type PlaybookPlayerInput,
-  type XStateRepositoryCapability,
-  type XStatePlaybookRuntimeConstruction,
   type XStatePlaybookRuntimeFactory,
-  type XStatePlaybookRuntimeSpecV3,
+  type XStatePlaybookRuntimeSpec,
 } from '@sublang/playbook/xstate-runtime';
-import type { PlaybookEffectLedgerCapability } from '@sublang/playbook/runtime';
 export type {
   PlayerResult,
   PlayerCallOptions,
@@ -41,41 +38,14 @@ export type {
 } from '@sublang/playbook/runtime';
 
 export interface PlaybookRuntimeOptions {
-  readonly "cwd"?: string;
-}
-interface PrHostAuthority {
-  readonly playbookId: string;
-  readonly artifactSchema: 3;
-  readonly cwd: string;
-  readonly sessionId: string;
-  readonly leaseOwnerToken: string;
-  readonly canonicalWorktree: {
-    readonly worktree: string;
-    readonly gitDir: string;
-  };
-  readonly requiredRoleIds: readonly string[];
-  readonly concurrentRoleSets: readonly (readonly string[])[];
-}
-export type PlaybookHostCapabilities = {
-  readonly authority: PrHostAuthority;
-  readonly repository: XStateRepositoryCapability;
-  readonly effectLedger: PlaybookEffectLedgerCapability;
-  readonly preparePlayerEntry?: (entry: {
-    readonly sourceStateId: string;
-    readonly signal: AbortSignal;
-  }) => Promise<void>;
-};
 
-const OPTION_SCHEMA = {
-  "cwd": {
-    "type": "string",
-    "required": false
-  }
-} as const;
+}
+
+const OPTION_SCHEMA = {} as const;
 const INPUT_MAPPING = {} as const;
 const RESUMABLE_STATE_IDS: ReadonlySet<string> = new Set([
-  "openPullRequest",
-  "diagnoseChecks"
+  "opening",
+  "diagnosis"
 ]);
 const UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string> = new Set([
   "notPublished",
@@ -134,12 +104,12 @@ const runtimeSpec = {
   ...{
   "label": "PR",
   "compat": {
-    "artifactSchema": 3,
+    "artifactSchema": 4,
     "runtimeAbi": 1
   },
   "entryEvent": {
-    "type": "START_PR",
-    "textField": "callerInput",
+    "type": "BOSS_INTENT",
+    "textField": "bossIntent",
     "contextField": "callerInput"
   },
   "bossEvents": [
@@ -150,33 +120,26 @@ const runtimeSpec = {
           "source": "judge",
           "required": true,
           "values": [
-            "openPullRequest",
-            "diagnoseChecks",
-            "waitForChecks",
-            "publishFix",
-            "waitForFixChecks",
-            "mergePullRequest",
-            "updateLocalDefault",
-            "ready",
-            "failed"
+            "opening",
+            "diagnosis"
           ]
         }
       }
     }
   ],
   "roleStates": {
-    "openPullRequest": {
+    "opening": {
       "role": "coder",
-      "label": "Identify or publish the reviewed delivery on GitHub."
+      "label": "Coder identifies the delivery on GitHub, publishing the branch and opening its pull request only as needed."
     },
-    "diagnoseChecks": {
+    "diagnosis": {
       "role": "coder",
-      "label": "Diagnose failed check observation on the pinned published head."
+      "label": "Coder diagnoses the check wait on the pinned pull request and published head."
     }
   },
   "outcomeAuthority": {
     "governedPlayerStates": {
-      "openPullRequest": {
+      "opening": {
         "opened": {
           "fields": {
             "coderOutput": "presentation",
@@ -185,10 +148,8 @@ const runtimeSpec = {
             "pullRequestRepository": "semantic",
             "pullRequestBase": "semantic",
             "deliveryBranch": "semantic",
-            "publishedHead": "effect",
             "mergePolicy": "semantic"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         },
         "reportedMerged": {
           "fields": {
@@ -197,64 +158,55 @@ const runtimeSpec = {
             "pullRequestUrl": "semantic",
             "pullRequestRepository": "semantic",
             "pullRequestBase": "semantic",
-            "deliveryBranch": "semantic",
-            "publishedHead": "effect"
-          },
-          "repositoryDisposition": "unchanged"
+            "deliveryBranch": "semantic"
+          }
         },
         "notPublished": {
           "fields": {
             "coderOutput": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         },
         "needsBossReply": {
           "fields": {
             "question": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         }
       },
-      "diagnoseChecks": {
+      "diagnosis": {
         "reportedMerged": {
           "fields": {
             "coderOutput": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         },
         "actionable": {
           "fields": {
             "coderOutput": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         },
         "waitAgain": {
           "fields": {
             "coderOutput": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         },
         "blocked": {
           "fields": {
             "coderOutput": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         },
         "needsBossReply": {
           "fields": {
             "question": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
+          }
         }
       }
     }
   },
   "placeholderFields": {},
   "transitionEventFields": [
-    "callerInput",
+    "bossIntent",
+    "targetId",
     "answer",
-    "questionId",
-    "targetId"
+    "questionId"
   ],
   "controlContextFields": []
 },
@@ -266,7 +218,7 @@ const runtimeSpec = {
   verbatimPayloadFields: VERBATIM_PAYLOAD_FIELDS,
   resumableStateIds: RESUMABLE_STATE_IDS,
   unfinishedFinalStateIds: UNFINISHED_FINAL_STATE_IDS,
-} satisfies XStatePlaybookRuntimeSpecV3<PlaybookRuntimeOptions>;
+} satisfies XStatePlaybookRuntimeSpec<PlaybookRuntimeOptions>;
 
 export const _internal = {
   composePlayerPrompt,
@@ -274,7 +226,6 @@ export const _internal = {
   UNFINISHED_FINAL_STATE_IDS,
   VERBATIM_PAYLOAD_FIELDS,
 };
-const createPlaybookRuntime: XStatePlaybookRuntimeFactory<
-  XStatePlaybookRuntimeConstruction<PlaybookRuntimeOptions, PlaybookHostCapabilities>, 3
-> = createXStatePlaybookRuntime<PlaybookRuntimeOptions, PlaybookHostCapabilities>(machine, runtimeSpec);
+const createPlaybookRuntime: XStatePlaybookRuntimeFactory<PlaybookRuntimeOptions, 4> =
+  createXStatePlaybookRuntime<PlaybookRuntimeOptions>(machine, runtimeSpec);
 export default createPlaybookRuntime;

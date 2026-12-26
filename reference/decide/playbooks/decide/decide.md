@@ -9,7 +9,79 @@ Roles:
 - Coder
 - Reviewer
 
-When the caller gives a topic, Captain shall relay the complete topic in quotes (`>`) to both roles concurrently and independently with this shared instruction:
+When the caller gives a topic, Captain shall make sure that the folder is in a repository with a commit and keep what the command prints, the commit or the reason for a refusal, as `<base-commit>` (`$`):
+
+> set -eu
+> fail() { printf '%s\n' "$1"; printf '%s\n' "$1" >&2; exit 1; }
+> command -v git >/dev/null || fail 'There is no git program to run, and this work needs Git.'
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> git() { command git -c core.hooksPath=/dev/null "$@"; }
+>
+> # The nearest folder, from this one up, that holds a .git, usable or not.
+> marked() { [ -e "$root/.git" ] || [ -L "$root/.git" ]; }
+> root=$(pwd -P)
+> until marked || [ -z "$root" ]; do root=${root%/*}; done
+>
+> if marked; then
+>   # Git passes by one it cannot use and takes the next one up.
+>   top=$(git rev-parse --show-toplevel) && [ "$top" -ef "${root:-/}" ] ||
+>     fail "Git cannot use the repository at ${root:-/} as the worktree of this folder."
+> elif git rev-parse --git-dir >/dev/null 2>&1; then
+>   fail 'This folder is in a repository without a worktree.'
+> else
+>   entries=$(LC_ALL=C ls -Aq) || fail 'The files of this folder cannot be listed.'
+>   [ -z "$entries" ] ||
+>     fail 'This folder holds files and is in no Git repository, and this work needs one. If this is the folder for the work, run "git init" in it and list in .gitignore what Git is to leave alone, then retry. If it is not, start in the folder of your project.'
+>   # An empty folder: a repository made here takes in nothing that was there before.
+>   git init --quiet --template= || fail 'Git cannot make a repository here.'
+> fi
+> if ! commit=$(git rev-parse -q --verify 'HEAD^{commit}'); then
+>   tree=$(git mktree </dev/null) &&
+>     commit=$(git -c user.useConfigOnly=true commit-tree --no-gpg-sign -m 'Initialize worktree' "$tree") ||
+>     fail 'Git cannot make the first commit. Does it have a name and an email to commit with?'
+>   # The empty old value: only where nothing stands under the branch's name yet.
+>   branch=$(git symbolic-ref HEAD) && git update-ref "$branch" "$commit" '' ||
+>     fail 'HEAD names a commit that Git cannot read.'
+> fi
+> printf %s "$commit"
+
+A refusal parks `decide` as failed. Its report is "The setup of the repository refused.", then a line break, then the reason this refusal printed, `<base-commit>`, unchanged.
+
+Captain shall then observe the folder and keep what the command prints, the observation or the reason for a refusal, as `<observed>` (`$`):
+
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$head"
+> git add --all
+> tree=$(git write-tree)
+> printf %s "$head $tree"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+When the observation succeeds, `<observed>` becomes `<before>`. A refusal keeps no `<before>` and parks `decide` as failed. Its report is "The observation of the folder before the work refused.", then a line break, then the reason this refusal printed, `<observed>`, unchanged.
+
+An answer from Boss reenters the step that asked. An answer, a retry, a correction and a jump keep `<base-commit>` and `<before>`. A new topic given while a question waits restarts both proposals on that topic: it keeps `<base-commit>` and `<before>` and discards the earlier proposals and synthesis. Any other new topic is a new call, which discards both and starts with the setup.
+
+Captain shall then relay the complete topic in quotes (`>`) to both roles concurrently and independently with this shared instruction:
 
 > Original topic: <caller-topic>
 
@@ -24,6 +96,7 @@ Do not change any files.
 Neither role's player shall receive the other role's proposal until both proposals are complete.
 Only a complete design proposal qualifies. A progress report, status update or promise does not.
 A Boss interrupt during proposals shall restart both independently on the same new topic.
+Boss jumps to the proposals together or, once both are complete, to the synthesis alone, and only once `<before>` is kept.
 
 When both proposals are complete, Captain shall prompt Coder with the complete quoted topic and Reviewer proposal:
 
@@ -34,6 +107,7 @@ Choose the simplest design that reliably meets the request, and design nothing b
 If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
 Follow @specs/meta.md and update @specs/map.md when needed.
 Do not change code or implement the design.
+What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted.
 
 Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.
 Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.
@@ -43,24 +117,95 @@ Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer 
 ```
 
 Transitions shall accept either player's reply without a fixed presentation format.
-Captain shall take Coder's `decide`-owned commit from the repository-effect receipt.
 
-After synthesis, Captain shall call `review` once with this ordinary request:
+After the synthesis, and after each correction, Captain shall check that the work is committed and keep what the command prints, the commit or the reason for a refusal, as `<check-result>` (`$`):
+
+> before='<before>'
+>
+> # The folder as it is now, taken as before the work.
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$head"
+> # Unquoted, to split the observation into its two words.
+> set -f
+> set -- $before
+> [ $# = 2 ] && git cat-file -e "$2^{tree}" || fail 'The observation from before the work cannot be read: start the work anew.'
+> # A file that was uncommitted before the work is taken as it is now, also where Git has come to ignore it.
+> git diff-tree -r --no-renames "$1" "$2" >"$tmp/raw"
+> LC_ALL=C sed -n 's/^:[0-7]* \([1-7][0-7]*\) [0-9a-f]* \([0-9a-f]*\) ./\1 \2/p' "$tmp/raw" >"$tmp/entries"
+> git update-index --add --replace --index-info <"$tmp/entries"
+> git add --all
+> tree=$(git write-tree)
+>
+> paths() { git -c core.quotePath=false diff-tree -r --no-renames --name-only "$2" "$3" >"$tmp/raw" && LC_ALL=C sort "$tmp/raw" >"$tmp/$1"; }
+> paths was "$1" "$2"
+> paths since "$2" "$tree"
+> paths open "$head" "$tree"
+> paths made "$1" "$head"
+> # Lost: a file that was uncommitted before the work is not as it was, while HEAD holds of it what it held before the work.
+> LC_ALL=C comm -12 "$tmp/was" "$tmp/since" >"$tmp/changed"
+> LC_ALL=C comm -23 "$tmp/changed" "$tmp/made" >"$tmp/lost"
+> # Left uncommitted: any other file that is uncommitted, unless it was so before the work and is as it was.
+> LC_ALL=C comm -23 "$tmp/was" "$tmp/since" >"$tmp/kept"
+> LC_ALL=C comm -23 "$tmp/open" "$tmp/kept" >"$tmp/rest"
+> LC_ALL=C comm -23 "$tmp/rest" "$tmp/lost" >"$tmp/left"
+> {
+>   LC_ALL=C sed 's/^/Lost: /' "$tmp/lost"
+>   LC_ALL=C sed 's/^/Left uncommitted: /' "$tmp/left"
+>   [ "$1" != "$head" ] || echo 'There is no new commit.'
+>   git merge-base --is-ancestor "$1" "$head" || echo "HEAD does not descend from $1."
+>   [ ! -s "$tmp/lost" ] || echo "A lost file was uncommitted before the work and is not as it was, while HEAD holds of that file what it held before the work. Bring each back from the top folder of the worktree with \"git --literal-pathspecs restore --source=$2 --worktree --\" and the name of the file, written as it is on disk, or commit the file where the work builds on what it held."
+> } >"$tmp/wrong"
+> [ ! -s "$tmp/wrong" ] || fail "$(cat "$tmp/wrong")" "Commit the work on top of $1 and leave nothing of it uncommitted."
+> printf %s "$head"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+The first refusal after a completed synthesis sends Coder back once. Captain shall relay the reason in quotes (`>`) to Coder, with this instruction:
+
+> Reason: <check-result>
+
+```markdown
+The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+```
+
+Apart from a question, this step has one outcome: Coder replied, whatever the reply says. The work is then checked again, and `<coder-output>` stays that of the synthesis. A question suspends for Boss, and the matching answer reenters this step.
+After that correction, every further refusal of the check, on a retry too, parks `decide` as failed. Its report is "The check of the committed work refused it again. Where the reason below is cut, this step's record holds more of it.", then a line break, then the reason this refusal printed, `<check-result>`, unchanged.
+
+After the check passes, Captain shall call `review` once with this ordinary request:
 
 ```markdown
 Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.
 Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.
 
 > Original intent: <caller-topic>
-> Review scope: the `decide`-owned commit <decide-commit> and its resulting repository state.
+> Review scope: the decision in the commits after <base-commit> up to <check-result>, and the resulting repository state.
 > Coder's independent proposal: <coder-proposal>
 > Coder output: <coder-output>
 ```
 
-Captain shall validate the exact `{verdict,evaluatedRevision,reviewerOutput}` assessment, including a full lowercase Git OID and a nonblank report, and route by verdict. Use the synthesis receipt for the owned commit and copy returned evidence verbatim.
+Captain shall validate the exact `{verdict,evaluatedRevision,reviewerOutput}` assessment, including a full lowercase Git OID and a nonblank report, and route by verdict. Take `decideCommit` and `lastDecideCommit` from the passed check, as `<check-result>`, never from Coder's report, and copy returned evidence verbatim.
 
-- `clean` succeeds with `{status:'complete',decideCommit,evaluatedRevision}`.
-- `ready-with-findings` succeeds with `{status:'ready-with-findings',decideCommit,evaluatedRevision,reviewerOutput}`.
+- `clean` succeeds with `{status:'complete',decideCommit,evaluatedRevision}` (`complete milestone: decide`): "Reviewed decision committed", identified by `<evaluated-revision>`.
+- `ready-with-findings` succeeds with `{status:'ready-with-findings',decideCommit,evaluatedRevision,reviewerOutput}` (`complete milestone: decide`): "Decision committed, review findings remain", identified by `<evaluated-revision>`.
 - `blocked` fails with `{status:'review-blocked',lastDecideCommit,assessment}` and the complete assessment.
 
 On authored failure, abort or invalid output, return `{status:'review-failed',lastDecideCommit,reviewStatus,error?}`. Use `aborted` for an abort and `error` otherwise. Include a compact error, omitting it for an abort without one.

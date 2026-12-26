@@ -1,334 +1,176 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-//
-// FSM object artifact compiled from ./review.gears.md by gears2fsm.
-// It declares only the machine, its actor contracts, and typed inputs; the
-// linked runtime supplies the `player` actor implementation.
 import { assign, fromPromise, setup } from 'xstate';
-/** One role-id array per parallel group; REVIEW declares no parallel group. */
 export const concurrentRoleSets = [];
-// ---------------------------------------------------------------------------
-// Machine input, context, events, and output
-// ---------------------------------------------------------------------------
-/** Reviewer rounds REVIEW runs at most: the first and one after each of two Coder dispositions. */
-export const MAX_REVIEW_ROUNDS = 3;
-// ---------------------------------------------------------------------------
-// Prompts and result contracts (verbatim from review.gears.md)
-// ---------------------------------------------------------------------------
-const REVIEW_INSTRUCTIONS = [
-    "Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.",
-    "Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.",
-    "Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.",
-    "Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.",
-    "For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.",
-    "Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.",
-].join('\n');
-const FIRST_REVIEW_PROMPT = [
-    "Begin the review. Read the commit messages in scope for context and rationale.",
-    "",
-    REVIEW_INSTRUCTIONS,
-    "",
-    "> Original request: <caller-input>",
-].join('\n');
-const FIX_FINDINGS_PROMPT = [
-    "Accept or rebut each finding against the request. Rebut any that asks for work beyond it. Fix the root cause of every accepted finding in the simplest reliable way, including other material instances in scope. If fixes keep adding exceptions or patches, replace the design instead. Give concrete evidence for each rebuttal. Keep the resolved scope and every disposition in your report.",
-    "Preserve unrelated existing changes. If a fix requires a decision about Boss's changes, ask one question naming the affected paths and alternatives before acting.",
-    "Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.",
-    "For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.",
-    "If rebutting every finding, leave the repository unchanged and report the supporting evidence.",
-    "",
-    "> Original request: <caller-input>",
-    "> Reviewer findings: <reviewer-output>",
-].join('\n');
-const REVIEW_AFTER_FIX_PROMPT = [
-    "Review the cumulative committed scope, paying particular attention to the latest review-fix commit and its message.",
-    "",
-    REVIEW_INSTRUCTIONS,
-    "",
-    "> Original request: <caller-input>",
-    "> Previous findings: <disposition-findings>",
-    "> Coder output: <coder-output>",
-    "> Latest commit: <latest-commit>",
-].join('\n');
-const REVIEW_AFTER_REJECTION_PROMPT = [
-    "Review the same committed scope with Coder's rebuttals in view.",
-    "",
-    REVIEW_INSTRUCTIONS,
-    "",
-    "> Original request: <caller-input>",
-    "> Previous findings: <disposition-findings>",
-    "> Coder output: <coder-output>",
-].join('\n');
-const COMPLETED_ASSESSMENT = "The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.";
-const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
-const REVIEW_RESULT = {
-    hasFindings: "Reviewer resolved the scope and reported remaining findings without affirmative evidence that every finding permits the stated use. This includes any blocking finding, missing, failed or stale required check evidence (including a pass on uncommitted inputs), unexplained or disputed findings without resolving evidence, and findings with no stated use. " +
-        COMPLETED_ASSESSMENT,
-    readyWithFindings: "Reviewer resolved the scope, accounted for prior findings and affirmed that every remaining finding permits the use stated in the request under its criteria, explaining the action and evidence that would settle each. All required checks have passing evidence at the evaluated revision. " +
-        COMPLETED_ASSESSMENT,
-    noFindings: "Reviewer resolved the scope, affirmatively completed the requested assessment and reported no remaining findings. Every prior finding is settled by evidence and every required check has passing evidence at the evaluated revision. " +
-        COMPLETED_ASSESSMENT,
-    needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-};
-const FIX_FINDINGS_RESULT = {
-    committed: "Coder disposed of every finding and made one new review-fix commit. The commit and disposition record the passing results for changed or previously unproved required checks on the fix inputs and any applicable request reference. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <receipt-owned commit identity>`.",
-    rejectedAll: "Coder rebutted every finding with evidence, changed nothing and made no commit. Output shall include `coderOutput: <verbatim final text>`.",
-    needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-};
-const STATE_DESCRIPTIONS = {
-    ready: 'Waiting for a caller to start a review.',
-    passedWithFindings: "Review complete. The reviewed scope is ready for the stated use with the reported findings.",
-    firstReview: "Reviewer identifies the requested committed scope and evaluates it in the first round.",
-    fixFindings: "Coder accepts or rebuts each of Reviewer's findings and commits any accepted fixes.",
-    reviewAfterFix: "Reviewer runs the next review round over the cumulative committed scope after a review-fix commit.",
-    reviewAfterRejection: "Reviewer runs the next review round after Coder rebutted every finding without a commit.",
-    awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
-    failed: 'REVIEW parked after a failure and waits for Boss to restart or resume it.',
-    done: "Review complete. No findings remain at the evaluated revision.",
-    unsettled: "Review complete after three rounds. Remaining findings block readiness at the evaluated revision.",
-};
-const RESUME_METADATA = {
-    firstReview: { sourceItem: 'REVIEW-1', role: 'reviewer' },
-    fixFindings: { sourceItem: 'REVIEW-2', role: 'coder' },
-    reviewAfterFix: { sourceItem: 'REVIEW-3', role: 'reviewer' },
-    reviewAfterRejection: { sourceItem: 'REVIEW-4', role: 'reviewer' },
-};
-// ---------------------------------------------------------------------------
-// Structural helpers
-// ---------------------------------------------------------------------------
-const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
-const isFullGitOid = (value) => typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
-const doneOutputOf = (event) => isRecord(event) ? event.output : undefined;
-const actorErrorOf = (event) => isRecord(event) ? event.error : undefined;
-/** Narrows a player done event to the declared player output contract. */
-function playerOutputOf(event) {
-    const output = doneOutputOf(event);
-    if (!isRecord(output))
+const THIRD_ROUND = 3;
+function isNonblank(value) {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+function closedOutput(event, keys) {
+    if (typeof event !== 'object' || event === null)
         return undefined;
-    switch (output.guard) {
-        case 'hasFindings':
-        case 'readyWithFindings':
-        case 'noFindings':
-            return isNonEmptyString(output.reviewerOutput) && isFullGitOid(output.evaluatedRevision)
-                ? {
-                    guard: output.guard,
-                    reviewerOutput: output.reviewerOutput,
-                    evaluatedRevision: output.evaluatedRevision,
-                }
-                : undefined;
-        case 'committed':
-            return isNonEmptyString(output.coderOutput) &&
-                isFullGitOid(output.latestCommit)
-                ? {
-                    guard: 'committed',
-                    coderOutput: output.coderOutput,
-                    latestCommit: output.latestCommit,
-                }
-                : undefined;
-        case 'rejectedAll':
-            return isNonEmptyString(output.coderOutput)
-                ? { guard: 'rejectedAll', coderOutput: output.coderOutput }
-                : undefined;
-        case 'needsBossReply':
-            return isNonEmptyString(output.question)
-                ? { guard: 'needsBossReply', question: output.question }
-                : undefined;
-        default:
+    const output = event.output;
+    if (typeof output !== 'object' || output === null || Array.isArray(output))
+        return undefined;
+    const prototype = Object.getPrototypeOf(output);
+    if (prototype !== Object.prototype && prototype !== null)
+        return undefined;
+    const own = Reflect.ownKeys(output);
+    if (own.length !== keys.length)
+        return undefined;
+    for (const key of keys) {
+        const descriptor = Object.getOwnPropertyDescriptor(output, key);
+        if (!descriptor?.enumerable || !('value' in descriptor))
             return undefined;
     }
+    return output;
 }
-/** Normalizes any thrown or malformed value to a JSON-safe error record. */
-function errorRecord(value) {
-    if (value instanceof Error) {
-        return {
-            name: value.name || 'Error',
-            message: value.message,
-            ...(typeof value.stack === 'string' ? { stack: value.stack } : {}),
-        };
+function scriptOutput(event) {
+    const output = closedOutput(event, ['guard', 'exitStatus', 'stdout']);
+    if (!output)
+        return undefined;
+    const { guard, exitStatus, stdout } = output;
+    if (typeof stdout !== 'string')
+        return undefined;
+    if (typeof exitStatus !== 'number' || !Number.isInteger(exitStatus) || exitStatus < 0)
+        return undefined;
+    if ((guard === 'read' || guard === 'passed') && !isRevision(stdout))
+        return undefined;
+    if (guard === 'read' || guard === 'observed' || guard === 'passed') {
+        return exitStatus === 0 ? { guard, exitStatus, stdout } : undefined;
     }
-    if (isRecord(value) && typeof value.message === 'string') {
-        return {
-            name: isNonEmptyString(value.name) ? value.name : 'Error',
-            message: value.message,
-        };
-    }
-    return { name: 'Error', message: String(value) };
-}
-const acceptsOutcome = (outcome) => ({ event }) => playerOutputOf(event)?.guard === outcome;
-/** The round in progress; a context from before the bound counts as the first. */
-const roundOf = (context) => context.round ?? 1;
-function findingsAtBound(outcome, atBound) {
-    return ({ context, event }) => playerOutputOf(event)?.guard === outcome &&
-        (roundOf(context) >= MAX_REVIEW_ROUNDS) === atBound;
-}
-// The entry guard validates the text the current event supplies, before the
-// entry action copies it into context.
-const validStartReview = ({ event }) => event.type === 'START_REVIEW' && isNonEmptyString(event.callerInput);
-const repliesToPendingQuestion = ({ context, event }) => event.type === 'BOSS_REPLY' &&
-    context.pendingBossQuestion !== undefined &&
-    (event.questionId === undefined ||
-        event.questionId === context.pendingBossQuestion.questionId);
-const emptyBossReply = (args) => repliesToPendingQuestion(args) &&
-    args.event.type === 'BOSS_REPLY' &&
-    !isNonEmptyString(args.event.answer);
-function findingsForLaterReviewer(context, stateId) {
-    if (context.dispositionFindings !== undefined)
-        return context.dispositionFindings;
-    // Older parked waits kept their invocation's findings in reviewerOutput.
-    // Use that slot only to continue the same wait with its answer.
-    const matchesDisposition = stateId === 'reviewAfterFix'
-        ? context.coderOutcome === 'committed' && isFullGitOid(context.latestCommit)
-        : context.coderOutcome === 'rejectedAll';
-    if (context.pendingBossQuestion?.resumeStateId === stateId && context.bossReply !== undefined &&
-        matchesDisposition && isNonEmptyString(context.coderOutput)) {
-        return context.reviewerOutput;
+    if (guard === 'failed' || guard === 'refused') {
+        return exitStatus > 0 ? { guard, exitStatus, stdout } : undefined;
     }
     return undefined;
 }
-/** Typed context each jumpable working leaf needs to be entered safely. */
-const INTERRUPT_PRECONDITIONS = {
-    firstReview: (context) => isNonEmptyString(context.callerInput),
-    fixFindings: (context) => roundOf(context) < MAX_REVIEW_ROUNDS &&
-        isNonEmptyString(context.callerInput) &&
-        isNonEmptyString(context.assessment?.reviewerOutput ??
-            (roundOf(context) === 1 && context.coderOutcome === undefined
-                ? context.reviewerOutput : undefined)),
-    reviewAfterFix: (context) => isNonEmptyString(context.callerInput) &&
-        context.coderOutcome === 'committed' &&
-        isFullGitOid(context.latestCommit) &&
-        isNonEmptyString(context.dispositionFindings) &&
-        isNonEmptyString(context.coderOutput),
-    reviewAfterRejection: (context) => isNonEmptyString(context.callerInput) &&
-        context.coderOutcome === 'rejectedAll' &&
-        isNonEmptyString(context.dispositionFindings) &&
-        isNonEmptyString(context.coderOutput),
-};
-// ---------------------------------------------------------------------------
-// Transition helpers
-// ---------------------------------------------------------------------------
-/** One guarded root transition per jumpable state. */
-function bossInterrupts(ids) {
-    return ids.map((id) => ({
-        guard: ({ context, event }) => event.type === 'BOSS_INTERRUPT' &&
-            event.targetId === id &&
-            INTERRUPT_PRECONDITIONS[id](context),
-        target: `#${id}`,
-        reenter: true,
-        actions: 'resetForInterrupt',
-    }));
+function assessmentOutput(event) {
+    const output = closedOutput(event, ['guard', 'reviewerOutput']);
+    if (!output)
+        return undefined;
+    const { guard, reviewerOutput } = output;
+    if (guard !== 'noFindings' && guard !== 'readyWithFindings' && guard !== 'hasFindings')
+        return undefined;
+    return isNonblank(reviewerOutput) ? { guard, reviewerOutput } : undefined;
 }
-/** One guarded `BOSS_REPLY` resume transition per suspended working leaf. */
-function resumableStates(ids) {
-    return ids.map((id) => ({
-        guard: (args) => repliesToPendingQuestion(args) &&
-            args.event.type === 'BOSS_REPLY' &&
-            isNonEmptyString(args.event.answer) &&
-            args.context.pendingBossQuestion?.resumeStateId === id,
-        target: `#${id}`,
-        reenter: true,
-        actions: 'rememberBossReply',
-    }));
+function dispositionOutput(event) {
+    const output = closedOutput(event, ['guard', 'coderOutput']);
+    if (!output)
+        return undefined;
+    const { guard, coderOutput } = output;
+    if (guard !== 'committed' && guard !== 'rejectedAll')
+        return undefined;
+    return isNonblank(coderOutput) ? { guard, coderOutput } : undefined;
 }
-const bossReplyFields = (context) => ({
-    ...(context.pendingBossQuestion !== undefined
-        ? { pendingBossQuestion: context.pendingBossQuestion }
-        : {}),
-    ...(context.bossReply !== undefined ? { bossReply: context.bossReply } : {}),
-});
-const acceptedOutcome = (source, target, outcome) => ({
-    type: 'playbook.acceptedOutcome',
-    params: { source, target, acceptedOutcome: outcome },
-});
-const VERDICTS = {
-    hasFindings: 'blocked',
-    readyWithFindings: 'ready-with-findings',
-    noFindings: 'clean',
+function questionOutput(event) {
+    const output = closedOutput(event, ['guard', 'question']);
+    if (!output || output.guard !== 'needsBossReply')
+        return undefined;
+    return isNonblank(output.question) ? output.question : undefined;
+}
+function normalizeError(event) {
+    const error = typeof event === 'object' && event !== null ? event.error : undefined;
+    if (error instanceof Error) {
+        return typeof error.stack === 'string'
+            ? { name: error.name, message: error.message, stack: error.stack }
+            : { name: error.name, message: error.message };
+    }
+    return { name: 'Error', message: typeof error === 'string' ? error : 'The invoked actor failed.' };
+}
+function isRevision(value) {
+    return typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
+}
+function dueReview(context) {
+    if (!isNonblank(context.callerInput))
+        return undefined;
+    if (context.dispositionKind === undefined)
+        return context.round === 1 ? 'firstReview' : undefined;
+    if (context.round !== 2 && context.round !== THIRD_ROUND)
+        return undefined;
+    if (typeof context.dispositionFindings !== 'string' || typeof context.coderOutput !== 'string')
+        return undefined;
+    if (context.dispositionKind === 'committed')
+        return 'fixReview';
+    return context.dispositionKind === 'rejectedAll' ? 'rebuttalReview' : undefined;
+}
+const questionSources = {
+    firstReview: 'review-1',
+    fixReview: 'review-3',
+    rebuttalReview: 'review-4',
+    disposition: 'review-2',
+    correction: 'review-31',
 };
-const reviewerArm = (source, target, outcome, guard) => ({
-    guard,
-    target: `#${target}`,
-    actions: [
-        acceptedOutcome(source, target, outcome),
-        'rememberAssessment',
-        'clearBossReplyContext',
-    ],
-});
-const suspendArm = (source) => ({
-    guard: 'acceptNeedsBossReply',
-    target: '#awaitBossReply',
-    actions: [
-        acceptedOutcome(source, 'awaitBossReply', 'needsBossReply'),
-        { type: 'setPendingBossQuestion', params: { resumeStateId: source } },
-    ],
-});
-const malformedPlayerOutputArm = {
-    target: '#failed',
-    actions: ['rememberMalformedPlayerOutput', 'clearBossReplyContext'],
-};
-const playerOnError = {
-    target: '#failed',
-    actions: ['rememberActorError', 'clearBossReplyContext'],
-};
-const startReviewArm = {
-    guard: 'validStartReview',
-    target: '#firstReview',
-    actions: 'startReview',
-};
-const meta = (stateId, role) => ({
-    playbook: {
-        stateId,
-        description: STATE_DESCRIPTIONS[stateId],
-        ...(role === undefined ? {} : { role }),
-    },
-});
-const finalMeta = (stateId) => ({
-    playbook: {
-        stateId,
-        description: STATE_DESCRIPTIONS[stateId],
-        terminal: 'success',
-    },
-});
-// ---------------------------------------------------------------------------
-// Machine
-// ---------------------------------------------------------------------------
-const clearAssessment = {
-    assessment: undefined,
-    reviewerOutput: undefined,
-    evaluatedRevision: undefined,
-    verdict: undefined,
-};
-function newReview(callerInput) {
+function canEnter(context, targetId) {
+    if (targetId === 'correction') {
+        return typeof context.checkResult === 'string' && typeof context.before === 'string' &&
+            context.correctionSent === true && dueReview(context) === 'fixReview';
+    }
+    if (targetId !== 'disposition' && context.before !== undefined)
+        return false;
+    if (targetId === 'firstReview') {
+        return isNonblank(context.callerInput) && isRevision(context.evaluatedRevision);
+    }
+    if (targetId === 'fixReview' || targetId === 'rebuttalReview') {
+        return isRevision(context.evaluatedRevision) && dueReview(context) === targetId;
+    }
+    if (targetId === 'disposition') {
+        return (isNonblank(context.callerInput) &&
+            typeof context.before === 'string' &&
+            typeof context.reviewerOutput === 'string' &&
+            context.findingsRound === context.round &&
+            (context.round === 1 || context.round === 2));
+    }
+    return false;
+}
+function freshContext(callerInput) {
     return {
-        ...clearAssessment,
         callerInput,
         round: 1,
-        dispositionFindings: undefined,
+        evaluatedRevision: undefined,
+        observed: undefined,
+        before: undefined,
+        checkResult: undefined,
+        reviewerOutput: undefined,
+        findingsRound: undefined,
         coderOutput: undefined,
-        latestCommit: undefined,
-        coderOutcome: undefined,
-        lastError: undefined,
+        dispositionFindings: undefined,
+        dispositionKind: undefined,
+        correctionSent: false,
+        verdict: undefined,
+        failureReport: undefined,
         pendingBossQuestion: undefined,
         bossReply: undefined,
+        lastError: undefined,
     };
 }
-function reviewerTransitions(state) {
-    const findings = state === 'firstReview' ? [
-        reviewerArm(state, 'fixFindings', 'hasFindings', 'acceptHasFindings'),
-        reviewerArm(state, 'fixFindings', 'readyWithFindings', 'acceptReady'),
-    ] : [
-        reviewerArm(state, 'fixFindings', 'hasFindings', 'acceptHasFindingsBeforeBound'),
-        reviewerArm(state, 'unsettled', 'hasFindings', 'acceptHasFindingsAtBound'),
-        reviewerArm(state, 'fixFindings', 'readyWithFindings', 'acceptReadyBeforeBound'),
-        reviewerArm(state, 'passedWithFindings', 'readyWithFindings', 'acceptReadyAtBound'),
-    ];
-    return [
-        ...findings,
-        reviewerArm(state, 'done', 'noFindings', 'acceptNoFindings'),
-        suspendArm(state),
-        malformedPlayerOutputArm,
-    ];
+function terminalOutput(context) {
+    const { verdict, evaluatedRevision, reviewerOutput } = context;
+    if (verdict === undefined || typeof evaluatedRevision !== 'string' || typeof reviewerOutput !== 'string') {
+        throw new Error('review reached a terminal without an accepted assessment');
+    }
+    return { verdict, evaluatedRevision, reviewerOutput };
 }
+function bossInterrupts(ids) {
+    return ids.map((targetId) => ({
+        guard: { type: 'canInterruptTo', params: { targetId } },
+        target: `#${targetId}`,
+        reenter: true,
+        actions: [{ type: 'prepareJump', params: { targetId } }],
+    }));
+}
+function resumableStates(ids) {
+    return ids.map((stateId) => ({
+        guard: { type: 'canResume', params: { stateId } },
+        target: `#${stateId}`,
+        reenter: true,
+        actions: [{ type: 'recordBossReply' }],
+    }));
+}
+const entryTask = {
+    guard: 'entryHasRequest',
+    target: '#readHead',
+    actions: 'startReview',
+};
 export const reviewMachine = setup({
     types: {
         context: {},
@@ -340,297 +182,866 @@ export const reviewMachine = setup({
         player: fromPromise(async () => {
             throw new Error('player actor must be provided by the runner');
         }),
-    },
-    actions: {
-        'playbook.acceptedOutcome': (_args, _params) => undefined,
-        startReview: assign(({ event }) => event.type === 'START_REVIEW' ? newReview(event.callerInput) : {}),
-        resetForInterrupt: assign(({ context, event }) => {
-            if (event.type !== 'BOSS_INTERRUPT')
-                return {};
-            if (event.targetId === 'firstReview' && context.callerInput !== undefined) {
-                return newReview(context.callerInput);
-            }
-            return {
-                ...(event.targetId === 'fixFindings' ? {} : clearAssessment),
-                lastError: undefined,
-                pendingBossQuestion: undefined,
-                bossReply: undefined,
-            };
-        }),
-        rememberAssessment: assign(({ event }) => {
-            const output = playerOutputOf(event);
-            if (output?.guard !== 'hasFindings' && output?.guard !== 'readyWithFindings' &&
-                output?.guard !== 'noFindings')
-                return {};
-            return {
-                ...clearAssessment,
-                assessment: {
-                    verdict: VERDICTS[output.guard],
-                    reviewerOutput: output.reviewerOutput,
-                    evaluatedRevision: output.evaluatedRevision,
-                },
-                lastError: undefined,
-            };
-        }),
-        rememberCoderDisposition: assign(({ context, event }) => {
-            const output = playerOutputOf(event);
-            if (output?.guard !== 'committed' && output?.guard !== 'rejectedAll')
-                return {};
-            return {
-                ...clearAssessment,
-                dispositionFindings: context.assessment?.reviewerOutput ?? context.reviewerOutput,
-                coderOutput: output.coderOutput,
-                latestCommit: output.guard === 'committed' ? output.latestCommit : undefined,
-                coderOutcome: output.guard,
-                round: roundOf(context) + 1,
-                lastError: undefined,
-            };
-        }),
-        setPendingBossQuestion: assign(({ event }, params) => {
-            const output = playerOutputOf(event);
-            if (output?.guard !== 'needsBossReply')
-                return {};
-            const metadata = RESUME_METADATA[params.resumeStateId];
-            const pendingBossQuestion = {
-                questionId: params.resumeStateId,
-                resumeStateId: params.resumeStateId,
-                sourceItem: metadata.sourceItem,
-                asker: { kind: 'role', roleId: metadata.role },
-                question: output.question,
-            };
-            return { pendingBossQuestion, bossReply: undefined, lastError: undefined };
-        }),
-        rememberBossReply: assign(({ event }) => event.type === 'BOSS_REPLY' ? { bossReply: event.answer } : {}),
-        clearBossReplyContext: assign({
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        }),
-        rememberActorError: assign(({ event }) => ({
-            lastError: errorRecord(actorErrorOf(event)),
-        })),
-        rememberMalformedPlayerOutput: assign(({ event }) => {
-            const output = doneOutputOf(event);
-            return {
-                lastError: {
-                    name: 'MalformedPlayerOutput',
-                    message: isRecord(output) && output.guard === 'needsBossReply'
-                        ? 'Player output declared needsBossReply without a question.'
-                        : 'Player output did not match an outcome declared for the working state.',
-                },
-            };
-        }),
-        rememberMalformedBossReply: assign({
-            lastError: {
-                name: 'MalformedBossReply',
-                message: 'BOSS_REPLY carried an empty answer.',
-            },
+        script: fromPromise(async () => {
+            throw new Error('script actor must be provided by the runner');
         }),
     },
     guards: {
-        acceptHasFindings: acceptsOutcome('hasFindings'),
-        acceptReady: acceptsOutcome('readyWithFindings'),
-        acceptHasFindingsBeforeBound: findingsAtBound('hasFindings', false),
-        acceptHasFindingsAtBound: findingsAtBound('hasFindings', true),
-        acceptReadyBeforeBound: findingsAtBound('readyWithFindings', false),
-        acceptReadyAtBound: findingsAtBound('readyWithFindings', true),
-        acceptNoFindings: acceptsOutcome('noFindings'),
-        acceptCommitted: acceptsOutcome('committed'),
-        acceptRejectedAll: acceptsOutcome('rejectedAll'),
-        acceptNeedsBossReply: acceptsOutcome('needsBossReply'),
-        validStartReview,
-        emptyBossReply,
+        entryHasRequest: ({ context, event }) => event.type === 'BOSS_TASK' &&
+            (event.callerInput === undefined ? isNonblank(context.callerInput) : isNonblank(event.callerInput)),
+        headRead: ({ context, event }, params) => scriptOutput(event)?.guard === 'read' && dueReview(context) === params.due,
+        scriptExitedNonzero: ({ event }, params) => scriptOutput(event)?.guard === params.guard,
+        folderObserved: ({ context, event }) => scriptOutput(event)?.guard === 'observed' &&
+            isNonblank(context.callerInput) &&
+            typeof context.reviewerOutput === 'string' &&
+            context.findingsRound === context.round &&
+            context.round < THIRD_ROUND,
+        fixPassed: ({ context, event }) => scriptOutput(event)?.guard === 'passed' && dueReview(context) === 'fixReview' &&
+            typeof context.before === 'string',
+        fixRefused: ({ context, event }, params) => scriptOutput(event)?.guard === 'refused' && context.correctionSent === params.correctionSent,
+        reviewerOutcome: ({ context, event }, params) => {
+            if (assessmentOutput(event)?.guard !== params.guard)
+                return false;
+            if (!isRevision(context.evaluatedRevision))
+                return false;
+            if (!Number.isInteger(context.round) || context.round < 1 || context.round > THIRD_ROUND)
+                return false;
+            if (params.bound === 'before')
+                return context.round < THIRD_ROUND;
+            if (params.bound === 'at')
+                return context.round === THIRD_ROUND;
+            return true;
+        },
+        coderDisposed: ({ context, event }, params) => dispositionOutput(event)?.guard === params.guard &&
+            canEnter(context, 'disposition') &&
+            (params.guard === 'committed' || isRevision(context.evaluatedRevision)),
+        coderReplied: ({ context, event }) => closedOutput(event, ['guard'])?.guard === 'replied' && typeof context.before === 'string',
+        asksBoss: ({ event }) => questionOutput(event) !== undefined,
+        canInterruptTo: ({ context, event }, params) => event.type === 'BOSS_INTERRUPT' && event.targetId === params.targetId && canEnter(context, params.targetId),
+        canResume: ({ context, event }, params) => event.type === 'BOSS_REPLY' &&
+            isNonblank(event.answer) &&
+            canEnter(context, params.stateId) &&
+            context.pendingBossQuestion?.questionId === params.stateId &&
+            context.pendingBossQuestion.sourceItem === questionSources[params.stateId] &&
+            context.pendingBossQuestion.asker?.kind === 'role' &&
+            context.pendingBossQuestion.asker.roleId ===
+                (params.stateId === 'disposition' || params.stateId === 'correction' ? 'coder' : 'reviewer') &&
+            isNonblank(context.pendingBossQuestion.question) &&
+            context.pendingBossQuestion.resumeStateId === params.stateId &&
+            (event.questionId === undefined || event.questionId === context.pendingBossQuestion.questionId),
+        replyMatches: ({ context, event }) => event.type === 'BOSS_REPLY' &&
+            (event.questionId === undefined || event.questionId === context.pendingBossQuestion?.questionId),
+        replyIsBlank: ({ event }) => event.type === 'BOSS_REPLY' && !isNonblank(event.answer),
+    },
+    actions: {
+        'playbook.acceptedOutcome': (_args, _params) => undefined,
+        startReview: assign(({ context, event }) => freshContext(event.type === 'BOSS_TASK' && event.callerInput !== undefined ? event.callerInput : context.callerInput)),
+        prepareJump: assign(({ context }, params) => params.targetId === 'firstReview'
+            ? { ...freshContext(context.callerInput), evaluatedRevision: context.evaluatedRevision, before: context.before }
+            : {
+                observed: context.before === undefined ? undefined : context.observed,
+                verdict: undefined,
+                failureReport: undefined,
+                pendingBossQuestion: undefined,
+                bossReply: undefined,
+                lastError: undefined,
+            }),
+        discardBefore: assign({ observed: undefined, before: undefined }),
+        keepEvaluatedRevision: assign(({ context, event }) => {
+            const output = scriptOutput(event);
+            return { evaluatedRevision: output ? output.stdout : context.evaluatedRevision };
+        }),
+        keepObservation: assign(({ event }) => {
+            const output = scriptOutput(event);
+            return {
+                observed: output?.stdout,
+                before: output?.guard === 'observed' ? output.stdout : undefined,
+            };
+        }),
+        keepCheckResult: assign(({ context, event }) => {
+            const output = scriptOutput(event);
+            return { checkResult: output ? output.stdout : context.checkResult };
+        }),
+        keepRefusalForCorrection: assign(({ context, event }) => {
+            const output = scriptOutput(event);
+            return { checkResult: output ? output.stdout : context.checkResult, correctionSent: true };
+        }),
+        acceptAssessment: assign(({ context, event }, params) => {
+            const output = assessmentOutput(event);
+            return {
+                reviewerOutput: output ? output.reviewerOutput : context.reviewerOutput,
+                findingsRound: undefined,
+                verdict: params.verdict,
+            };
+        }),
+        acceptFindings: assign(({ context, event }) => {
+            const output = assessmentOutput(event);
+            return {
+                reviewerOutput: output ? output.reviewerOutput : context.reviewerOutput,
+                findingsRound: context.round,
+                verdict: undefined,
+            };
+        }),
+        acceptDisposition: assign(({ context, event }, params) => {
+            const output = dispositionOutput(event);
+            return {
+                coderOutput: output ? output.coderOutput : context.coderOutput,
+                dispositionFindings: context.reviewerOutput,
+                dispositionKind: params.kind,
+                round: context.round + 1,
+                correctionSent: false,
+                checkResult: undefined,
+            };
+        }),
+        setPendingBossQuestion: assign(({ event }, params) => {
+            const question = questionOutput(event);
+            return {
+                pendingBossQuestion: question === undefined
+                    ? undefined
+                    : {
+                        questionId: params.stateId,
+                        resumeStateId: params.stateId,
+                        sourceItem: params.sourceItem,
+                        asker: { kind: 'role', roleId: params.roleId },
+                        question,
+                    },
+                bossReply: undefined,
+            };
+        }),
+        recordBossReply: assign(({ context, event }) => ({
+            bossReply: event.type === 'BOSS_REPLY' ? event.answer : context.bossReply,
+        })),
+        clearBossReplyContext: assign({ pendingBossQuestion: undefined, bossReply: undefined }),
+        rememberActorError: assign(({ event }) => ({ lastError: normalizeError(event) })),
+        rememberMalformedOutput: assign((_args, params) => ({
+            lastError: { name: 'MalformedOutput', message: `State ${params.stateId} received output outside its result contract.` },
+        })),
+        rememberBlankReply: assign({
+            lastError: { name: 'MalformedBossReply', message: 'BOSS_REPLY carried an empty answer.' },
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        }),
+        reportFailure: assign((_args, params) => ({
+            failureReport: params.report,
+            lastError: { name: 'ReviewFailure', message: params.report },
+        })),
     },
 }).createMachine({
     id: 'review',
+    description: 'Reviewer rounds over the requested committed scope, with Coder dispositions between them.',
+    context: ({ input }) => freshContext(input?.callerInput),
     initial: 'ready',
-    context: {},
-    output: ({ context }) => {
-        const { verdict, evaluatedRevision, reviewerOutput } = context.assessment ?? {};
-        if (verdict === undefined || !isFullGitOid(evaluatedRevision) || !isNonEmptyString(reviewerOutput)) {
-            throw new Error('REVIEW finished without a complete receipt-backed assessment');
-        }
-        return { verdict, evaluatedRevision, reviewerOutput };
-    },
+    output: ({ context }) => terminalOutput(context),
     on: {
-        BOSS_INTERRUPT: bossInterrupts([
-            'firstReview',
-            'fixFindings',
-            'reviewAfterFix',
-            'reviewAfterRejection',
-        ]),
+        BOSS_INTERRUPT: bossInterrupts(['firstReview', 'fixReview', 'rebuttalReview', 'disposition']),
     },
     states: {
         ready: {
             id: 'ready',
-            tags: 'playbook.parked',
-            description: STATE_DESCRIPTIONS.ready,
-            meta: meta('ready'),
-            on: {
-                START_REVIEW: startReviewArm,
+            description: 'Waiting for a review request.',
+            tags: ['playbook.parked'],
+            meta: { playbook: { stateId: 'ready', description: 'Waiting for a review request.' } },
+            on: { BOSS_TASK: entryTask },
+        },
+        readHead: {
+            id: 'readHead',
+            description: "Captain reads the commit at HEAD for the Reviewer round that is due.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'readHead', description: "Captain reads the commit at HEAD for the Reviewer round that is due." } },
+            invoke: {
+                src: 'script',
+                input: () => ({
+                    stateId: 'readHead',
+                    sourceItem: 'review-28',
+                    command: [
+                        "# The repository is the one this folder is in, whatever the environment names.",
+                        "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+                        "commit=$(git rev-parse -q --verify 'HEAD^{commit}') ||",
+                        "  { echo 'Git can read no commit at HEAD: this work needs one.' >&2; exit 1; }",
+                        "printf %s \"$commit\"",
+                    ].join('\n'),
+                    values: {},
+                    result: {
+                        read: "The command exited with status zero. Output shall include `evaluatedRevision: <standard output>`.",
+                        failed: "The command exited with a nonzero status.",
+                    },
+                    keepStdout: true,
+                }),
+                onDone: [
+                    {
+                        guard: { type: 'headRead', params: { due: 'firstReview' } },
+                        target: 'firstReview',
+                        actions: [
+                            'keepEvaluatedRevision',
+                        ],
+                    },
+                    {
+                        guard: { type: 'scriptExitedNonzero', params: { guard: 'failed' } },
+                        target: 'failed',
+                        actions: [
+                            { type: 'reportFailure', params: { report: "Git can read no commit at HEAD in this folder, and this work needs one. Make a commit, or start in the folder of your repository, then retry." } },
+                        ],
+                    },
+                    { target: 'failed', actions: { type: 'rememberMalformedOutput', params: { stateId: 'readHead' } } },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
             },
         },
         firstReview: {
             id: 'firstReview',
-            tags: 'playbook.busy',
-            description: STATE_DESCRIPTIONS.firstReview,
-            meta: { playbook: { ...meta('firstReview', 'reviewer').playbook, result: REVIEW_RESULT } },
+            description: "Reviewer assesses the requested committed scope in the first round.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'firstReview', description: "Reviewer assesses the requested committed scope in the first round.", role: 'reviewer' } },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
                     stateId: 'firstReview',
                     role: 'reviewer',
-                    sourceItem: 'REVIEW-1',
-                    prompt: FIRST_REVIEW_PROMPT,
-                    result: REVIEW_RESULT,
+                    sourceItem: 'review-1',
+                    prompt: [
+                        "Begin the review. Read the commit messages in scope for context and rationale.",
+                        "",
+                        "The evaluated revision is the commit on the `Commit under review` line. Review the committed scope as it stands at that commit, whatever HEAD has become.",
+                        "Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.",
+                        "Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.",
+                        "Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.",
+                        "Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.",
+                        "For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.",
+                        "Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.",
+                        "",
+                        "> Original request: <caller-input>",
+                        "> Commit under review: <evaluated-revision>",
+                    ].join('\n'),
+                    result: {
+                        noFindings: "Reviewer reported a complete assessment with every finding settled and passing evidence for all required checks. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        readyWithFindings: "Reviewer reported a complete assessment affirming that every remaining finding permits the stated use and explaining what would settle each. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        hasFindings: "Reviewer reported any other completed assessment with remaining findings. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
+                    },
                     callerInput: context.callerInput,
-                    ...bossReplyFields(context),
-                }),
-                onDone: reviewerTransitions('firstReview'),
-                onError: playerOnError,
-            },
-        },
-        fixFindings: {
-            id: 'fixFindings',
-            tags: 'playbook.busy',
-            description: STATE_DESCRIPTIONS.fixFindings,
-            meta: meta('fixFindings', 'coder'),
-            invoke: {
-                src: 'player',
-                input: ({ context }) => ({
-                    stateId: 'fixFindings',
-                    role: 'coder',
-                    sourceItem: 'REVIEW-2',
-                    prompt: FIX_FINDINGS_PROMPT,
-                    result: FIX_FINDINGS_RESULT,
-                    callerInput: context.callerInput,
-                    reviewerOutput: context.assessment?.reviewerOutput ?? context.reviewerOutput,
-                    ...bossReplyFields(context),
+                    evaluatedRevision: context.evaluatedRevision,
+                    ...(context.pendingBossQuestion === undefined ? {} : { pendingBossQuestion: context.pendingBossQuestion }),
+                    ...(context.bossReply === undefined ? {} : { bossReply: context.bossReply }),
                 }),
                 onDone: [
                     {
-                        guard: 'acceptCommitted',
-                        target: '#reviewAfterFix',
+                        guard: { type: 'reviewerOutcome', params: { guard: 'noFindings', bound: 'any' } },
+                        target: 'done',
                         actions: [
-                            acceptedOutcome('fixFindings', 'reviewAfterFix', 'committed'),
-                            'rememberCoderDisposition',
+                            { type: 'playbook.acceptedOutcome', params: { source: 'firstReview', target: 'done', acceptedOutcome: 'noFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'clean' } },
                             'clearBossReplyContext',
                         ],
                     },
                     {
-                        guard: 'acceptRejectedAll',
-                        target: '#reviewAfterRejection',
+                        guard: { type: 'reviewerOutcome', params: { guard: 'readyWithFindings', bound: 'before' } },
+                        target: 'observeFolder',
                         actions: [
-                            acceptedOutcome('fixFindings', 'reviewAfterRejection', 'rejectedAll'),
-                            'rememberCoderDisposition',
+                            { type: 'playbook.acceptedOutcome', params: { source: 'firstReview', target: 'observeFolder', acceptedOutcome: 'readyWithFindings' } },
+                            { type: 'acceptFindings' },
                             'clearBossReplyContext',
                         ],
                     },
-                    suspendArm('fixFindings'),
-                    malformedPlayerOutputArm,
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'readyWithFindings', bound: 'at' } },
+                        target: 'passedWithFindings',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'firstReview', target: 'passedWithFindings', acceptedOutcome: 'readyWithFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'ready-with-findings' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'hasFindings', bound: 'before' } },
+                        target: 'observeFolder',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'firstReview', target: 'observeFolder', acceptedOutcome: 'hasFindings' } },
+                            { type: 'acceptFindings' },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'hasFindings', bound: 'at' } },
+                        target: 'unsettled',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'firstReview', target: 'unsettled', acceptedOutcome: 'hasFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'blocked' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'firstReview', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' } },
+                            { type: 'setPendingBossQuestion', params: { stateId: 'firstReview', sourceItem: 'review-1', roleId: 'reviewer' } },
+                        ],
+                    },
+                    { target: 'failed', actions: [{ type: 'rememberMalformedOutput', params: { stateId: 'firstReview' } }, 'clearBossReplyContext'] },
                 ],
-                onError: playerOnError,
+                onError: { target: 'failed', actions: ['rememberActorError', 'clearBossReplyContext'] },
             },
         },
-        reviewAfterFix: {
-            id: 'reviewAfterFix',
-            tags: 'playbook.busy',
-            description: STATE_DESCRIPTIONS.reviewAfterFix,
-            meta: { playbook: { ...meta('reviewAfterFix', 'reviewer').playbook, result: REVIEW_RESULT } },
+        fixReview: {
+            id: 'fixReview',
+            description: "Reviewer assesses the cumulative committed scope after a review-fix commit.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'fixReview', description: "Reviewer assesses the cumulative committed scope after a review-fix commit.", role: 'reviewer' } },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
-                    stateId: 'reviewAfterFix',
+                    stateId: 'fixReview',
                     role: 'reviewer',
-                    sourceItem: 'REVIEW-3',
-                    prompt: REVIEW_AFTER_FIX_PROMPT,
-                    result: REVIEW_RESULT,
-                    dispositionFindings: findingsForLaterReviewer(context, 'reviewAfterFix'),
+                    sourceItem: 'review-3',
+                    prompt: [
+                        "Review the cumulative committed scope, paying particular attention to the latest review-fix commit and its message.",
+                        "",
+                        "The evaluated revision is the commit on the `Commit under review` line. Review the committed scope as it stands at that commit, whatever HEAD has become.",
+                        "Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.",
+                        "Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.",
+                        "Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.",
+                        "Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.",
+                        "For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.",
+                        "Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.",
+                        "",
+                        "> Original request: <caller-input>",
+                        "> Commit under review: <evaluated-revision>",
+                        "",
+                        "> Previous findings: <disposition-findings>",
+                        "> Coder output: <coder-output>",
+                    ].join('\n'),
+                    result: {
+                        noFindings: "Reviewer reported a complete assessment with every finding settled and passing evidence for all required checks. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        readyWithFindings: "Reviewer reported a complete assessment affirming that every remaining finding permits the stated use and explaining what would settle each. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        hasFindings: "Reviewer reported any other completed assessment with remaining findings. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
+                    },
                     callerInput: context.callerInput,
-                    ...(context.latestCommit !== undefined
-                        ? { latestCommit: context.latestCommit }
-                        : {}),
-                    ...(context.coderOutput !== undefined
-                        ? { coderOutput: context.coderOutput }
-                        : {}),
-                    ...bossReplyFields(context),
+                    evaluatedRevision: context.evaluatedRevision,
+                    dispositionFindings: context.dispositionFindings,
+                    coderOutput: context.coderOutput,
+                    ...(context.pendingBossQuestion === undefined ? {} : { pendingBossQuestion: context.pendingBossQuestion }),
+                    ...(context.bossReply === undefined ? {} : { bossReply: context.bossReply }),
                 }),
-                onDone: reviewerTransitions('reviewAfterFix'),
-                onError: playerOnError,
+                onDone: [
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'noFindings', bound: 'any' } },
+                        target: 'done',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'fixReview', target: 'done', acceptedOutcome: 'noFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'clean' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'readyWithFindings', bound: 'before' } },
+                        target: 'observeFolder',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'fixReview', target: 'observeFolder', acceptedOutcome: 'readyWithFindings' } },
+                            { type: 'acceptFindings' },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'readyWithFindings', bound: 'at' } },
+                        target: 'passedWithFindings',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'fixReview', target: 'passedWithFindings', acceptedOutcome: 'readyWithFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'ready-with-findings' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'hasFindings', bound: 'before' } },
+                        target: 'observeFolder',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'fixReview', target: 'observeFolder', acceptedOutcome: 'hasFindings' } },
+                            { type: 'acceptFindings' },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'hasFindings', bound: 'at' } },
+                        target: 'unsettled',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'fixReview', target: 'unsettled', acceptedOutcome: 'hasFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'blocked' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'fixReview', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' } },
+                            { type: 'setPendingBossQuestion', params: { stateId: 'fixReview', sourceItem: 'review-3', roleId: 'reviewer' } },
+                        ],
+                    },
+                    { target: 'failed', actions: [{ type: 'rememberMalformedOutput', params: { stateId: 'fixReview' } }, 'clearBossReplyContext'] },
+                ],
+                onError: { target: 'failed', actions: ['rememberActorError', 'clearBossReplyContext'] },
             },
         },
-        reviewAfterRejection: {
-            id: 'reviewAfterRejection',
-            tags: 'playbook.busy',
-            description: STATE_DESCRIPTIONS.reviewAfterRejection,
-            meta: { playbook: { ...meta('reviewAfterRejection', 'reviewer').playbook, result: REVIEW_RESULT } },
+        rebuttalReview: {
+            id: 'rebuttalReview',
+            description: "Reviewer assesses the same committed scope with Coder's rebuttals in view.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'rebuttalReview', description: "Reviewer assesses the same committed scope with Coder's rebuttals in view.", role: 'reviewer' } },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
-                    stateId: 'reviewAfterRejection',
+                    stateId: 'rebuttalReview',
                     role: 'reviewer',
-                    sourceItem: 'REVIEW-4',
-                    prompt: REVIEW_AFTER_REJECTION_PROMPT,
-                    result: REVIEW_RESULT,
-                    dispositionFindings: findingsForLaterReviewer(context, 'reviewAfterRejection'),
+                    sourceItem: 'review-4',
+                    prompt: [
+                        "Review the same committed scope with Coder's rebuttals in view.",
+                        "",
+                        "The evaluated revision is the commit on the `Commit under review` line. Review the committed scope as it stands at that commit, whatever HEAD has become.",
+                        "Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.",
+                        "Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.",
+                        "Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.",
+                        "Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.",
+                        "For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.",
+                        "Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.",
+                        "",
+                        "> Original request: <caller-input>",
+                        "> Commit under review: <evaluated-revision>",
+                        "",
+                        "> Previous findings: <disposition-findings>",
+                        "> Coder output: <coder-output>",
+                    ].join('\n'),
+                    result: {
+                        noFindings: "Reviewer reported a complete assessment with every finding settled and passing evidence for all required checks. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        readyWithFindings: "Reviewer reported a complete assessment affirming that every remaining finding permits the stated use and explaining what would settle each. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        hasFindings: "Reviewer reported any other completed assessment with remaining findings. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+                        needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
+                    },
                     callerInput: context.callerInput,
-                    ...(context.coderOutput !== undefined
-                        ? { coderOutput: context.coderOutput }
-                        : {}),
-                    ...bossReplyFields(context),
+                    evaluatedRevision: context.evaluatedRevision,
+                    dispositionFindings: context.dispositionFindings,
+                    coderOutput: context.coderOutput,
+                    ...(context.pendingBossQuestion === undefined ? {} : { pendingBossQuestion: context.pendingBossQuestion }),
+                    ...(context.bossReply === undefined ? {} : { bossReply: context.bossReply }),
                 }),
-                onDone: reviewerTransitions('reviewAfterRejection'),
-                onError: playerOnError,
+                onDone: [
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'noFindings', bound: 'any' } },
+                        target: 'done',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'rebuttalReview', target: 'done', acceptedOutcome: 'noFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'clean' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'readyWithFindings', bound: 'before' } },
+                        target: 'observeFolder',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'rebuttalReview', target: 'observeFolder', acceptedOutcome: 'readyWithFindings' } },
+                            { type: 'acceptFindings' },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'readyWithFindings', bound: 'at' } },
+                        target: 'passedWithFindings',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'rebuttalReview', target: 'passedWithFindings', acceptedOutcome: 'readyWithFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'ready-with-findings' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'hasFindings', bound: 'before' } },
+                        target: 'observeFolder',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'rebuttalReview', target: 'observeFolder', acceptedOutcome: 'hasFindings' } },
+                            { type: 'acceptFindings' },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'reviewerOutcome', params: { guard: 'hasFindings', bound: 'at' } },
+                        target: 'unsettled',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'rebuttalReview', target: 'unsettled', acceptedOutcome: 'hasFindings' } },
+                            { type: 'acceptAssessment', params: { verdict: 'blocked' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'rebuttalReview', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' } },
+                            { type: 'setPendingBossQuestion', params: { stateId: 'rebuttalReview', sourceItem: 'review-4', roleId: 'reviewer' } },
+                        ],
+                    },
+                    { target: 'failed', actions: [{ type: 'rememberMalformedOutput', params: { stateId: 'rebuttalReview' } }, 'clearBossReplyContext'] },
+                ],
+                onError: { target: 'failed', actions: ['rememberActorError', 'clearBossReplyContext'] },
+            },
+        },
+        observeFolder: {
+            id: 'observeFolder',
+            description: "Captain observes the folder before the Coder disposition.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'observeFolder', description: "Captain observes the folder before the Coder disposition." } },
+            invoke: {
+                src: 'script',
+                input: () => ({
+                    stateId: 'observeFolder',
+                    sourceItem: 'review-29',
+                    command: [
+                        "tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }",
+                        "trap 'rm -rf \"$tmp\"; exit 1' HUP INT TERM",
+                        "fail() { printf '%s\\n' \"$@\" >&2; exit 1; }",
+                        "(",
+                        "set -e",
+                        "# The repository is the one this folder is in, whatever the environment names.",
+                        "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+                        "top=$(git rev-parse --show-toplevel)",
+                        "cd \"$top\"",
+                        "head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'",
+                        "# The files as \"git add --all\" would stage them over HEAD, in an index of their own.",
+                        "export GIT_INDEX_FILE=\"$tmp/index\"",
+                        "git read-tree \"$head\"",
+                        "git add --all",
+                        "tree=$(git write-tree)",
+                        "printf %s \"$head $tree\"",
+                        ") 2>\"$tmp/said\"",
+                        "code=$?",
+                        "# What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.",
+                        "cat \"$tmp/said\" >&2",
+                        "if [ $code = 0 ]; then :",
+                        "elif [ ! -s \"$tmp/said\" ]; then echo 'A command failed and did not say why: make room for temporary files.'",
+                        "elif [ \"$(wc -c <\"$tmp/said\")\" -le 8000 ]; then cat \"$tmp/said\"",
+                        "else echo '(and more)'; tail -c 8000 \"$tmp/said\" | LC_ALL=C sed 1d; fi",
+                        "rm -rf \"$tmp\"",
+                        "exit $code",
+                    ].join('\n'),
+                    values: {},
+                    result: {
+                        observed: "The command exited with status zero. Output shall include `observed: <standard output>`.",
+                        refused: "The command exited with a nonzero status. Output shall include `observed: <standard output>`.",
+                    },
+                    keepStdout: true,
+                }),
+                onDone: [
+                    {
+                        guard: 'folderObserved',
+                        target: 'disposition',
+                        actions: [
+                            'keepObservation',
+                        ],
+                    },
+                    {
+                        guard: { type: 'scriptExitedNonzero', params: { guard: 'refused' } },
+                        target: 'failed',
+                        actions: [
+                            'keepObservation',
+                            {
+                                type: 'reportFailure',
+                                params: ({ context }) => ({
+                                    report: "The observation of the folder before the fix refused.\n" + context.observed,
+                                }),
+                            },
+                        ],
+                    },
+                    { target: 'failed', actions: { type: 'rememberMalformedOutput', params: { stateId: 'observeFolder' } } },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
+            },
+        },
+        disposition: {
+            id: 'disposition',
+            description: "Coder accepts or rebuts each of Reviewer's findings.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'disposition', description: "Coder accepts or rebuts each of Reviewer's findings.", role: 'coder' } },
+            invoke: {
+                src: 'player',
+                input: ({ context }) => ({
+                    stateId: 'disposition',
+                    role: 'coder',
+                    sourceItem: 'review-2',
+                    prompt: [
+                        "Accept or rebut each finding against the request. Rebut any that asks for work beyond it. Fix the root cause of every accepted finding in the simplest reliable way, including other material instances in scope. If fixes keep adding exceptions or patches, replace the design instead. Give concrete evidence for each rebuttal. Keep the resolved scope and every disposition in your report.",
+                        "What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted. If a fix requires a decision about Boss's changes, ask one question naming the affected paths and alternatives before acting.",
+                        "Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.",
+                        "For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.",
+                        "If rebutting every finding, leave the repository unchanged and report the supporting evidence.",
+                        "",
+                        "> Original request: <caller-input>",
+                        "> Reviewer findings: <reviewer-output>",
+                    ].join('\n'),
+                    result: {
+                        committed: "Coder made one new review-fix commit for the accepted findings. Output shall include `coderOutput: <verbatim final text>`.",
+                        rejectedAll: "Coder rebutted every finding without a commit. Output shall include `coderOutput: <verbatim final text>`.",
+                        needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
+                    },
+                    callerInput: context.callerInput,
+                    reviewerOutput: context.reviewerOutput,
+                    ...(context.pendingBossQuestion === undefined ? {} : { pendingBossQuestion: context.pendingBossQuestion }),
+                    ...(context.bossReply === undefined ? {} : { bossReply: context.bossReply }),
+                }),
+                onDone: [
+                    {
+                        guard: { type: 'coderDisposed', params: { guard: 'committed' } },
+                        target: 'checkFix',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'disposition', target: 'checkFix', acceptedOutcome: 'committed' } },
+                            { type: 'acceptDisposition', params: { kind: 'committed' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: { type: 'coderDisposed', params: { guard: 'rejectedAll' } },
+                        target: 'rebuttalReview',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'disposition', target: 'rebuttalReview', acceptedOutcome: 'rejectedAll' } },
+                            { type: 'acceptDisposition', params: { kind: 'rejectedAll' } },
+                            'discardBefore',
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'disposition', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' } },
+                            { type: 'setPendingBossQuestion', params: { stateId: 'disposition', sourceItem: 'review-2', roleId: 'coder' } },
+                        ],
+                    },
+                    { target: 'failed', actions: [{ type: 'rememberMalformedOutput', params: { stateId: 'disposition' } }, 'clearBossReplyContext'] },
+                ],
+                onError: { target: 'failed', actions: ['rememberActorError', 'clearBossReplyContext'] },
+            },
+        },
+        checkFix: {
+            id: 'checkFix',
+            description: "Captain checks that the review fix is committed.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'checkFix', description: "Captain checks that the review fix is committed." } },
+            invoke: {
+                src: 'script',
+                input: ({ context }) => ({
+                    stateId: 'checkFix',
+                    sourceItem: 'review-30',
+                    command: [
+                        "before='<before>'",
+                        "",
+                        "# The folder as it is now, taken as before the work.",
+                        "tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }",
+                        "trap 'rm -rf \"$tmp\"; exit 1' HUP INT TERM",
+                        "fail() { printf '%s\\n' \"$@\" >&2; exit 1; }",
+                        "(",
+                        "set -e",
+                        "# The repository is the one this folder is in, whatever the environment names.",
+                        "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+                        "top=$(git rev-parse --show-toplevel)",
+                        "cd \"$top\"",
+                        "head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'",
+                        "# The files as \"git add --all\" would stage them over HEAD, in an index of their own.",
+                        "export GIT_INDEX_FILE=\"$tmp/index\"",
+                        "git read-tree \"$head\"",
+                        "git add --all",
+                        "tree=$(git write-tree)",
+                        "",
+                        "# Unquoted, to split the observation into its two words.",
+                        "set -f",
+                        "set -- $before",
+                        "[ $# = 2 ] && git cat-file -e \"$2^{tree}\" || fail 'The observation from before the work cannot be read: start the work anew.'",
+                        "paths() { git -c core.quotePath=false diff-tree -r --no-renames --name-only \"$2\" \"$3\" >\"$tmp/raw\" && LC_ALL=C sort \"$tmp/raw\" >\"$tmp/$1\"; }",
+                        "paths was \"$1\" \"$2\"",
+                        "paths since \"$2\" \"$tree\"",
+                        "paths open \"$head\" \"$tree\"",
+                        "paths made \"$1\" \"$head\"",
+                        "LC_ALL=C comm -23 \"$tmp/was\" \"$tmp/since\" >\"$tmp/kept\"",
+                        "# A file whose change from before the work is gone, while HEAD holds of it what it held before the work.",
+                        "# A file that Git has come to ignore passes while it is there: its content is not compared.",
+                        "git -c core.quotePath=false ls-files --others --ignored --exclude-standard >\"$tmp/raw\" && LC_ALL=C sort \"$tmp/raw\" >\"$tmp/ignored\"",
+                        "LC_ALL=C comm -12 \"$tmp/was\" \"$tmp/since\" | LC_ALL=C comm -23 - \"$tmp/open\" | LC_ALL=C comm -23 - \"$tmp/made\" | LC_ALL=C comm -23 - \"$tmp/ignored\" >\"$tmp/lost\"",
+                        "{",
+                        "  LC_ALL=C sed 's/^/Lost: /' \"$tmp/lost\"",
+                        "  LC_ALL=C comm -23 \"$tmp/open\" \"$tmp/kept\" | LC_ALL=C sed 's/^/Left uncommitted: /'",
+                        "  [ \"$1\" != \"$head\" ] || echo 'There is no new commit.'",
+                        "  git merge-base --is-ancestor \"$1\" \"$head\" || echo \"HEAD does not descend from $1.\"",
+                        "  [ ! -s \"$tmp/lost\" ] || echo \"A lost file had a change from before the work that is gone, while HEAD holds of that file what it held before the work. Bring each back from the top folder of the worktree with \\\"git --literal-pathspecs restore --source=$2 --worktree --\\\" and the name of the file, written as it is on disk.\"",
+                        "} >\"$tmp/wrong\"",
+                        "[ ! -s \"$tmp/wrong\" ] || fail \"$(cat \"$tmp/wrong\")\" \"Commit the work on top of $1 and leave nothing of it uncommitted.\"",
+                        "printf %s \"$head\"",
+                        ") 2>\"$tmp/said\"",
+                        "code=$?",
+                        "# What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.",
+                        "cat \"$tmp/said\" >&2",
+                        "if [ $code = 0 ]; then :",
+                        "elif [ ! -s \"$tmp/said\" ]; then echo 'A command failed and did not say why: make room for temporary files.'",
+                        "elif [ \"$(wc -c <\"$tmp/said\")\" -le 8000 ]; then cat \"$tmp/said\"",
+                        "else echo '(and more)'; tail -c 8000 \"$tmp/said\" | LC_ALL=C sed 1d; fi",
+                        "rm -rf \"$tmp\"",
+                        "exit $code",
+                    ].join('\n'),
+                    values: { before: context.before },
+                    result: {
+                        passed: "The command exited with status zero. Output shall include `checkResult: <standard output>`.",
+                        refused: "The command exited with a nonzero status. Output shall include `checkResult: <standard output>`.",
+                    },
+                    keepStdout: true,
+                }),
+                onDone: [
+                    {
+                        guard: 'fixPassed',
+                        target: 'fixReview',
+                        actions: [
+                            'keepCheckResult',
+                            'keepEvaluatedRevision',
+                            'discardBefore',
+                        ],
+                    },
+                    {
+                        guard: { type: 'fixRefused', params: { correctionSent: false } },
+                        target: 'correction',
+                        actions: [
+                            'keepRefusalForCorrection',
+                        ],
+                    },
+                    {
+                        guard: { type: 'fixRefused', params: { correctionSent: true } },
+                        target: 'failed',
+                        actions: [
+                            'keepCheckResult',
+                            {
+                                type: 'reportFailure',
+                                params: ({ context }) => ({
+                                    report: "The check of the committed fix refused it again. Where the reason below is cut, this step's record holds more of it.\n" + context.checkResult,
+                                }),
+                            },
+                        ],
+                    },
+                    { target: 'failed', actions: { type: 'rememberMalformedOutput', params: { stateId: 'checkFix' } } },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
+            },
+        },
+        correction: {
+            id: 'correction',
+            description: "Coder puts right what the refused check found.",
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'correction', description: "Coder puts right what the refused check found.", role: 'coder' } },
+            invoke: {
+                src: 'player',
+                input: ({ context }) => ({
+                    stateId: 'correction',
+                    role: 'coder',
+                    sourceItem: 'review-31',
+                    prompt: [
+                        "The check of this work refused it. Put right what this run left, and nothing else: bring back each change that the reason calls lost, as it was; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.",
+                        "",
+                        "> Reason: <check-result>",
+                    ].join('\n'),
+                    result: {
+                        replied: "Apart from a question, Coder replied, whatever the reply says.",
+                        needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
+                    },
+                    checkResult: context.checkResult,
+                    ...(context.pendingBossQuestion === undefined ? {} : { pendingBossQuestion: context.pendingBossQuestion }),
+                    ...(context.bossReply === undefined ? {} : { bossReply: context.bossReply }),
+                }),
+                onDone: [
+                    {
+                        guard: 'coderReplied',
+                        target: 'checkFix',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'correction', target: 'checkFix', acceptedOutcome: 'replied' } },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            { type: 'playbook.acceptedOutcome', params: { source: 'correction', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' } },
+                            { type: 'setPendingBossQuestion', params: { stateId: 'correction', sourceItem: 'review-31', roleId: 'coder' } },
+                        ],
+                    },
+                    { target: 'failed', actions: [{ type: 'rememberMalformedOutput', params: { stateId: 'correction' } }, 'clearBossReplyContext'] },
+                ],
+                onError: { target: 'failed', actions: ['rememberActorError', 'clearBossReplyContext'] },
             },
         },
         awaitBossReply: {
             id: 'awaitBossReply',
-            tags: 'playbook.parked',
-            description: STATE_DESCRIPTIONS.awaitBossReply,
-            meta: meta('awaitBossReply'),
+            description: "Waiting for Boss to answer the acting agent's question.",
+            tags: ['playbook.parked'],
+            meta: {
+                playbook: {
+                    stateId: 'awaitBossReply',
+                    description: "Waiting for Boss to answer the acting agent's question.",
+                },
+            },
             on: {
                 BOSS_REPLY: [
+                    ...resumableStates(['firstReview', 'fixReview', 'rebuttalReview', 'disposition', 'correction']),
+                    { guard: 'replyIsBlank', target: '#failed', actions: 'rememberBlankReply' },
                     {
-                        guard: 'emptyBossReply',
-                        target: 'failed',
-                        actions: ['rememberMalformedBossReply', 'clearBossReplyContext'],
+                        guard: 'replyMatches',
+                        target: '#failed',
+                        actions: [
+                            { type: 'rememberMalformedOutput', params: { stateId: 'awaitBossReply' } },
+                            'clearBossReplyContext',
+                        ],
                     },
-                    ...resumableStates([
-                        'firstReview',
-                        'fixFindings',
-                        'reviewAfterFix',
-                        'reviewAfterRejection',
-                    ]),
                 ],
-                START_REVIEW: startReviewArm,
+                BOSS_TASK: entryTask,
             },
         },
         failed: {
             id: 'failed',
-            tags: 'playbook.parked',
-            description: STATE_DESCRIPTIONS.failed,
-            meta: meta('failed'),
-            on: {
-                START_REVIEW: startReviewArm,
+            description: 'The review is parked as failed; the reason is on the failed step\'s record.',
+            tags: ['playbook.parked'],
+            meta: {
+                playbook: {
+                    stateId: 'failed',
+                    description: 'The review is parked as failed; the reason is on the failed step\'s record.',
+                },
             },
+            on: { BOSS_TASK: entryTask },
         },
         done: {
             id: 'done',
             type: 'final',
-            description: STATE_DESCRIPTIONS.done,
-            meta: finalMeta('done'),
+            description: 'The review ended with verdict clean: Reviewer left no findings.',
+            meta: {
+                playbook: {
+                    stateId: 'done',
+                    description: 'The review ended with verdict clean: Reviewer left no findings.',
+                    terminal: 'success',
+                },
+            },
         },
         passedWithFindings: {
             id: 'passedWithFindings',
             type: 'final',
-            description: STATE_DESCRIPTIONS.passedWithFindings,
-            meta: finalMeta('passedWithFindings'),
+            description: 'The review ended in the third round with verdict ready-with-findings.',
+            meta: {
+                playbook: {
+                    stateId: 'passedWithFindings',
+                    description: 'The review ended in the third round with verdict ready-with-findings.',
+                    terminal: 'success',
+                },
+            },
         },
         unsettled: {
             id: 'unsettled',
             type: 'final',
-            description: STATE_DESCRIPTIONS.unsettled,
-            meta: finalMeta('unsettled'),
+            description: 'The review ended in the third round with verdict blocked: findings remain unsettled.',
+            meta: {
+                playbook: {
+                    stateId: 'unsettled',
+                    description: 'The review ended in the third round with verdict blocked: findings remain unsettled.',
+                    terminal: 'success',
+                },
+            },
         },
     },
 });
-export default reviewMachine;

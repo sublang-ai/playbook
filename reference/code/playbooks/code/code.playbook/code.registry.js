@@ -4,8 +4,8 @@ import createPlaybookRuntime from './code.playbook.js';
 // REVIEW owns the round labels and counts.
 export const codeStateCountLabels = {};
 export const codeCopyPasteGuardNames = [
-    'directCommit',
-    'irCommit',
+    'directImplementation',
+    'newIr',
     'moreTasks',
     'finalTask',
 ];
@@ -46,21 +46,17 @@ export const codePlaybookRegistryEntry = {
     id: 'code',
     command: 'code',
     intent: 'implement and verify a coding request directly or through an intent record, then obtain one review of the requested scope and all phase commits',
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
         compat: createPlaybookRuntime.compat,
     }),
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [],
-    repositoryEntry: Object.freeze({ firstPhase: 'new-work' }),
     summaryPolicy: codeSummaryPolicy,
     validateOptions: validateCodeOptions,
-    createRuntime(options, hostCapabilities) {
-        return createPlaybookRuntime({
-            configuredOptions: options,
-            hostCapabilities,
-        });
+    createRuntime(options) {
+        return createPlaybookRuntime(options);
     },
 };
 export default codePlaybookRegistryEntry;

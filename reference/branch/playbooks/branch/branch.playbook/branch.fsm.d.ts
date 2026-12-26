@@ -1,133 +1,147 @@
-type ScriptStateId = 'checkNewBranch' | 'switchNewBranch' | 'checkContinuation';
-type ScriptSourceItem = 'BRANCH-14' | 'BRANCH-15' | 'BRANCH-16';
-export type BranchStateId = 'createBranch' | ScriptStateId;
-export type BranchSourceItem = 'BRANCH-1' | ScriptSourceItem;
-/**
- * Stable working-leaf ids that may suspend on a Boss question and be resumed
- * by `BOSS_REPLY`. The machine has at most one active player task, so the
- * scalar Boss-reply form applies.
- */
-declare const RESUMABLE_STATE_IDS: readonly ["createBranch"];
-export type ResumableStateId = (typeof RESUMABLE_STATE_IDS)[number];
-/** JSON-safe normalization of a rejected invocation, retained for inspection. */
-export type NormalizedError = {
-    readonly name: string;
-    readonly message: string;
-    readonly stack?: string;
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
+    readonly [key: string]: JsonValue;
 };
-/** Question record raised by the suspended Coder working leaf. */
-export type PendingBossQuestion = {
-    readonly questionId: ResumableStateId;
-    readonly resumeStateId: ResumableStateId;
-    readonly sourceItem: BranchSourceItem;
-    readonly asker: {
-        readonly kind: 'role';
-        readonly roleId: 'coder';
+/** `branch` takes no construction input: the caller's request arrives with the entry event. */
+export type BranchMachineInput = Readonly<Record<string, never>>;
+export type BranchOutput = {
+    status: 'branched';
+    branch: string;
+    baseRevision: string;
+    issueSummary: string;
+} | {
+    status: 'continued';
+    branch: string;
+    baseRevision: string;
+    issueSummary: string;
+} | {
+    status: 'refused';
+    coderOutput: string;
+} | {
+    status: 'refused';
+    reason: 'new-branch-checks-failed' | 'continuation-checks-failed';
+} | {
+    status: 'checkout-unconfirmed';
+    branch: string;
+};
+export type ResumableStateId = 'nameBranch';
+export type InterruptTargetId = 'nameBranch';
+export interface PendingBossQuestion {
+    questionId: string;
+    resumeStateId: ResumableStateId;
+    sourceItem: string;
+    asker: {
+        kind: 'captain';
+    } | {
+        kind: 'role';
+        roleId: string;
     };
-    readonly question: string;
-};
-/** Typed input for the delegated `player` actor. */
-export type PlayerInput = {
-    readonly stateId: 'createBranch';
-    readonly role: 'coder';
-    readonly sourceItem: 'BRANCH-1';
-    readonly prompt: string;
-    readonly result: Readonly<Record<string, string>>;
-    /** Backs the prompt's `<caller-input>` placeholder with the exact caller input. */
-    readonly callerInput: string;
-    readonly pendingBossQuestion?: PendingBossQuestion;
-    readonly bossReply?: string;
-};
-type BranchEvidence = {
-    readonly branch: string;
-    readonly baseRevision: string;
-    readonly issueSummary: string;
-};
-type NamingDecision = BranchEvidence & {
-    readonly deliveryRemote: string;
-    readonly deliveryRepository: string;
-    readonly deliveryBase: string;
-} & ({
-    readonly guard: 'newBranch';
-    readonly issueNumber: string | number;
+    question: string;
+}
+export interface PlayerInput {
+    stateId: string;
+    role: 'coder';
+    sourceItem: string;
+    prompt: string;
+    result: Readonly<Record<string, string>>;
+    /** Backs the `<caller-input>` placeholder. */
+    callerInput: string | undefined;
+    pendingBossQuestion?: PendingBossQuestion;
+    bossReply?: string;
+}
+export type PlayerOutput = {
+    guard: 'newBranch';
+    branch: string;
+    issueNumber: number | string;
+    issueSummary: string;
+    deliveryRemote: string;
+    deliveryRepository: string;
+    deliveryBase: string;
 } | {
-    readonly guard: 'continueBranch';
-});
-export type PlayerOutput = NamingDecision | {
-    readonly guard: 'refused';
-    readonly coderOutput: string;
+    guard: 'continueBranch';
+    branch: string;
+    issueSummary: string;
+    deliveryRemote: string;
+    deliveryRepository: string;
+    deliveryBase: string;
 } | {
-    readonly guard: 'needsBossReply';
-    readonly question: string;
+    guard: 'refused';
+    coderOutput: string;
+} | {
+    guard: 'needsBossReply';
+    question: string;
 };
-export type ScriptInput = {
-    readonly stateId: ScriptStateId;
-    readonly sourceItem: ScriptSourceItem;
-    readonly command: string;
-    readonly result: Readonly<Record<string, string>>;
-};
+export interface ScriptInput {
+    stateId: string;
+    sourceItem: string;
+    command: string;
+    values: Readonly<Record<string, string | undefined>>;
+    result: Readonly<Record<string, string>>;
+    keepStdout?: true;
+}
 export type ScriptOutput = {
-    readonly guard: 'nameAvailable';
-    readonly exitStatus: number;
+    guard: 'commitRead';
+    exitStatus: number;
+    stdout: string;
 } | {
-    readonly guard: 'checksRefused';
-    readonly exitStatus: number;
+    guard: 'noCommit';
+    exitStatus: number;
+    stdout: string;
 } | {
-    readonly guard: 'branched';
-    readonly exitStatus: number;
+    guard: 'nameAvailable';
+    exitStatus: number;
 } | {
-    readonly guard: 'checkoutUnconfirmed';
-    readonly exitStatus: number;
+    guard: 'checksRefused';
+    exitStatus: number;
 } | {
-    readonly guard: 'continued';
-    readonly exitStatus: number;
+    guard: 'branched';
+    exitStatus: number;
+} | {
+    guard: 'checkoutUnconfirmed';
+    exitStatus: number;
+} | {
+    guard: 'continued';
+    exitStatus: number;
 };
-type CheckFailure = 'new-branch-checks-failed' | 'continuation-checks-failed';
-export type BranchPlaybookOutput = ({
-    readonly status: 'branched' | 'continued';
-} & BranchEvidence) | {
-    readonly status: 'refused';
-    readonly coderOutput: string;
-} | {
-    readonly status: 'refused';
-    readonly reason: CheckFailure;
-} | {
-    readonly status: 'checkout-unconfirmed';
-    readonly branch: string;
-};
-export type BranchInput = Readonly<Record<never, never>>;
-export type BranchCompletion = 'branched' | 'continued' | 'refused' | 'checksRefused' | 'checkoutUnconfirmed';
-export type BranchContext = Partial<BranchEvidence> & {
-    readonly callerInput?: string;
-    readonly deliveryRemote?: string;
-    readonly deliveryRepository?: string;
-    readonly deliveryBase?: string;
-    readonly issueNumber?: string;
-    readonly reason?: CheckFailure;
-    readonly coderOutput?: string;
-    readonly completion?: BranchCompletion;
-    readonly lastError?: NormalizedError;
-    readonly pendingBossQuestion?: PendingBossQuestion;
-    readonly bossReply?: string;
-};
-/** Typed Boss surfaces: the caller's entry event and the Boss reply. */
+export interface BranchContext {
+    /** The complete caller input, as received with the entry event. */
+    callerInput?: string;
+    /** The commit the HEAD read printed: the entry revision. Unset until that command succeeds. */
+    baseRevision?: string;
+    branch?: string;
+    /** Unpadded decimal string, `0` denoting no issue; set for a new branch only. */
+    issueNumber?: string;
+    issueSummary?: string;
+    deliveryRemote?: string;
+    deliveryRepository?: string;
+    deliveryBase?: string;
+    /** The terminal result `branch` returns. */
+    result?: BranchOutput;
+    pendingBossQuestion?: PendingBossQuestion;
+    bossReply?: string;
+    lastError?: JsonValue;
+}
 export type BranchEvent = {
-    readonly type: 'START_BRANCH';
-    readonly callerInput: string;
+    type: 'BOSS_INTENT';
+    bossIntent: string;
 } | {
-    readonly type: 'BOSS_REPLY';
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    type: 'BOSS_INTERRUPT';
+    targetId: InterruptTargetId;
+} | {
+    type: 'BOSS_REPLY';
+    answer: string;
+    questionId?: string;
 };
-/** No parallel group in this playbook. */
 export declare const concurrentRoleSets: readonly (readonly string[])[];
 export declare const branchMachine: import("xstate").StateMachine<BranchContext, {
-    readonly type: "START_BRANCH";
-    readonly callerInput: string;
+    type: "BOSS_INTENT";
+    bossIntent: string;
 } | {
-    readonly type: "BOSS_REPLY";
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    type: "BOSS_INTERRUPT";
+    targetId: InterruptTargetId;
+} | {
+    type: "BOSS_REPLY";
+    answer: string;
+    questionId?: string;
 }, {
     [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>> | undefined;
 }, {
@@ -141,123 +155,152 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
 }, {
     type: "playbook.acceptedOutcome";
     params: {
-        readonly source: string;
-        readonly target: string;
-        readonly acceptedOutcome: string;
+        source: string;
+        target: string;
+        acceptedOutcome: string;
     };
 } | {
-    type: "rememberActorError";
+    type: "rememberMalformedOutput";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberMalformedPlayerOutput";
+    type: "startRequest";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "setPendingBossQuestion";
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "clearBossReplyContext";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "setPendingBossQuestion";
-    params: {
-        readonly stateId: ResumableStateId;
-        readonly sourceItem: BranchSourceItem;
-    };
-} | {
-    type: "rememberMalformedBossReply";
+    type: "rememberActorError";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "acceptBossReply";
+    type: "storeBossReply";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "startBranch";
+    type: "rememberInvalidReply";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberDecision";
+    type: "prepareInterrupt";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberBranched";
+    type: "rememberBaseRevision";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberContinued";
+    type: "rememberNewBranch";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberCheckoutUnconfirmed";
+    type: "rememberContinuation";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "refuseNewBranch";
+    type: "returnCoderRefusal";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "refuseContinuation";
+    type: "returnBranched";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberRefused";
+    type: "returnContinued";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberMalformedScriptOutput";
+    type: "returnNewBranchChecksFailed";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "returnContinuationChecksFailed";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "returnCheckoutUnconfirmed";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberHeadReadFailure";
     params: import("xstate").NonReducibleUnknown;
 }, {
-    type: "needsBossReply";
+    type: "entryHasRequest";
+    params: unknown;
+} | {
+    type: "branched";
+    params: unknown;
+} | {
+    type: "continued";
+    params: unknown;
+} | {
+    type: "commitRead";
+    params: unknown;
+} | {
+    type: "noCommit";
+    params: unknown;
+} | {
+    type: "nameAvailable";
+    params: unknown;
+} | {
+    type: "checkoutUnconfirmed";
+    params: unknown;
+} | {
+    type: "interruptTo";
     params: {
-        readonly stateId: ResumableStateId;
+        targetId: InterruptTargetId;
     };
 } | {
-    type: "canResume";
+    type: "replyResumes";
     params: {
-        readonly stateId: ResumableStateId;
+        stateId: ResumableStateId;
     };
 } | {
-    type: "givesRequest";
+    type: "newBranchChosen";
     params: unknown;
 } | {
-    type: "isNewBranch";
+    type: "continuationChosen";
     params: unknown;
 } | {
-    type: "isContinueBranch";
+    type: "coderRefused";
     params: unknown;
 } | {
-    type: "isNameAvailable";
+    type: "coderAsksBoss";
     params: unknown;
 } | {
-    type: "isChecksRefused";
+    type: "newBranchChecksRefused";
     params: unknown;
 } | {
-    type: "isBranched";
+    type: "continuationChecksRefused";
     params: unknown;
+}, never, "failed" | "awaitBossReply" | "ready" | "readHead" | "branched" | "continued" | "nameBranch" | "checkoutUnconfirmed" | "checkNewBranch" | "verifyContinuation" | "refusedByCoder" | "createBranch" | "newBranchChecksFailed" | "continuationChecksFailed", string, Readonly<Record<string, never>>, {
+    status: "branched";
+    branch: string;
+    baseRevision: string;
+    issueSummary: string;
 } | {
-    type: "isCheckoutUnconfirmed";
-    params: unknown;
+    status: "continued";
+    branch: string;
+    baseRevision: string;
+    issueSummary: string;
 } | {
-    type: "isContinued";
-    params: unknown;
+    status: "refused";
+    coderOutput: string;
 } | {
-    type: "isRefused";
-    params: unknown;
-}, never, "failed" | "ready" | "refused" | "continued" | "awaitBossReply" | "createBranch" | "branched" | "checkNewBranch" | "switchNewBranch" | "checkContinuation" | "checksRefused" | "checkoutUnconfirmed", string, Readonly<Record<never, never>>, ({
-    readonly status: "branched" | "continued";
-} & BranchEvidence) | {
-    readonly status: "refused";
-    readonly coderOutput: string;
+    status: "refused";
+    reason: "new-branch-checks-failed" | "continuation-checks-failed";
 } | {
-    readonly status: "refused";
-    readonly reason: CheckFailure;
-} | {
-    readonly status: "checkout-unconfirmed";
-    readonly branch: string;
+    status: "checkout-unconfirmed";
+    branch: string;
 }, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "branch";
     states: {
         readonly ready: {
             id: "ready";
         };
-        readonly createBranch: {
-            id: "createBranch";
+        readonly readHead: {
+            id: "readHead";
+        };
+        readonly nameBranch: {
+            id: "nameBranch";
         };
         readonly checkNewBranch: {
             id: "checkNewBranch";
         };
-        readonly switchNewBranch: {
-            id: "switchNewBranch";
+        readonly createBranch: {
+            id: "createBranch";
         };
-        readonly checkContinuation: {
-            id: "checkContinuation";
+        readonly verifyContinuation: {
+            id: "verifyContinuation";
         };
         readonly awaitBossReply: {
             id: "awaitBossReply";
@@ -271,15 +314,17 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
         readonly continued: {
             id: "continued";
         };
-        readonly checksRefused: {
-            id: "checksRefused";
+        readonly refusedByCoder: {
+            id: "refusedByCoder";
+        };
+        readonly newBranchChecksFailed: {
+            id: "newBranchChecksFailed";
+        };
+        readonly continuationChecksFailed: {
+            id: "continuationChecksFailed";
         };
         readonly checkoutUnconfirmed: {
             id: "checkoutUnconfirmed";
         };
-        readonly refused: {
-            id: "refused";
-        };
     };
 }>;
-export default branchMachine;

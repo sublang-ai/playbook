@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import createPlaybookRuntime, {
-  type PlaybookHostCapabilities,
-  type PlaybookRuntime,
-} from './branch.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import createPlaybookRuntime, { type PlaybookRuntime } from './branch.playbook.js';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -22,31 +18,24 @@ export interface BranchPlaybookRegistryEntry {
   id: 'branch';
   command: 'branch';
   intent: string;
-  artifactSchema: 3;
+  artifactSchema: 4;
   runtimeProfile: {
     readonly kind: 'shared-factory';
     readonly compat: {
-      readonly artifactSchema: 3;
+      readonly artifactSchema: 4;
       readonly runtimeAbi: number;
     };
   };
   requiredRoleIds: readonly ['coder'];
   concurrentRoleSets: readonly [];
-  readonly repositoryEntry: Readonly<{ createBranch: 'existing-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): BranchOptions;
-  // The linked module types live authority as opaque (link-materialization);
-  // the Captain entry binds its own construction capabilities here.
-  createRuntime(
-    options: BranchOptions,
-    hostCapabilities: PlaybookHostConstructionCapabilities &
-      PlaybookHostCapabilities,
-  ): PlaybookRuntime;
+  createRuntime(options: BranchOptions): PlaybookRuntime;
 }
 
 // Only the naming decision invokes Coder.
 export const branchStateCountLabels = {
-  createBranch: 'branching round',
+  nameBranch: 'branching round',
 } as const;
 
 export const branchCopyPasteGuardNames = ['newBranch', 'continueBranch'] as const;
@@ -105,21 +94,17 @@ export const branchPlaybookRegistryEntry: BranchPlaybookRegistryEntry = {
   command: 'branch',
   intent:
     'verify the delivery destination and create a new branch or confirm explicit continuation on the named current branch, preserving local changes',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
   }),
   requiredRoleIds: ['coder'],
   concurrentRoleSets: [],
-  repositoryEntry: Object.freeze({ createBranch: 'existing-work' }),
   summaryPolicy: branchSummaryPolicy,
   validateOptions: validateBranchOptions,
-  createRuntime(options, hostCapabilities) {
-    return createPlaybookRuntime({
-      configuredOptions: { ...options, cwd: hostCapabilities.authority.cwd },
-      hostCapabilities,
-    });
+  createRuntime(options) {
+    return createPlaybookRuntime(options);
   },
 };
 

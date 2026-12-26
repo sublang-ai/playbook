@@ -2,41 +2,35 @@ import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-/** DEV declares no parallel group. */
-export declare const concurrentRoleSets: readonly (readonly string[])[];
-export type DevRole = 'analyst';
-export type DevChildPlaybookId = 'code' | 'decide' | 'branch' | 'pr';
-export type DevCallStateId = 'callCode' | 'callDecide' | 'callCodeAfterDecide' | 'createBranch' | 'openPullRequest';
-export type DevCallSourceItem = 'DEV-2' | 'DEV-3' | 'DEV-4' | 'DEV-5' | 'DEV-6';
-type ResumableStateId = 'planAnalysis';
-/**
- * The development path a pull-request planning outcome selected. It routes
- * the `branch` success into the `code` call (DEV-2) or the `decide` call
- * (DEV-3); its absence means a plain path that calls neither `branch` nor `pr`.
- */
-export type DevPullRequestPath = 'code' | 'decide-then-code';
+export type DevPath = 'code' | 'decideThenCode' | 'codeViaPullRequest' | 'decideThenCodeViaPullRequest';
+export type ChildPlaybookId = 'branch' | 'decide' | 'code' | 'pr';
+export type ResumableStateId = 'planning';
+export type InterruptTargetId = never;
 export interface PendingBossQuestion {
-    readonly questionId: ResumableStateId;
-    readonly resumeStateId: ResumableStateId;
-    readonly sourceItem: 'DEV-1';
+    readonly questionId: string;
+    readonly resumeStateId: string;
+    readonly sourceItem: string;
     readonly asker: {
+        readonly kind: 'captain';
+    } | {
         readonly kind: 'role';
-        readonly roleId: DevRole;
+        readonly roleId: string;
     };
     readonly question: string;
 }
-type PendingBossQuestionParams = Omit<PendingBossQuestion, 'questionId' | 'question'>;
+export interface NormalizedControlError {
+    readonly name: string;
+    readonly message: string;
+    readonly stack?: string;
+}
 export interface PlayerInput {
-    readonly stateId: ResumableStateId;
-    readonly role: DevRole;
-    readonly sourceItem: 'DEV-1';
+    readonly stateId: string;
+    readonly role: 'analyst';
+    readonly sourceItem: string;
     readonly prompt: string;
     readonly result: Readonly<Record<string, string>>;
-    /** Substitutes `<development-request>`. */
     readonly developmentRequest: string;
-    /** Substitutes `<discussion-context>`. */
     readonly discussionContext: string;
-    /** Substitutes `<run-results>`. */
     readonly runResults: string;
     readonly pendingBossQuestion?: PendingBossQuestion;
     readonly bossReply?: string;
@@ -59,104 +53,94 @@ export type PlayerOutput = {
     readonly guard: 'needsBossReply';
     readonly question: string;
 };
-export interface PlaybookInput {
-    readonly stateId: DevCallStateId;
-    readonly sourceItem: DevCallSourceItem;
-    readonly playbookId: DevChildPlaybookId;
-    readonly text: string;
+export interface ScriptInput {
+    readonly stateId: string;
+    readonly sourceItem: string;
+    readonly command: string;
+    readonly values: Readonly<Record<string, string | undefined>>;
+    readonly result: Readonly<Record<'passed' | 'refused', string>>;
 }
-/** The child's JSON-safe machine output itself, delivered on `onDone`. */
-export type PlaybookOutput = JsonValue | undefined;
-export interface CompactError {
-    readonly name: string;
-    readonly message: string;
-}
-/** A control-plane error retained for inspection while DEV is parked. */
-export interface ControlError {
-    readonly name: string;
-    readonly message: string;
-    readonly stack?: string;
-}
-/** Sanitized canonical child result that DEV relays as its own outcome. */
-export type CompletedChildResult = {
-    readonly playbookId: DevChildPlaybookId;
-    readonly status: 'ok';
-    readonly output?: JsonValue;
+export type ScriptOutput = {
+    readonly guard: 'passed';
+    readonly exitStatus: number;
 } | {
-    readonly playbookId: DevChildPlaybookId;
-    readonly status: 'aborted' | 'error';
-    readonly error: CompactError;
+    readonly guard: 'refused';
+    readonly exitStatus: number;
 };
-export type DevPlaybookOutput = {
+export interface PlaybookInput {
+    readonly stateId: string;
+    readonly playbookId: string;
+    readonly text: string;
+    readonly sourceItem?: string;
+}
+export type PlaybookOutput = JsonValue | undefined;
+export interface DevInput {
+    readonly developmentRequest?: string;
+    readonly runResults?: string;
+}
+export type DevOutput = {
     readonly status: 'discussion-complete';
 } | {
     readonly status: 'complete';
-    /** The final child of the selected path: `pr` on a pull-request path. */
     readonly childPlaybookId: 'code' | 'pr';
-    /** The successful result of that final child call, when it has one. */
     readonly childOutput?: JsonValue;
 } | {
     readonly status: 'child-failed';
-    /** The relayed canonical child result that ended the selected path. */
-    readonly childResult: CompletedChildResult;
+    readonly childResult: JsonValue;
 };
-type DevCompletion = {
-    readonly kind: 'discussion-complete';
-} | {
-    readonly kind: 'complete';
-    readonly childPlaybookId: 'code' | 'pr';
-    readonly childOutput?: JsonValue;
-} | {
-    readonly kind: 'child-failed';
-    readonly childResult: CompletedChildResult;
-};
-export interface DevInput {
-    /** Optional seed for `<run-results>`; absent means no relevant run results. */
-    readonly runResults?: string;
-}
-export interface DevContext {
-    readonly runResults: string;
-    readonly developmentRequest?: string;
-    /** Consumed Analyst Q&A for `<discussion-context>`; empty before any reply. */
-    readonly discussionContext: string;
-    readonly planningResult?: string;
-    readonly pullRequestPath?: DevPullRequestPath;
-    readonly decideCommit?: string;
-    readonly evaluatedRevision?: string;
-    readonly designFindings?: string;
-    readonly branch?: string;
-    readonly baseRevision?: string;
-    readonly issueSummary?: string;
-    readonly lastCodeCommit?: string;
-    readonly finalEvaluatedRevision?: string;
-    readonly completion?: DevCompletion;
-    readonly lastError?: ControlError;
-    readonly pendingBossQuestion?: PendingBossQuestion;
-    readonly bossReply?: string;
-}
 export type DevEvent = {
-    readonly type: 'START_DEV';
-    readonly developmentRequest: string;
+    type: 'BOSS_INTENT';
+    bossIntent: string;
 } | {
-    readonly type: 'BOSS_REPLY';
-    readonly answer: string;
-    readonly questionId?: string;
+    type: 'BOSS_REPLY';
+    answer: string;
+    questionId?: string;
+} | {
+    type: 'BOSS_INTERRUPT';
+    targetId: InterruptTargetId;
 };
+export interface DevContext {
+    developmentRequest?: string | undefined;
+    discussionContext: string;
+    runResults: string;
+    bossReplyReceived: boolean;
+    path?: DevPath | undefined;
+    planningResult?: string | undefined;
+    deliveryScope?: string | undefined;
+    issueSummary?: string | undefined;
+    branch?: string | undefined;
+    baseRevision?: string | undefined;
+    decideCommit?: string | undefined;
+    evaluatedRevision?: string | undefined;
+    designFindings?: string | undefined;
+    lastCodeCommit?: string | undefined;
+    finalEvaluatedRevision?: string | undefined;
+    result?: DevOutput | undefined;
+    pendingBossQuestion?: PendingBossQuestion | undefined;
+    bossReply?: string | undefined;
+    lastError?: NormalizedControlError | undefined;
+}
+export declare const concurrentRoleSets: readonly (readonly string[])[];
 export declare function authoredChildResult(error: unknown, expectedPlaybookId: string): PlaybookCallResult | undefined;
-/** One consumed Analyst question and Boss reply, as relayed discussion. */
-export declare function renderDiscussionExchange(question: string, answer: string): string;
 export declare const devMachine: import("xstate").StateMachine<DevContext, {
-    readonly type: "START_DEV";
-    readonly developmentRequest: string;
+    type: "BOSS_INTENT";
+    bossIntent: string;
 } | {
-    readonly type: "BOSS_REPLY";
-    readonly answer: string;
-    readonly questionId?: string;
+    type: "BOSS_REPLY";
+    answer: string;
+    questionId?: string;
+} | {
+    type: "BOSS_INTERRUPT";
+    targetId: InterruptTargetId;
 }, {
-    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
+    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
 }, {
     src: "player";
     logic: import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>;
+    id: string | undefined;
+} | {
+    src: "script";
+    logic: import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>;
     id: string | undefined;
 } | {
     src: "playbook";
@@ -165,177 +149,176 @@ export declare const devMachine: import("xstate").StateMachine<DevContext, {
 }, {
     type: "playbook.acceptedOutcome";
     params: {
-        readonly source: string;
-        readonly target: string;
-        readonly acceptedOutcome: string;
+        source: string;
+        target: string;
+        acceptedOutcome: string;
     };
 } | {
     type: "playbook.deliveryMilestone";
     params: JsonValue;
 } | {
-    type: "rememberActorError";
-    params: import("xstate").NonReducibleUnknown;
-} | {
     type: "rememberBossReply";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberMalformedPlayerOutput";
+    type: "startFreshRun";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "clearBossReplyContext";
+    type: "rememberInvalidReply";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "setPendingBossQuestion";
-    params: PendingBossQuestionParams;
-} | {
-    type: "rememberMalformedBossReply";
+    type: "askBoss";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "startDev";
+    type: "acceptDiscussionComplete";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "completeDiscussion";
+    type: "acceptPlan";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "acceptPlainPlan";
+    type: "rememberMalformedPlanning";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "acceptPullRequestPlan";
+    type: "rememberPlayerError";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "acceptBranch";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "acceptDecide";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "acceptCode";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "completeWithChildResult";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "relayInsufficientSuccess";
     params: {
-        readonly path: DevPullRequestPath;
+        playbookId: ChildPlaybookId;
     };
 } | {
-    type: "rememberBranchResult";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberDecideResult";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberCodeResult";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeWithChildSuccess";
+    type: "relayAuthoredFailure";
     params: {
-        readonly childPlaybookId: "code" | "pr";
+        playbookId: ChildPlaybookId;
     };
 } | {
-    type: "completeWithInsufficientResult";
-    params: {
-        readonly playbookId: DevChildPlaybookId;
-    };
+    type: "rememberHeadRefusal";
+    params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "completeWithAuthoredChildResult";
-    params: {
-        readonly playbookId: DevChildPlaybookId;
-    };
+    type: "rememberInvalidHeadCheck";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberControlError";
+    params: import("xstate").NonReducibleUnknown;
 }, {
-    type: "needsBossReplyWithQuestion";
+    type: "asksBoss";
     params: unknown;
 } | {
-    type: "emptyBossReply";
+    type: "merged";
     params: unknown;
 } | {
-    type: "startsDev";
+    type: "isReplyFor";
+    params: {
+        stateId: ResumableStateId;
+    };
+} | {
+    type: "canStart";
     params: unknown;
 } | {
-    type: "discussionCompleteAfterBossReply";
+    type: "hasNewRequest";
     params: unknown;
 } | {
-    type: "needsBossReplyWithoutQuestion";
+    type: "discussionCompleteAfterReply";
     params: unknown;
 } | {
-    type: "decideSucceeded";
+    type: "plansCode";
     params: unknown;
 } | {
-    type: "codeSucceededOnPullRequestPath";
+    type: "plansDecideThenCode";
     params: unknown;
 } | {
-    type: "codeSucceededOnPlainPath";
+    type: "plansCodeViaPullRequest";
     params: unknown;
 } | {
-    type: "prSucceeded";
+    type: "plansDecideThenCodeViaPullRequest";
     params: unknown;
 } | {
-    type: "codePlanned";
+    type: "branchedForCode";
     params: unknown;
 } | {
-    type: "decideThenCodePlanned";
+    type: "branchedForDecide";
     params: unknown;
 } | {
-    type: "codeViaPullRequestPlanned";
+    type: "decided";
     params: unknown;
 } | {
-    type: "decideThenCodeViaPullRequestPlanned";
+    type: "codedOnPlainPath";
     params: unknown;
 } | {
-    type: "branchSucceededForCode";
+    type: "codedOnPullRequestPath";
     params: unknown;
 } | {
-    type: "branchSucceededForDecide";
+    type: "headMatches";
     params: unknown;
 } | {
-    type: "authoredBranchResult";
+    type: "headRefused";
     params: unknown;
 } | {
-    type: "authoredDecideResult";
-    params: unknown;
-} | {
-    type: "authoredCodeResult";
-    params: unknown;
-} | {
-    type: "authoredPrResult";
-    params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "callCode" | "callDecide" | "callCodeAfterDecide" | "createBranch" | "openPullRequest" | "planAnalysis" | "discussionComplete" | "reportedChildFailure", string, DevInput, {
+    type: "isAuthoredChildFailure";
+    params: {
+        playbookId: ChildPlaybookId;
+    };
+}, never, "done" | "stopped" | "failed" | "awaitBossReply" | "ready" | "discussionComplete" | "planning" | "codeCall" | "decideCall" | "branchCall" | "codeAfterDecideCall" | "checkHead" | "prCall", string, DevInput, {
     readonly status: "discussion-complete";
 } | {
     readonly status: "complete";
-    /** The final child of the selected path: `pr` on a pull-request path. */
     readonly childPlaybookId: "code" | "pr";
-    /** The successful result of that final child call, when it has one. */
     readonly childOutput?: JsonValue;
 } | {
     readonly status: "child-failed";
-    /** The relayed canonical child result that ended the selected path. */
-    readonly childResult: CompletedChildResult;
+    readonly childResult: JsonValue;
 }, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "dev";
     states: {
         readonly ready: {
             id: "ready";
         };
-        readonly planAnalysis: {
-            id: "planAnalysis";
+        readonly planning: {
+            id: "planning";
         };
         readonly awaitBossReply: {
             id: "awaitBossReply";
         };
-        readonly createBranch: {
-            id: "createBranch";
+        readonly branchCall: {
+            id: "branchCall";
         };
-        readonly callCode: {
-            id: "callCode";
+        readonly decideCall: {
+            id: "decideCall";
         };
-        readonly callDecide: {
-            id: "callDecide";
+        readonly codeAfterDecideCall: {
+            id: "codeAfterDecideCall";
         };
-        readonly callCodeAfterDecide: {
-            id: "callCodeAfterDecide";
+        readonly codeCall: {
+            id: "codeCall";
         };
-        readonly openPullRequest: {
-            id: "openPullRequest";
+        readonly checkHead: {
+            id: "checkHead";
+        };
+        readonly prCall: {
+            id: "prCall";
         };
         readonly failed: {
             id: "failed";
         };
-        readonly discussionComplete: {
-            id: "discussionComplete";
-        };
         readonly done: {
             id: "done";
         };
-        readonly reportedChildFailure: {
-            id: "reportedChildFailure";
+        readonly discussionComplete: {
+            id: "discussionComplete";
+        };
+        readonly stopped: {
+            id: "stopped";
         };
     };
 }>;
-export default devMachine;

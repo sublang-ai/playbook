@@ -20,6 +20,7 @@ import {
   enumerateNestedPlaybookStates,
   enumeratePlayerStates,
 } from './code.fsm.introspect.js';
+import { machineSteps, stateOf } from './test-support/machine-items.js';
 import { codePlaybookRegistryEntry } from '../../code/playbooks/code/code.playbook/code.registry.js';
 
 const source = readFileSync(
@@ -35,19 +36,30 @@ const gearsText = readFileSync(
 const gears = gearsActionItems(gearsText);
 const byId = new Map(gears.map((item) => [item.id, item]));
 const itemBodies = gearsItemBodies(gearsText);
+const FIRST = stateOf(codeMachine, 'code-1');
+const TASK = stateOf(codeMachine, 'code-2');
+const CHECK = stateOf(codeMachine, 'code-40');
+const CORRECTION = stateOf(codeMachine, 'code-41');
+const REVIEW = stateOf(codeMachine, 'code-3');
 
 interface RawTransition {
-  guard?: string;
   target?: string;
-  actions?: string;
+  reenter?: boolean;
 }
 
-interface RawReviewState {
+interface RawInvokingState {
+  type?: string;
+  description?: string;
+  tags?: readonly string[];
+  meta?: unknown;
   invoke?: {
     onDone?: readonly RawTransition[];
-    onError?: readonly RawTransition[];
+    onError?: RawTransition | readonly RawTransition[];
   };
 }
+const states = (codeMachine as unknown as {
+  config: { states: Record<string, RawInvokingState> };
+}).config.states;
 
 // DR-102: a new-IR or nonfinal phase continues without a review. DR-108: the
 // continuation is the later phase's own trigger, and the absence of a review
@@ -55,11 +67,11 @@ interface RawReviewState {
 const PHASE_CONTINUATION_OUTCOMES = [
   [
     'code-2',
-    'When the first phase completes as a new-IR phase or a nonfinal IR-task phase [[code-1](#code-1)], or a later IR-task phase completes as nonfinal, Captain shall prompt Coder:',
+    'When the first phase [[code-1](#code-1)] ends with `newIr` or `moreTasks`, a later IR-task phase [[code-2](#code-2)] ends with `moreTasks`, or Boss jumps to the later IR-task phase [[code-37](#code-37)], Captain shall prompt Coder:',
   ],
   [
     'code-14',
-    '`code` shall start no review after a new-IR or a nonfinal IR-task phase [[code-1](#code-1)] [[code-2](#code-2)].',
+    'When a new-IR or a nonfinal IR-task phase completes [[code-1](#code-1)] [[code-2](#code-2)], `code` shall continue with the next unfinished IR-task phase [[code-2](#code-2)] without a review.',
   ],
 ] as const;
 
@@ -74,20 +86,17 @@ function gearsSection(id: string): string {
 const stateName = (target: string | undefined): string | undefined =>
   target?.startsWith('#') ? target.slice(1) : target;
 
-function route(transition: RawTransition | undefined) {
-  return {
-    guard: transition?.guard,
-    target: stateName(transition?.target),
-    actions: transition?.actions,
-  };
-}
+const targets = (arms: RawTransition | readonly RawTransition[] | undefined) =>
+  [arms ?? []].flat().map((arm) => stateName((arm as RawTransition).target));
 
 const CONTEXT: CodeContext = {
   runResults: '',
   callerInput: 'Implement the request.',
   coderOutput: 'Committed the requested change.',
-  codeCommit: 'abc123',
-  codeCommits: ['abc123'],
+  baseCommit: 'a'.repeat(40),
+  before: `${'a'.repeat(40)} ${'c'.repeat(40)}`,
+  checkResult: 'b'.repeat(40),
+  correctionSent: false,
   irNumber: '040',
   irTask: 'Implement task 1.',
 };
@@ -110,10 +119,14 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     );
   });
 
-  it('maps exactly CODE-1 through CODE-3 once', () => {
+  it('maps the three commands, the three Coder steps and the REVIEW call once in source order', () => {
     expect(gears.map(({ id }) => id)).toEqual([
+      'code-38',
+      'code-39',
       'code-1',
       'code-2',
+      'code-40',
+      'code-41',
       'code-3',
     ]);
     // Every other item is a requirement or test item: no prompt, no result
@@ -123,14 +136,15 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       expect(body, id).not.toMatch(/^>/m);
       expect(body, id).not.toMatch(/^Results:/m);
     }
-    const stateItems = [
-      ...enumeratePlayerStates(codeMachine),
-      ...enumerateNestedPlaybookStates(codeMachine),
-    ].map(({ sourceItem }) => sourceItem);
     // A state cites its item ignoring ASCII letter case (DR-108 §4).
     expect(
-      stateItems.map((sourceItem) => gearsItemFor(gears, sourceItem)?.id).sort(),
-    ).toEqual(gears.map(({ id }) => id).sort());
+      machineSteps(codeMachine).map(({ actor, sourceItem }) => [actor, sourceItem]),
+    ).toEqual([
+      ['script', 'code-38'], ['script', 'code-39'],
+      ['player', 'code-1'], ['player', 'code-2'],
+      ['script', 'code-40'], ['player', 'code-41'],
+      ['playbook', 'code-3'],
+    ]);
     // playbook-1: the FSM export and the registry manifest agree on the
     // (empty) ordered concurrent role sets.
     expect(concurrentRoleSets).toEqual([]);
@@ -184,6 +198,24 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     expect(gearsText).not.toMatch(/^## Prefixed prompts$/m);
   });
 
+  // playbook-73, playbook-74: what each command does to a folder is proved on
+  // the canonical text, which every Source's copy equals.
+  it('runs each command verbatim, keeps its output, and gives the check what was observed', () => {
+    for (const { actor, sourceItem, input } of machineSteps(codeMachine)) {
+      if (actor !== 'script') continue;
+      const item = gearsItemFor(gears, sourceItem)!;
+      const script = input(CONTEXT);
+      expect(script.command, sourceItem).toBe(item.prompt.join('\n'));
+      expect(script.keepStdout, sourceItem).toBe(true);
+      expect(Object.entries(script.result), sourceItem).toEqual(
+        item.results.map(({ guard, description }) => [guard, description]),
+      );
+      expect(script.values, sourceItem).toEqual(
+        sourceItem === 'code-40' ? { before: CONTEXT.before } : {},
+      );
+    }
+  });
+
   it('omits the retired commit response format from the authored artifacts', () => {
     expect(source).not.toContain(RETIRED_COMMIT_RESPONSE_INSTRUCTION);
     expect(gearsText).not.toContain(RETIRED_COMMIT_RESPONSE_INSTRUCTION);
@@ -195,16 +227,29 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
   });
 
   it('gates the adjudicated implementation and IR outcomes on their own evidence', () => {
-    const requiredPass = 'Every required check has a recorded passing result on inputs matching the commit';
-    for (const state of enumeratePlayerStates(codeMachine)) {
-      const { result } = state.getInput(CONTEXT);
-      expect(result.finalTask, state.sourceItem).toContain(requiredPass);
-      expect(result.finalTask, state.sourceItem).toContain('The commit message and report identify the IR, commands or procedures, and results');
-      if (state.stateId === 'firstPhase') {
-        expect(result.directCommit).toContain('one-commit change with no requirement to use an IR for this change');
-        expect(result.directCommit).toContain(`${requiredPass}, or Coder explains why none applies`);
-        expect(result.directCommit).toContain('including all required checks and any original IR reference supplied in the request');
-        expect(result.irCommit).toContain('one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented.');
+    const everyOutcome = [
+      "Coder's result affirmatively supports this outcome, whatever the presentation format of the reply.",
+      'A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome.',
+    ];
+    const everyObligation = 'The result establishes that the phase commit accounts for every obligation due in this phase.';
+    const requiredPass = 'The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome.';
+    const evidence: Readonly<Record<string, readonly string[]>> = {
+      directImplementation: ['the request allows direct implementation', everyObligation, requiredPass],
+      newIr: ['The result establishes that the requested obligations and their task assignments are recorded, and identifies the created IR.'],
+      moreTasks: ['an IR task still has unfinished Coder work', everyObligation, 'The result identifies the IR and the implemented task.'],
+      finalTask: ["Coder's IR work is complete", everyObligation, requiredPass, 'The result identifies the IR and the implemented task.'],
+    };
+    for (const [item, outcomes] of [
+      ['code-1', ['directImplementation', 'newIr', 'moreTasks', 'finalTask']],
+      ['code-2', ['moreTasks', 'finalTask']],
+    ] as const) {
+      const { result } = enumeratePlayerStates(codeMachine)
+        .find(({ sourceItem }) => sourceItem === item)!.getInput(CONTEXT);
+      expect(Object.keys(result)).toEqual([...outcomes, 'needsBossReply']);
+      for (const outcome of outcomes) {
+        for (const text of [...everyOutcome, ...evidence[outcome]!]) {
+          expect(result[outcome], `${item} ${outcome}`).toContain(text);
+        }
       }
     }
   });
@@ -219,28 +264,16 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       expect(item?.delegated).toBe(false);
       expect(item?.player).toBeUndefined();
     }
-    expect(
-      enumeratePlayerStates(codeMachine).some(
-        ({ sourceItem }) => sourceItem === 'CODE-3',
-      ),
-    ).toBe(false);
     expect(enumerateNestedPlaybookStates(codeMachine)).toHaveLength(1);
   });
 
-  it('relays all commit identities and the final verification report from current and legacy contexts', () => {
+  it('relays the scope from the first commit to the checked one and the final verification report', () => {
     const [review] = enumerateNestedPlaybookStates(codeMachine);
-    const commits = ['first-receipt-oid', 'second-receipt-oid'];
     const finalReport = [
       'Completed IR 040 and committed the requested change.',
       '`pnpm test` passed.',
       'The CLI exited with status 0 in the fresh-worktree procedure.',
     ].join('\n');
-    const legacy = JSON.parse(JSON.stringify({
-      ...CONTEXT,
-      codeCommits: commits,
-      coderOutput: finalReport,
-    })) as CodeContext;
-    const current = { ...legacy, codeCommitsText: commits.join(', ') };
     const expected = [
       'Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.',
       'Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.',
@@ -248,167 +281,70 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       'Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.',
       '',
       '> Original intent: Implement the request.',
-      '> Review scope: all requested work, including first-receipt-oid, second-receipt-oid and the resulting repository state.',
+      `> Review scope: all requested work, including the commits after ${CONTEXT.baseCommit} up to ${CONTEXT.checkResult}, and the resulting repository state.`,
       '> Coder output: Completed IR 040 and committed the requested change.',
       '> `pnpm test` passed.',
       '> The CLI exited with status 0 in the fresh-worktree procedure.',
       '',
       '> IR number: 040',
     ].join('\n');
-    expect(review.getInput(legacy).text).toBe(expected);
-    expect(review.getInput(current).text).toBe(expected);
-    expect(legacy).not.toHaveProperty('codeCommitsText');
+    expect(review!.getInput({ ...CONTEXT, coderOutput: finalReport }).text).toBe(expected);
   });
 
   it('matches every authored post-REVIEW outcome to its compiled route', () => {
     expect(source).toContain('When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.');
-    expect(source).toContain('call the `review` playbook once over every `code`-owned commit');
+    expect(source).toContain('call the `review` playbook once over the checked work');
     expect(source).toContain('A nested REVIEW control-plane failure parks CODE as failed and retains the error.');
-    expect(gearsSection('code-5')).toContain("{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}");
-    expect(gearsSection('code-5')).toContain("{status:'review-blocked',lastCodeCommit,assessment}");
+    expect(gearsSection('code-5')).toContain("{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}");
+    expect(gearsSection('code-32')).toContain("{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}");
+    // delivered-runs-6: each success is one complete milestone.
+    expect(gearsSection('code-51')).toContain('the complete delivery milestone `code`, "Reviewed work committed", identified by `evaluatedRevision`');
+    expect(gearsSection('code-52')).toContain('the complete delivery milestone `code`, "Work committed, review findings remain", identified by `evaluatedRevision`');
+    expect(gearsSection('code-33')).toContain("{status:'review-blocked',lastCodeCommit,assessment}");
     expect(gearsSection('code-6')).toContain("{status:'review-failed',lastCodeCommit,error}");
-    expect(gearsSection('code-7')).toContain('retain the control-plane error');
-    expect(gearsSection('code-18')).toContain('`verdict` equal to `clean`, `ready-with-findings` or `blocked`');
+    expect(gearsSection('code-7')).toContain('fails in the control plane, `code` shall park as failed and retain the error');
+    expect(gearsSection('code-18')).toContain('exactly `{verdict,evaluatedRevision,reviewerOutput}`');
     for (const [id, outcome] of PHASE_CONTINUATION_OUTCOMES) {
       expect(gearsSection(id), id).toContain(outcome);
     }
 
-    const states = (codeMachine as unknown as {
-      config: {
-        states: Record<string, RawReviewState & { invoke?: { onDone?: readonly RawTransition[] } }>;
-      };
-    }).config.states;
-    const review = states.reviewIntent?.invoke;
-    expect({
-      approved: route(review?.onDone?.[0]),
-      approvedWithFindings: route(review?.onDone?.[1]),
-      blockedAssessment: route(review?.onDone?.[2]),
-      invalidAssessment: route(review?.onDone?.[3]),
-      authoredFailure: route(review?.onError?.[0]),
-      controlFailure: route(review?.onError?.[1]),
-    }).toEqual({
-      approved: {
-        guard: 'reviewPassed',
-        target: 'done',
-        actions: 'rememberAssessment',
-      },
-      approvedWithFindings: {
-        guard: 'reviewReadyWithFindings',
-        target: 'passedWithFindings',
-        actions: 'rememberAssessment',
-      },
-      blockedAssessment: {
-        guard: 'reviewBlocked',
-        target: 'reviewBlocked',
-        actions: 'rememberAssessment',
-      },
-      invalidAssessment: {
-        guard: undefined,
-        target: 'reviewFailed',
-        actions: 'rememberInvalidAssessment',
-      },
-      authoredFailure: {
-        guard: 'authoredReviewFailure',
-        target: 'reviewFailed',
-        actions: 'rememberAuthoredReviewFailure',
-      },
-      controlFailure: {
-        guard: undefined,
-        target: 'failed',
-        actions: 'rememberActorError',
-      },
-    });
+    // The arms by where they lead; the transition coverage shows which event
+    // takes each.
+    expect(targets(states[REVIEW]?.invoke?.onDone)).toEqual([
+      'done', 'passedWithFindings', 'reviewBlocked', 'reviewFailed', 'failed',
+    ]);
+    expect(targets(states[REVIEW]?.invoke?.onError)).toEqual(['reviewFailed', 'failed']);
     // DR-102: the phase arms route by finality, never through a review.
-    const armTargets = (stateId: string) =>
-      (states[stateId]?.invoke?.onDone ?? []).map((arm) => [
-        arm.guard,
-        stateName(arm.target),
-      ]);
-    expect(armTargets('firstPhase')).toEqual([
-      ['needsBossReplyWithQuestion', 'awaitBossReply'],
-      ['acceptDirectCommit', 'reviewIntent'],
-      ['acceptIrCommit', 'irTaskPhase'],
-      ['acceptMoreTasks', 'irTaskPhase'],
-      ['acceptFinalTask', 'reviewIntent'],
-      [undefined, 'failed'],
+    expect(targets(states[FIRST]?.invoke?.onDone)).toEqual([
+      CHECK, TASK, TASK, CHECK, 'awaitBossReply', 'failed',
     ]);
-    expect(armTargets('irTaskPhase')).toEqual([
-      ['needsBossReplyWithQuestion', 'awaitBossReply'],
-      ['acceptMoreTasks', 'irTaskPhase'],
-      ['acceptFinalTask', 'reviewIntent'],
-      [undefined, 'failed'],
-    ]);
+    expect(targets(states[TASK]?.invoke?.onDone)).toEqual([TASK, CHECK, 'awaitBossReply', 'failed']);
     // The self-loop restarts the Coder actor for the next task.
+    expect(states[TASK]?.invoke?.onDone?.[0]?.reenter).toBe(true);
+    // playbook-74: only a passed check reaches REVIEW, and a correction only
+    // the check.
+    expect(targets(states[CHECK]?.invoke?.onDone)).toEqual([REVIEW, CORRECTION, 'failed', 'failed']);
+    expect(targets(states[CORRECTION]?.invoke?.onDone)).toEqual([CHECK, 'awaitBossReply', 'failed']);
     expect(
-      (states.irTaskPhase?.invoke?.onDone?.[1] as { reenter?: boolean } | undefined)?.reenter,
-    ).toBe(true);
+      Object.entries(states).flatMap(([id, { invoke }]) =>
+        [...targets(invoke?.onDone), ...targets(invoke?.onError)].includes(REVIEW) ? [id] : []),
+    ).toEqual([CHECK]);
   });
 
   it('publishes a distinct terminal meaning per authored outcome', () => {
-    const states = (codeMachine as unknown as {
-      config: {
-        states: Record<
-          string,
-          { type?: string; description?: string } & RawReviewState
-        >;
-      };
-    }).config.states;
-
-    const finalIds = Object.entries(states)
-      .filter(([, state]) => state.type === 'final')
-      .map(([id]) => id)
-      .sort();
-    expect(finalIds).toEqual(['done', 'passedWithFindings', 'reviewBlocked', 'reviewFailed']);
-
-    const armList = (value: unknown): readonly RawTransition[] =>
-      value === undefined
-        ? []
-        : ((Array.isArray(value) ? value : [value]) as RawTransition[]);
-
-    const entering = new Map<string, string[]>();
-    for (const state of Object.values(states)) {
-      for (const arm of [
-        ...armList(state.invoke?.onDone),
-        ...armList(state.invoke?.onError),
-      ]) {
-        const target = stateName(arm.target);
-        if (target === undefined || !finalIds.includes(target)) continue;
-        entering.set(target, [
-          ...(entering.get(target) ?? []),
-          String(arm.actions),
-        ]);
-      }
-    }
-
-    // Every arm entering a terminal state carries that state's own outcome, so
-    // the description a host quotes holds however the run arrived there.
-    expect(entering.get('done')).toEqual(['rememberAssessment']);
-    expect(entering.get('passedWithFindings')).toEqual(['rememberAssessment']);
-    expect(entering.get('reviewBlocked')).toEqual(['rememberAssessment']);
-    expect(entering.get('reviewFailed')?.sort()).toEqual([
-      'rememberAuthoredReviewFailure',
-      'rememberInvalidAssessment',
+    expect(
+      Object.entries(states)
+        .filter(([, state]) => state.type === 'final')
+        .map(([id, { description }]) => [id, description]),
+    ).toEqual([
+      ['done', 'The coding request is complete and its one review was clean.'],
+      ['passedWithFindings', 'The coding request passed its one review as ready with findings.'],
+      ['reviewBlocked', 'The one review blocked the work of the coding request.'],
+      ['reviewFailed', 'The one review returned an unknown verdict or an invalid record, or ended in an authored abort or failure; the run is unfinished.'],
     ]);
-    expect(states.done?.description).toBe('CODE completed with a clean final review.');
-    expect(states.passedWithFindings?.description).toBe('CODE completed with remaining findings that permit the stated use.');
-    expect(states.reviewBlocked?.description).toBe('CODE stopped because the final review found a blocker.');
-    expect(states.reviewFailed?.description).toBe('CODE stopped without a valid final review assessment.');
   });
 
   it('publishes stable descriptions and the correct runtime tags', () => {
-    const states = (codeMachine as unknown as {
-      config: {
-        states: Record<
-          string,
-          {
-            type?: string;
-            description?: string;
-            tags?: readonly string[];
-            meta?: unknown;
-          }
-        >;
-      };
-    }).config.states;
     // DR-048: every final state declares whether its outcome means success
     // or failure, so a caller routes CODE's report of a failed review
     // through its own error path without reading CODE's output fields.
@@ -424,10 +360,11 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
         .map(([id]) => id)
         .sort(),
     ).toEqual(Object.keys(terminalKinds).sort());
-    for (const id of ['firstPhase', 'irTaskPhase']) {
-      expect(states[id]?.tags).toContain('playbook.busy');
+    for (const { stateId } of machineSteps(codeMachine)) {
+      expect(states[stateId]?.tags, stateId).toContain(
+        stateId === REVIEW ? 'playbook.suspended' : 'playbook.busy',
+      );
     }
-    expect(states.reviewIntent?.tags).toContain('playbook.suspended');
     for (const id of ['ready', 'awaitBossReply', 'failed']) {
       expect(states[id]?.tags).toContain('playbook.parked');
     }

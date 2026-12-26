@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-//
-// FSM object artifact compiled from ./dev.gears.md by gears2fsm.
-// It defines only the machine, actor contracts, and typed inputs; the linked
-// runtime supplies the `player` and `playbook` actor implementations.
 import { assign, fromPromise, setup } from 'xstate';
 import { validatePlaybookCallResult } from '@sublang/playbook/xstate-runtime';
-/** DEV declares no parallel group. */
 export const concurrentRoleSets = [];
-// DEV-1: the item's blockquote, verbatim, with the outer GEARS marker removed.
-const PLAN_ANALYSIS_PROMPT = [
+// ---------------------------------------------------------------------------
+// Prompt and result contracts
+// ---------------------------------------------------------------------------
+const NEEDS_BOSS_REPLY = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
+const PLANNING_PROMPT = [
     'Plan which playbooks run for this request. The called playbooks do the work.',
     'The original request is both the goal and the limit. The plan and its note add no work to it.',
     'Read the specs and inspect the repository only as far as the routing choice requires.',
@@ -37,399 +35,387 @@ const PLAN_ANALYSIS_PROMPT = [
     '> Prior discussion: <discussion-context>',
     '> Run results: <run-results>',
 ].join('\n');
-const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
-// DEV-1 local result contract: the authored `Results:` bullets in declared
-// order, plus the universal Boss-reply suspension.
-const PLAN_ANALYSIS_RESULT = {
-    discussionComplete: 'After a Boss reply that settles that no repository work should follow, Analyst concluded the discussion; dev completes without a child call or repository change.',
-    code: 'Analyst chose local CODE for a settled design because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
-    decideThenCode: 'Analyst chose local DECIDE then CODE for an open or contradicted design decision because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
-    codeViaPullRequest: 'Analyst chose CODE for a settled design and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
-    decideThenCodeViaPullRequest: 'Analyst chose DECIDE then CODE for an open or contradicted design decision and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
-    needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-};
-// Every child request starts with the accepted planning context.
-const PLANNED_CALL_TEMPLATE = [
-    '> Original request: <development-request>',
-    '> Prior discussion: <discussion-context>',
-    '> Planning result: <planning-result>',
-];
-const DECIDE_CALL_TEMPLATE = [
-    ...PLANNED_CALL_TEMPLATE,
-    '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.',
-];
-const DELIVERY_SCOPE = '> Delivery scope: <delivery-scope>';
-const CODE_REQUIREMENTS = [
-    DELIVERY_SCOPE,
-    '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.',
-];
-const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, ...CODE_REQUIREMENTS];
-// DEV-4.
-const CODE_AFTER_DECIDE_CALL_TEMPLATE = [
-    ...PLANNED_CALL_TEMPLATE,
-    '> DECIDE commit: <decide-commit>',
-    '> Evaluated revision: <evaluated-revision>',
-    '> Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>',
-    ...CODE_REQUIREMENTS,
-];
-// DEV-6.
-const PULL_REQUEST_CALL_TEMPLATE = [
-    ...PLANNED_CALL_TEMPLATE,
-    '> Issue summary: <issue-summary>',
-    '> Branch: <branch>',
-    '> Base revision: <base-revision>',
-    DELIVERY_SCOPE,
-    '> CODE commit: <last-code-commit>',
-    '> CODE review: passed',
-    '> Evaluated revision: <final-evaluated-revision>',
-];
-const STATE_DESCRIPTIONS = {
-    ready: 'Waiting for a development request.',
-    planAnalysis: 'Analyst chooses the development path and delivery destination.',
-    awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
-    createBranch: 'The BRANCH playbook prepares the branch for the pull-request delivery path.',
-    callCode: 'The CODE playbook implements the planned development path.',
-    callDecide: 'The DECIDE playbook settles the decision the planned development path requires.',
-    callCodeAfterDecide: 'The CODE playbook implements the development path DECIDE settled.',
-    openPullRequest: 'The PR playbook delivers the implemented branch through a pull request.',
-    failed: 'DEV failed outside a child result contract and waits for a new development request.',
-    discussionComplete: 'After a Boss reply, the planning discussion concluded with no child call or repository change.',
-    done: "The selected development path completed with its final child playbook's successful result.",
-    reportedChildFailure: 'DEV stopped because a playbook it called was aborted, failed, or did not return the result DEV needs. DEV needs CODE to finish with a clean review: findings that review leaves open stop DEV even when they permit the stated use.',
-};
-function playbookMeta(stateId) {
-    return {
-        playbook: { stateId, description: STATE_DESCRIPTIONS[stateId] },
-    };
-}
-function roleMeta(stateId, role) {
-    return {
-        playbook: { stateId, description: STATE_DESCRIPTIONS[stateId], role },
-    };
-}
-function terminalMeta(stateId, terminal) {
-    return {
-        playbook: { stateId, description: STATE_DESCRIPTIONS[stateId], terminal },
-    };
-}
-const PLAN_ANALYSIS_QUESTION = {
-    resumeStateId: 'planAnalysis',
-    sourceItem: 'DEV-1',
-    asker: { kind: 'role', roleId: 'analyst' },
-};
+const DECIDE_USE_LINE = '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
+const CODE_USE_LINE = '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
+const DESIGN_CORRECTIONS_LABEL = 'Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision';
+// ---------------------------------------------------------------------------
+// Structural helpers
+// ---------------------------------------------------------------------------
 function isRecord(value) {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-        return false;
-    }
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null;
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-function isNonEmptyString(value) {
+function isNonBlank(value) {
     return typeof value === 'string' && value.trim().length > 0;
 }
-// ---------------------------------------------------------------------------
-// Player output (DEV-1), narrowed structurally from an unknown done event.
-function playerOutputOf(event) {
-    if (!isRecord(event))
-        return undefined;
-    return isRecord(event.output) ? event.output : undefined;
+function hasExactKeys(record, keys) {
+    const own = Object.keys(record);
+    return (own.length === keys.length &&
+        keys.every((key) => Object.prototype.hasOwnProperty.call(record, key)));
 }
-function hasGuard(event, guard) {
-    return playerOutputOf(event)?.guard === guard;
+function isGitOid(value) {
+    return typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 }
-function outputText(event, field) {
-    const value = playerOutputOf(event)?.[field];
-    return isNonEmptyString(value) ? value : undefined;
-}
-function plannedPath(guard) {
-    return ({ event }) => hasGuard(event, guard) && outputText(event, 'planningResult') !== undefined;
-}
-// Discussion complete is available only after a Boss reply: the Analyst
-// invocation that returns it must have been resumed with Boss's answer.
-function discussionCompleteAfterBossReply({ context, event, }) {
-    return (hasGuard(event, 'discussionComplete') &&
-        context.pendingBossQuestion !== undefined &&
-        isNonEmptyString(context.bossReply));
-}
-function needsBossReplyWithQuestion({ event }) {
-    return (hasGuard(event, 'needsBossReply') && outputText(event, 'question') !== undefined);
-}
-function needsBossReplyWithoutQuestion({ event }) {
-    return (hasGuard(event, 'needsBossReply') && outputText(event, 'question') === undefined);
-}
-// ---------------------------------------------------------------------------
-// Child outputs, read only from each child's canonical structured result and
-// checked against the packaged public output interfaces.
-function childOutputOf(event) {
+function eventOutput(event) {
     return isRecord(event) ? event.output : undefined;
 }
-function childErrorOf(event) {
+function eventError(event) {
     return isRecord(event) ? event.error : undefined;
 }
-function branchSuccessOf(value) {
-    if (!isRecord(value) ||
-        (value.status !== 'branched' && value.status !== 'continued') ||
-        !hasExactFields(value, 'status', 'branch', 'issueSummary', 'baseRevision') ||
-        !isNonEmptyString(value.branch) ||
-        !isRevision(value.baseRevision) ||
-        !isNonEmptyString(value.issueSummary)) {
+function eventField(event, field) {
+    return isRecord(event) ? event[field] : undefined;
+}
+const PLAN_GUARDS = [
+    'code',
+    'decideThenCode',
+    'codeViaPullRequest',
+    'decideThenCodeViaPullRequest',
+];
+function readPlanningOutput(event) {
+    const output = eventOutput(event);
+    if (!isRecord(output) || !isJsonValue(output))
         return undefined;
+    const guard = output.guard;
+    if (guard === 'discussionComplete')
+        return { guard };
+    if (guard === 'needsBossReply') {
+        return isNonBlank(output.question) ? { guard, question: output.question } : undefined;
     }
-    return {
-        branch: value.branch,
-        baseRevision: value.baseRevision,
-        issueSummary: value.issueSummary,
-    };
-}
-const GIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-function isRevision(value) {
-    return typeof value === 'string' && GIT_OID.test(value);
-}
-function hasExactFields(record, ...fields) {
-    return Object.keys(record).length === fields.length && fields.every((key) => Object.hasOwn(record, key));
-}
-function decideSuccessOf(value) {
-    if (!isRecord(value))
-        return undefined;
-    const { decideCommit, evaluatedRevision, ...verdict } = value;
-    if (!isRevision(decideCommit) || !isRevision(evaluatedRevision))
-        return undefined;
-    if (hasExactFields(verdict, 'status') && verdict.status === 'complete') {
-        return { decideCommit, evaluatedRevision };
-    }
-    if (hasExactFields(verdict, 'status', 'reviewerOutput') &&
-        verdict.status === 'ready-with-findings' && isNonEmptyString(verdict.reviewerOutput)) {
-        return { decideCommit, evaluatedRevision, designFindings: verdict.reviewerOutput };
+    for (const plan of PLAN_GUARDS) {
+        if (guard === plan) {
+            return isNonBlank(output.planningResult)
+                ? { guard: plan, planningResult: output.planningResult }
+                : undefined;
+        }
     }
     return undefined;
 }
-function codeSuccessOf(value) {
-    if (!isRecord(value))
+function readPlan(event, guard) {
+    const output = readPlanningOutput(event);
+    return output !== undefined && output.guard === guard ? output.planningResult : undefined;
+}
+function readBranchResult(event) {
+    const output = eventOutput(event);
+    if (!isRecord(output) || !isJsonValue(output))
         return undefined;
-    const { lastCodeCommit, finalEvaluatedRevision, ...verdict } = value;
-    if (!isRevision(lastCodeCommit) ||
-        !isRevision(finalEvaluatedRevision) ||
-        !hasExactFields(verdict, 'status', 'allReviewsPassed') ||
-        verdict.status !== 'complete' ||
-        verdict.allReviewsPassed !== true)
+    if (!hasExactKeys(output, ['status', 'branch', 'issueSummary', 'baseRevision']))
+        return undefined;
+    const { status, branch, issueSummary, baseRevision } = output;
+    if (status !== 'branched' && status !== 'continued')
+        return undefined;
+    if (!isNonBlank(branch) || !isNonBlank(issueSummary) || !isGitOid(baseRevision))
+        return undefined;
+    return { status, branch, issueSummary, baseRevision };
+}
+function readDecideResult(event) {
+    const output = eventOutput(event);
+    if (!isRecord(output) || !isJsonValue(output))
+        return undefined;
+    const { status, decideCommit, evaluatedRevision, reviewerOutput } = output;
+    if (!isGitOid(decideCommit) || !isGitOid(evaluatedRevision))
+        return undefined;
+    if (status === 'complete') {
+        if (!hasExactKeys(output, ['status', 'decideCommit', 'evaluatedRevision']))
+            return undefined;
+        return { status, decideCommit, evaluatedRevision };
+    }
+    if (status === 'ready-with-findings') {
+        if (!hasExactKeys(output, ['status', 'decideCommit', 'evaluatedRevision', 'reviewerOutput'])) {
+            return undefined;
+        }
+        if (!isNonBlank(reviewerOutput))
+            return undefined;
+        return { status, decideCommit, evaluatedRevision, designFindings: reviewerOutput };
+    }
+    return undefined;
+}
+function readCodeResult(event) {
+    const output = eventOutput(event);
+    if (!isRecord(output) || !isJsonValue(output))
+        return undefined;
+    if (!hasExactKeys(output, ['status', 'lastCodeCommit', 'finalEvaluatedRevision', 'allReviewsPassed'])) {
+        return undefined;
+    }
+    const { status, lastCodeCommit, finalEvaluatedRevision, allReviewsPassed } = output;
+    if (status !== 'complete' || allReviewsPassed !== true)
+        return undefined;
+    if (!isGitOid(lastCodeCommit) || !isGitOid(finalEvaluatedRevision))
         return undefined;
     return { lastCodeCommit, finalEvaluatedRevision };
 }
-function prSucceeded({ event }) {
-    const output = childOutputOf(event);
-    return (isRecord(output) &&
-        output.status === 'merged' &&
-        isNonEmptyString(output.pullRequest) &&
-        isNonEmptyString(output.pullRequestUrl) &&
-        typeof output.localDefaultUpdated === 'boolean');
+function headCheckOutcome(event) {
+    const output = eventOutput(event);
+    if (!isRecord(output) || !isJsonValue(output) || !hasExactKeys(output, ['guard', 'exitStatus'])) {
+        return undefined;
+    }
+    const { guard, exitStatus } = output;
+    if (typeof exitStatus !== 'number' || !Number.isInteger(exitStatus) || exitStatus < 0) {
+        return undefined;
+    }
+    const expected = exitStatus === 0 ? 'passed' : 'refused';
+    return guard === expected ? expected : undefined;
 }
-function branchSucceededFor(path) {
-    return ({ context, event }) => context.pullRequestPath === path &&
-        branchSuccessOf(childOutputOf(event)) !== undefined;
+function isPrResult(event) {
+    const output = eventOutput(event);
+    if (!isRecord(output) || !isJsonValue(output))
+        return false;
+    if (!hasExactKeys(output, ['status', 'pullRequest', 'pullRequestUrl', 'localDefaultUpdated'])) {
+        return false;
+    }
+    const { status, pullRequest, pullRequestUrl, localDefaultUpdated } = output;
+    return (status === 'merged' &&
+        typeof pullRequest === 'string' &&
+        /^[1-9][0-9]*$/.test(pullRequest) &&
+        isNonBlank(pullRequestUrl) &&
+        typeof localDefaultUpdated === 'boolean');
 }
-function decideSucceeded({ event }) {
-    return decideSuccessOf(childOutputOf(event)) !== undefined;
+function isJsonValue(value, path = []) {
+    if (value === null || typeof value === 'boolean' || typeof value === 'string')
+        return true;
+    if (typeof value === 'number')
+        return Number.isFinite(value);
+    if (typeof value !== 'object')
+        return false;
+    if (path.includes(value))
+        return false;
+    const nextPath = [...path, value];
+    const keys = Reflect.ownKeys(value);
+    if (Array.isArray(value)) {
+        if (Object.getPrototypeOf(value) !== Array.prototype)
+            return false;
+        if (keys.length !== value.length + 1)
+            return false;
+        const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+        if (lengthDescriptor === undefined ||
+            lengthDescriptor.configurable !== false ||
+            lengthDescriptor.enumerable !== false ||
+            lengthDescriptor.value !== value.length) {
+            return false;
+        }
+        for (let index = 0; index < value.length; index += 1) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+            if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor))
+                return false;
+            if (!isJsonValue(descriptor.value, nextPath))
+                return false;
+        }
+        return true;
+    }
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null)
+        return false;
+    for (const key of keys) {
+        if (typeof key !== 'string')
+            return false;
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor))
+            return false;
+        if (!isJsonValue(descriptor.value, nextPath))
+            return false;
+    }
+    return true;
 }
-function codeSucceededOnPullRequestPath({ context, event, }) {
-    return (context.pullRequestPath !== undefined &&
-        codeSuccessOf(childOutputOf(event)) !== undefined);
-}
-function codeSucceededOnPlainPath({ context, event, }) {
-    return (context.pullRequestPath === undefined &&
-        codeSuccessOf(childOutputOf(event)) !== undefined);
-}
-// ---------------------------------------------------------------------------
-// Authored rejected child results.
 export function authoredChildResult(error, expectedPlaybookId) {
     if (!(error instanceof Error))
         return undefined;
     try {
         const result = validatePlaybookCallResult(error.result, expectedPlaybookId);
-        return result.status !== 'ok' || result.terminal?.kind === 'failure'
-            ? result
-            : undefined;
+        return result.status !== 'ok' || result.terminal?.kind === 'failure' ? result : undefined;
     }
     catch {
         return undefined;
     }
 }
-function authoredResultFrom(playbookId) {
-    return ({ event }) => authoredChildResult(childErrorOf(event), playbookId) !== undefined;
+function okChildRecord(playbookId, output) {
+    return output !== undefined && isJsonValue(output)
+        ? { playbookId, status: 'ok', output }
+        : { playbookId, status: 'ok' };
 }
-function relayedChildResult(event, playbookId) {
-    const result = authoredChildResult(childErrorOf(event), playbookId);
-    if (result === undefined)
-        return undefined;
-    if (result.status === 'ok') {
-        // A child that completed at its own authored failure terminal relays its
-        // own output; an absent output is omitted rather than stored.
+function rejectedChildRecord(result) {
+    if (result.status === 'ok')
+        return okChildRecord(result.playbookId, result.output);
+    const error = result.error;
+    if (error === undefined) {
         return {
-            playbookId,
-            status: 'ok',
-            ...(result.output === undefined ? {} : { output: result.output }),
+            playbookId: result.playbookId,
+            status: result.status,
+            error: { name: 'AbortError', message: 'The playbook call was aborted.' },
         };
     }
-    const error = result.error === undefined
-        ? {
-            name: 'AbortError',
-            message: `The ${playbookId} playbook call was aborted.`,
-        }
-        : { name: result.error.name, message: result.error.message };
-    return { playbookId, status: result.status, error };
-}
-function insufficientChildResult(event, playbookId) {
-    const output = childOutputOf(event);
     return {
-        playbookId,
-        status: 'ok',
-        ...(output === undefined ? {} : { output }),
+        playbookId: result.playbookId,
+        status: result.status,
+        error: { name: String(error.name), message: String(error.message) },
     };
 }
-function normalizedControlError(error) {
+function normalizeControlError(error) {
     if (error instanceof Error) {
-        return {
-            name: error.name.length > 0 ? error.name : 'Error',
-            message: error.message,
-            ...(typeof error.stack === 'string' ? { stack: error.stack } : {}),
-        };
+        return typeof error.stack === 'string'
+            ? { name: error.name, message: error.message, stack: error.stack }
+            : { name: error.name, message: error.message };
     }
-    return {
-        name: 'Error',
-        message: typeof error === 'string' ? error : 'Actor failed with a non-Error value.',
-    };
+    return { name: 'Error', message: typeof error === 'string' ? error : 'Unknown error' };
 }
-// ---------------------------------------------------------------------------
-// Discussion history and quoted-relay composition.
-/** One consumed Analyst question and Boss reply, as relayed discussion. */
-export function renderDiscussionExchange(question, answer) {
-    return `Analyst question: ${question}\nBoss reply: ${answer}`;
+function appendBlock(existing, block) {
+    return existing.length === 0 ? block : `${existing}\n${block}`;
 }
-// Persists the answered pending Q&A pair into the typed discussion context
-// before the pending fields are replaced or cleared, so later calls relay it.
-function archivedDiscussion(context) {
-    if (context.pendingBossQuestion === undefined ||
-        !isNonEmptyString(context.bossReply)) {
+// Persist the consumed question and reply as prior discussion before they are cleared.
+function discussionAfterExchange(context) {
+    const question = context.pendingBossQuestion;
+    const reply = context.bossReply;
+    if (question === undefined || typeof reply !== 'string')
         return context.discussionContext;
-    }
-    const exchange = renderDiscussionExchange(context.pendingBossQuestion.question, context.bossReply);
-    return context.discussionContext.length > 0
-        ? `${context.discussionContext}\n\n${exchange}`
-        : exchange;
+    return appendBlock(context.discussionContext, `Analyst question: ${question.question}\nBoss reply: ${reply}`);
 }
-const RELAY_TOKEN = /<[a-z][a-z0-9-]*>/g;
-// Quoted-relay composition: an empty value contributes no line, every
-// continuation line of a multi-line value is quoted with `> ` (keeping LF/CRLF
-// separators), and no quoted line is inserted. Substitution is single-pass and
-// literal; a missing value keeps its placeholder literal.
-function composeRelay(template, values) {
-    const lines = [];
-    for (const line of template) {
-        const tokens = line.match(RELAY_TOKEN) ?? [];
-        if (tokens.some((token) => values[token] === ''))
-            continue;
-        const composed = line.replace(RELAY_TOKEN, (token) => {
-            const value = values[token];
-            return value === undefined
-                ? token
-                : value.replace(/\r?\n/g, (separator) => `${separator}> `);
-        });
-        lines.push(composed);
+function deliveryScopeFor(path, decide, baseRevision) {
+    const parts = ['The entire authorized change.'];
+    if (decide !== undefined) {
+        parts.push(`It includes the decision commit ${decide.decideCommit} and its review fixes through its evaluated revision ${decide.evaluatedRevision}.`);
     }
-    return lines.join('\n');
+    if (path === 'codeViaPullRequest' || path === 'decideThenCodeViaPullRequest') {
+        parts.push(baseRevision === undefined
+            ? 'For PR delivery it includes the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry.'
+            : `For PR delivery it includes the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry ${baseRevision}.`);
+    }
+    return parts.join(' ');
 }
-function plannedCallValues(context) {
+function isPullRequestPath(path) {
+    return path === 'codeViaPullRequest' || path === 'decideThenCodeViaPullRequest';
+}
+function isPlainPath(path) {
+    return path === 'code' || path === 'decideThenCode';
+}
+// Quoted relay: an empty value contributes no line; a multi-line value is quoted line by line.
+function quotedRelay(label, value) {
+    if (typeof value !== 'string' || value.length === 0)
+        return [];
+    return value.split('\n').map((line, index) => {
+        if (index === 0)
+            return `> ${label}: ${line}`;
+        return line === '' || line === '\r' ? `>${line}` : `> ${line}`;
+    });
+}
+function joinBlocks(blocks) {
+    return blocks
+        .filter((block) => block.length > 0)
+        .map((block) => block.join('\n'))
+        .join('\n\n');
+}
+function commonContext(context) {
+    return [
+        ...quotedRelay('Original request', context.developmentRequest),
+        ...quotedRelay('Prior discussion', context.discussionContext),
+        ...quotedRelay('Planning result', context.planningResult),
+    ];
+}
+function branchRequest(context) {
+    return joinBlocks([commonContext(context)]);
+}
+function decideRequest(context) {
+    return joinBlocks([commonContext(context), [DECIDE_USE_LINE]]);
+}
+function codeRequest(context) {
+    return joinBlocks([
+        commonContext(context),
+        [...quotedRelay('Delivery scope', context.deliveryScope), CODE_USE_LINE],
+    ]);
+}
+function codeAfterDecideRequest(context) {
+    return joinBlocks([
+        commonContext(context),
+        [
+            ...quotedRelay('DECIDE commit', context.decideCommit),
+            ...quotedRelay('Evaluated revision', context.evaluatedRevision),
+            // dev-36: the design corrections line only for ready-with-findings, with the complete report.
+            ...quotedRelay(DESIGN_CORRECTIONS_LABEL, context.designFindings),
+        ],
+        [...quotedRelay('Delivery scope', context.deliveryScope), CODE_USE_LINE],
+    ]);
+}
+function prRequest(context) {
+    return joinBlocks([
+        commonContext(context),
+        [
+            ...quotedRelay('Issue summary', context.issueSummary),
+            ...quotedRelay('Branch', context.branch),
+            ...quotedRelay('Base revision', context.baseRevision),
+            ...quotedRelay('Delivery scope', context.deliveryScope),
+            ...quotedRelay('CODE commit', context.lastCodeCommit),
+            '> CODE review: passed',
+            ...quotedRelay('Evaluated revision', context.finalEvaluatedRevision),
+        ],
+    ]);
+}
+function freshRunContext(developmentRequest, runResults) {
     return {
-        '<development-request>': context.developmentRequest,
-        '<discussion-context>': context.discussionContext,
-        '<planning-result>': context.planningResult,
+        developmentRequest,
+        discussionContext: '',
+        runResults,
+        bossReplyReceived: false,
+        path: undefined,
+        planningResult: undefined,
+        deliveryScope: undefined,
+        issueSummary: undefined,
+        branch: undefined,
+        baseRevision: undefined,
+        decideCommit: undefined,
+        evaluatedRevision: undefined,
+        designFindings: undefined,
+        lastCodeCommit: undefined,
+        finalEvaluatedRevision: undefined,
+        result: undefined,
+        pendingBossQuestion: undefined,
+        bossReply: undefined,
+        lastError: undefined,
     };
 }
-function deliveryScope(context) {
-    const scope = ['The entire authorized change.'];
-    if (context.baseRevision) {
-        scope.push('For this pull request, include the full change from the merge base with the planned target through the candidate, ' +
-            `including authorized commits already present at branch entry (${context.baseRevision}).`);
+function entryRequest(context, event) {
+    const supplied = eventField(event, 'bossIntent');
+    if (supplied === undefined) {
+        return isNonBlank(context.developmentRequest) ? context.developmentRequest : undefined;
     }
-    if (context.decideCommit && context.evaluatedRevision) {
-        scope.push(`Include the decision commit ${context.decideCommit} and its review fixes through ${context.evaluatedRevision}.`);
-    }
-    return scope.join(' ');
-}
-function codeCallText(context) {
-    return composeRelay(CODE_CALL_TEMPLATE, {
-        ...plannedCallValues(context),
-        '<delivery-scope>': deliveryScope(context),
-    });
-}
-function codeAfterDecideCallText(context) {
-    return composeRelay(CODE_AFTER_DECIDE_CALL_TEMPLATE, {
-        ...plannedCallValues(context),
-        '<delivery-scope>': deliveryScope(context),
-        '<decide-commit>': context.decideCommit,
-        '<evaluated-revision>': context.evaluatedRevision,
-        '<design-findings>': context.designFindings ?? '',
-    });
-}
-function pullRequestCallText(context) {
-    return composeRelay(PULL_REQUEST_CALL_TEMPLATE, {
-        ...plannedCallValues(context),
-        '<issue-summary>': context.issueSummary,
-        '<branch>': context.branch,
-        '<base-revision>': context.baseRevision,
-        '<delivery-scope>': deliveryScope(context),
-        '<last-code-commit>': context.lastCodeCommit,
-        '<final-evaluated-revision>': context.finalEvaluatedRevision,
-    });
+    return isNonBlank(supplied) ? supplied : undefined;
 }
 // ---------------------------------------------------------------------------
-// Boss entry and reply surfaces.
-function startsDev({ event }) {
-    return (event.type === 'START_DEV' &&
-        typeof event.developmentRequest === 'string' &&
-        event.developmentRequest.trim().length > 0);
+// Transition helpers
+// ---------------------------------------------------------------------------
+function matchesPlanningQuestion(pending) {
+    return pending?.questionId === 'planning' && pending.resumeStateId === 'planning' &&
+        pending.sourceItem === 'dev-1' && pending.asker?.kind === 'role' &&
+        pending.asker.roleId === 'analyst' && isNonBlank(pending.question);
 }
-function emptyBossReply({ event }) {
-    return (event.type === 'BOSS_REPLY' &&
-        (typeof event.answer !== 'string' || event.answer.trim().length === 0));
+function clearBossReplyContext() {
+    return { pendingBossQuestion: undefined, bossReply: undefined };
+}
+function setPendingBossQuestion(question) {
+    return {
+        questionId: 'planning',
+        resumeStateId: 'planning',
+        sourceItem: 'dev-1',
+        asker: { kind: 'role', roleId: 'analyst' },
+        question,
+    };
 }
 function resumableStates(ids) {
     return ids.map((id) => ({
-        guard: ({ context, event }) => event.type === 'BOSS_REPLY' &&
-            typeof event.answer === 'string' &&
-            event.answer.trim().length > 0 &&
-            context.pendingBossQuestion?.resumeStateId === id &&
-            (event.questionId === undefined || event.questionId === id),
+        guard: { type: 'isReplyFor', params: { stateId: id } },
         target: `#${id}`,
-        reenter: true,
         actions: 'rememberBossReply',
     }));
 }
-// DR-117 annotations on the maintained artifact. Each call state owns its
-// action objects so the shared runtime can bind them to that invocation.
-const branchDelivery = {
-    type: 'playbook.deliveryMilestone',
-    params: {
-        key: 'branch', meaning: 'Local branch prepared', complete: false,
-        identifiers: [
-            { name: 'branch', from: 'result', path: ['branch'] },
-            { name: 'baseRevision', from: 'result', path: ['baseRevision'] },
-        ],
+// ---------------------------------------------------------------------------
+// Machine
+// ---------------------------------------------------------------------------
+export const devMachine = setup({
+    types: {
+        context: {},
+        events: {},
+        input: {},
+        output: {},
     },
-};
-function reviewedCode(complete) {
-    return {
-        type: 'playbook.deliveryMilestone',
-        params: {
-            key: 'code', meaning: 'Reviewed local work', complete,
-            identifiers: [
-                { name: 'finalEvaluatedRevision', from: 'result', path: ['finalEvaluatedRevision'] },
-            ],
-        },
-    };
-}
-const machineSetup = setup({
-    types: {},
     actors: {
+        script: fromPromise(async () => {
+            throw new Error('script actor must be provided by the runner');
+        }),
         player: fromPromise(async () => {
             throw new Error('player actor must be provided by the runner');
         }),
@@ -438,586 +424,744 @@ const machineSetup = setup({
         }),
     },
     guards: {
-        startsDev,
-        emptyBossReply,
-        discussionCompleteAfterBossReply,
-        codePlanned: plannedPath('code'),
-        decideThenCodePlanned: plannedPath('decideThenCode'),
-        codeViaPullRequestPlanned: plannedPath('codeViaPullRequest'),
-        decideThenCodeViaPullRequestPlanned: plannedPath('decideThenCodeViaPullRequest'),
-        needsBossReplyWithQuestion,
-        needsBossReplyWithoutQuestion,
-        branchSucceededForCode: branchSucceededFor('code'),
-        branchSucceededForDecide: branchSucceededFor('decide-then-code'),
-        decideSucceeded,
-        codeSucceededOnPullRequestPath,
-        codeSucceededOnPlainPath,
-        authoredBranchResult: authoredResultFrom('branch'),
-        authoredDecideResult: authoredResultFrom('decide'),
-        authoredCodeResult: authoredResultFrom('code'),
-        prSucceeded,
-        authoredPrResult: authoredResultFrom('pr'),
+        canStart: ({ context, event }) => entryRequest(context, event) !== undefined,
+        hasNewRequest: ({ event }) => isNonBlank(eventField(event, 'bossIntent')),
+        isReplyFor: ({ context, event }, params) => {
+            const pending = context.pendingBossQuestion;
+            if (!matchesPlanningQuestion(pending) || !isNonBlank(context.developmentRequest) || pending.resumeStateId !== params.stateId)
+                return false;
+            if (!isNonBlank(eventField(event, 'answer')))
+                return false;
+            const questionId = eventField(event, 'questionId');
+            return questionId === undefined || questionId === pending.questionId;
+        },
+        asksBoss: ({ event }) => readPlanningOutput(event)?.guard === 'needsBossReply',
+        // dev-22: discussion complete is available only after a Boss reply.
+        discussionCompleteAfterReply: ({ context, event }) => context.bossReplyReceived === true && matchesPlanningQuestion(context.pendingBossQuestion) &&
+            isNonBlank(context.bossReply) && readPlanningOutput(event)?.guard === 'discussionComplete',
+        plansCode: ({ context, event }) => isNonBlank(context.developmentRequest) && readPlan(event, 'code') !== undefined,
+        plansDecideThenCode: ({ context, event }) => isNonBlank(context.developmentRequest) && readPlan(event, 'decideThenCode') !== undefined,
+        plansCodeViaPullRequest: ({ context, event }) => isNonBlank(context.developmentRequest) && readPlan(event, 'codeViaPullRequest') !== undefined,
+        plansDecideThenCodeViaPullRequest: ({ context, event }) => isNonBlank(context.developmentRequest) &&
+            readPlan(event, 'decideThenCodeViaPullRequest') !== undefined,
+        branchedForCode: ({ context, event }) => context.path === 'codeViaPullRequest' && readBranchResult(event) !== undefined,
+        branchedForDecide: ({ context, event }) => context.path === 'decideThenCodeViaPullRequest' && readBranchResult(event) !== undefined,
+        decided: ({ context, event }) => context.path !== undefined && readDecideResult(event) !== undefined,
+        codedOnPlainPath: ({ context, event }) => isPlainPath(context.path) && readCodeResult(event) !== undefined,
+        codedOnPullRequestPath: ({ context, event }) => isPullRequestPath(context.path) &&
+            isNonBlank(context.issueSummary) &&
+            isNonBlank(context.branch) &&
+            isGitOid(context.baseRevision) &&
+            readCodeResult(event) !== undefined,
+        headMatches: ({ context, event }) => headCheckOutcome(event) === 'passed' &&
+            isPullRequestPath(context.path) &&
+            isNonBlank(context.developmentRequest) &&
+            typeof context.discussionContext === 'string' &&
+            isNonBlank(context.planningResult) &&
+            isNonBlank(context.deliveryScope) &&
+            isNonBlank(context.issueSummary) &&
+            isNonBlank(context.branch) &&
+            isGitOid(context.baseRevision) &&
+            isGitOid(context.lastCodeCommit) &&
+            isGitOid(context.finalEvaluatedRevision),
+        headRefused: ({ event }) => headCheckOutcome(event) === 'refused',
+        merged: ({ event }) => isPrResult(event),
+        isAuthoredChildFailure: ({ event }, params) => authoredChildResult(eventError(event), params.playbookId) !== undefined,
     },
     actions: {
-        'playbook.deliveryMilestone': (_args, _params) => undefined,
         'playbook.acceptedOutcome': (_args, _params) => undefined,
-        startDev: assign(({ event }) => ({
-            developmentRequest: event.type === 'START_DEV' ? event.developmentRequest : undefined,
-            discussionContext: '',
-            planningResult: undefined,
-            pullRequestPath: undefined,
-            decideCommit: undefined,
-            designFindings: undefined,
-            evaluatedRevision: undefined,
-            branch: undefined,
-            baseRevision: undefined,
-            issueSummary: undefined,
-            lastCodeCommit: undefined,
-            finalEvaluatedRevision: undefined,
-            completion: undefined,
-            lastError: undefined,
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        })),
-        completeDiscussion: assign(({ context }) => ({
-            discussionContext: archivedDiscussion(context),
-            completion: { kind: 'discussion-complete' },
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        })),
-        acceptPlainPlan: assign(({ context, event }) => ({
-            planningResult: outputText(event, 'planningResult'),
-            discussionContext: archivedDiscussion(context),
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        })),
-        acceptPullRequestPlan: assign(({ context, event }, params) => ({
-            planningResult: outputText(event, 'planningResult'),
-            pullRequestPath: params.path,
-            discussionContext: archivedDiscussion(context),
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        })),
-        setPendingBossQuestion: assign(({ context, event }, params) => ({
-            discussionContext: archivedDiscussion(context),
-            pendingBossQuestion: {
-                ...params,
-                questionId: params.resumeStateId,
-                question: outputText(event, 'question') ?? '',
-            },
-            bossReply: undefined,
-        })),
-        rememberBossReply: assign(({ event }) => event.type === 'BOSS_REPLY' ? { bossReply: event.answer } : {}),
-        clearBossReplyContext: assign({
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        }),
-        rememberBranchResult: assign(({ event }) => {
-            const success = branchSuccessOf(childOutputOf(event));
-            return success === undefined ? {} : { ...success };
-        }),
-        rememberDecideResult: assign(({ event }) => {
-            const success = decideSuccessOf(childOutputOf(event));
-            return success === undefined ? {} : { ...success };
-        }),
-        rememberCodeResult: assign(({ event }) => {
-            const success = codeSuccessOf(childOutputOf(event));
-            return success === undefined ? {} : { ...success };
-        }),
-        completeWithChildSuccess: assign(({ event }, params) => {
-            const output = childOutputOf(event);
+        'playbook.deliveryMilestone': (_args, _params) => undefined,
+        startFreshRun: assign(({ context, event }) => freshRunContext(entryRequest(context, event) ?? '', context.runResults)),
+        rememberBossReply: assign(({ event }) => {
+            const answer = eventField(event, 'answer');
             return {
-                completion: {
-                    kind: 'complete',
-                    childPlaybookId: params.childPlaybookId,
-                    ...(output === undefined ? {} : { childOutput: output }),
-                },
+                bossReply: typeof answer === 'string' ? answer : undefined,
+                bossReplyReceived: true,
             };
         }),
-        completeWithInsufficientResult: assign(({ event }, params) => ({
-            completion: {
-                kind: 'child-failed',
-                childResult: insufficientChildResult(event, params.playbookId),
+        rememberInvalidReply: assign(() => ({
+            ...clearBossReplyContext(),
+            lastError: {
+                name: 'BossReplyError',
+                message: 'BOSS_REPLY carried no answer for the pending question.',
             },
         })),
-        completeWithAuthoredChildResult: assign(({ event }, params) => {
-            const childResult = relayedChildResult(event, params.playbookId);
-            return childResult === undefined
-                ? {}
-                : { completion: { kind: 'child-failed', childResult } };
+        askBoss: assign(({ context, event }) => {
+            const output = readPlanningOutput(event);
+            return {
+                discussionContext: discussionAfterExchange(context),
+                bossReply: undefined,
+                pendingBossQuestion: output !== undefined && output.guard === 'needsBossReply'
+                    ? setPendingBossQuestion(output.question)
+                    : undefined,
+            };
         }),
-        rememberActorError: assign(({ event }) => ({
-            lastError: normalizedControlError(childErrorOf(event)),
+        acceptDiscussionComplete: assign(({ context }) => ({
+            discussionContext: discussionAfterExchange(context),
+            ...clearBossReplyContext(),
+            result: { status: 'discussion-complete' },
         })),
-        rememberMalformedPlayerOutput: assign({
-            lastError: {
-                name: 'MalformedActorOutput',
-                message: 'Analyst output for DEV-1 did not match an available declared result.',
-            },
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
+        acceptPlan: assign(({ context, event }) => {
+            const output = readPlanningOutput(event);
+            const cleared = {
+                discussionContext: discussionAfterExchange(context),
+                ...clearBossReplyContext(),
+            };
+            if (output === undefined ||
+                output.guard === 'needsBossReply' ||
+                output.guard === 'discussionComplete') {
+                return cleared;
+            }
+            return {
+                ...cleared,
+                path: output.guard,
+                planningResult: output.planningResult,
+                deliveryScope: output.guard === 'code' ? deliveryScopeFor('code', undefined, undefined) : undefined,
+            };
         }),
-        rememberMalformedBossReply: assign({
+        rememberMalformedPlanning: assign(({ context }) => ({
+            discussionContext: discussionAfterExchange(context),
+            ...clearBossReplyContext(),
             lastError: {
-                name: 'MalformedBossReply',
-                message: 'BOSS_REPLY carried an empty or whitespace-only answer.',
+                name: 'MalformedOutputError',
+                message: 'Analyst planning output matched no acceptable outcome.',
             },
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
+        })),
+        rememberPlayerError: assign(({ context, event }) => ({
+            discussionContext: discussionAfterExchange(context),
+            ...clearBossReplyContext(),
+            lastError: normalizeControlError(eventError(event)),
+        })),
+        acceptBranch: assign(({ context, event }) => {
+            const branch = readBranchResult(event);
+            if (branch === undefined)
+                return {};
+            return {
+                issueSummary: branch.issueSummary,
+                branch: branch.branch,
+                baseRevision: branch.baseRevision,
+                deliveryScope: context.path === 'codeViaPullRequest'
+                    ? deliveryScopeFor('codeViaPullRequest', undefined, branch.baseRevision)
+                    : undefined,
+            };
         }),
+        acceptDecide: assign(({ context, event }) => {
+            const decide = readDecideResult(event);
+            if (decide === undefined || context.path === undefined)
+                return {};
+            return {
+                decideCommit: decide.decideCommit,
+                evaluatedRevision: decide.evaluatedRevision,
+                designFindings: decide.designFindings,
+                deliveryScope: deliveryScopeFor(context.path, decide, context.baseRevision),
+            };
+        }),
+        acceptCode: assign(({ event }) => {
+            const code = readCodeResult(event);
+            if (code === undefined)
+                return {};
+            return {
+                lastCodeCommit: code.lastCodeCommit,
+                finalEvaluatedRevision: code.finalEvaluatedRevision,
+            };
+        }),
+        // dev-8: dev completes with its final child's successful result.
+        completeWithChildResult: assign(({ context, event }) => {
+            const output = eventOutput(event);
+            const result = {
+                status: 'complete',
+                childPlaybookId: isPullRequestPath(context.path) ? 'pr' : 'code',
+                ...(isJsonValue(output) ? { childOutput: output } : {}),
+            };
+            return { result };
+        }),
+        relayInsufficientSuccess: assign(({ event }, params) => ({
+            result: {
+                status: 'child-failed',
+                childResult: okChildRecord(params.playbookId, eventOutput(event)),
+            },
+        })),
+        relayAuthoredFailure: assign(({ event }, params) => {
+            const result = authoredChildResult(eventError(event), params.playbookId);
+            if (result === undefined)
+                return {};
+            return { result: { status: 'child-failed', childResult: rejectedChildRecord(result) } };
+        }),
+        rememberHeadRefusal: assign(() => ({
+            lastError: {
+                name: 'HeadCheckRefused',
+                message: "The commit at HEAD is not the commit that was reviewed, so nothing was published. Put the branch back at the reviewed commit and retry, or end this run and ask again, so that the commits made since are reviewed too.",
+            },
+        })),
+        rememberInvalidHeadCheck: assign(() => ({
+            lastError: { name: 'InvalidHeadCheck', message: 'Invalid HEAD check result or PR context.' },
+        })),
+        rememberControlError: assign(({ event }) => ({
+            lastError: normalizeControlError(eventError(event)),
+        })),
     },
-});
-export const devMachine = machineSetup.createMachine({
+}).createMachine({
     id: 'dev',
-    description: 'Plans the development path for a request and runs the child playbooks it selects.',
-    initial: 'ready',
+    description: 'DEV: Analyst plans the path and destination, then dev calls branch, decide, code and pr along it.',
     context: ({ input }) => ({
-        runResults: typeof input?.runResults === 'string' ? input.runResults : '',
+        developmentRequest: input?.developmentRequest,
         discussionContext: '',
+        runResults: input?.runResults ?? '',
+        bossReplyReceived: false,
     }),
-    output: ({ context }) => {
-        const completion = context.completion;
-        if (completion === undefined) {
-            throw new Error('DEV reached a final state without a recorded completion');
-        }
-        switch (completion.kind) {
-            case 'discussion-complete':
-                return { status: 'discussion-complete' };
-            case 'complete':
-                return {
-                    status: 'complete',
-                    childPlaybookId: completion.childPlaybookId,
-                    ...(completion.childOutput === undefined
-                        ? {}
-                        : { childOutput: completion.childOutput }),
-                };
-            case 'child-failed':
-                return { status: 'child-failed', childResult: completion.childResult };
-        }
-    },
+    initial: 'ready',
+    output: ({ context }) => context.result,
     states: {
         ready: {
             id: 'ready',
-            description: STATE_DESCRIPTIONS.ready,
-            meta: playbookMeta('ready'),
+            description: 'Waiting for a development request.',
             tags: ['playbook.parked'],
+            meta: {
+                playbook: { stateId: 'ready', description: 'Waiting for a development request.' },
+            },
             on: {
-                START_DEV: {
-                    guard: 'startsDev',
-                    target: 'planAnalysis',
-                    actions: 'startDev',
-                },
+                BOSS_INTENT: { guard: 'canStart', target: 'planning', actions: 'startFreshRun' },
             },
         },
-        planAnalysis: {
-            id: 'planAnalysis',
-            description: STATE_DESCRIPTIONS.planAnalysis,
-            meta: roleMeta('planAnalysis', 'analyst'),
+        planning: {
+            id: 'planning',
+            description: 'Analyst plans which playbooks run for the request.',
             tags: ['playbook.busy'],
+            meta: {
+                playbook: {
+                    stateId: 'planning',
+                    description: 'Analyst plans which playbooks run for the request.',
+                    role: 'analyst',
+                },
+            },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
-                    stateId: 'planAnalysis',
+                    stateId: 'planning',
                     role: 'analyst',
-                    sourceItem: 'DEV-1',
-                    prompt: PLAN_ANALYSIS_PROMPT,
-                    result: PLAN_ANALYSIS_RESULT,
+                    sourceItem: 'dev-1',
+                    prompt: PLANNING_PROMPT,
+                    result: {
+                        discussionComplete: "After a Boss reply that settles that no repository work should follow, Analyst's result affirmatively supports discussion complete; absence of a reason to choose another outcome is not support.",
+                        code: "Analyst's result affirmatively supports the code outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.",
+                        decideThenCode: "Analyst's result affirmatively supports the decide then code outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.",
+                        codeViaPullRequest: "Analyst's result affirmatively supports the code via pull request outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.",
+                        decideThenCodeViaPullRequest: "Analyst's result affirmatively supports the decide then code via pull request outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.",
+                        needsBossReply: NEEDS_BOSS_REPLY,
+                    },
                     developmentRequest: context.developmentRequest ?? '',
                     discussionContext: context.discussionContext,
                     runResults: context.runResults,
-                    ...(context.pendingBossQuestion === undefined
-                        ? {}
-                        : { pendingBossQuestion: context.pendingBossQuestion }),
-                    ...(context.bossReply === undefined
-                        ? {}
-                        : { bossReply: context.bossReply }),
+                    ...(context.pendingBossQuestion !== undefined && typeof context.bossReply === 'string'
+                        ? { pendingBossQuestion: context.pendingBossQuestion, bossReply: context.bossReply }
+                        : {}),
                 }),
                 onDone: [
                     {
-                        guard: 'needsBossReplyWithQuestion',
+                        guard: 'asksBoss',
                         target: 'awaitBossReply',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
                                 params: {
-                                    source: 'planAnalysis',
+                                    source: 'planning',
                                     target: 'awaitBossReply',
                                     acceptedOutcome: 'needsBossReply',
                                 },
                             },
-                            { type: 'setPendingBossQuestion', params: PLAN_ANALYSIS_QUESTION },
+                            'askBoss',
                         ],
                     },
                     {
-                        guard: 'needsBossReplyWithoutQuestion',
-                        target: 'failed',
-                        actions: 'rememberMalformedPlayerOutput',
-                    },
-                    {
-                        guard: 'discussionCompleteAfterBossReply',
+                        guard: 'discussionCompleteAfterReply',
                         target: 'discussionComplete',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
                                 params: {
-                                    source: 'planAnalysis',
+                                    source: 'planning',
                                     target: 'discussionComplete',
                                     acceptedOutcome: 'discussionComplete',
                                 },
                             },
-                            'completeDiscussion',
+                            'acceptDiscussionComplete',
                         ],
                     },
                     {
-                        guard: 'codePlanned',
-                        target: 'callCode',
+                        guard: 'plansCode',
+                        target: 'codeCall',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
-                                params: {
-                                    source: 'planAnalysis',
-                                    target: 'callCode',
-                                    acceptedOutcome: 'code',
-                                },
+                                params: { source: 'planning', target: 'codeCall', acceptedOutcome: 'code' },
                             },
-                            'acceptPlainPlan',
+                            'acceptPlan',
                         ],
                     },
                     {
-                        guard: 'decideThenCodePlanned',
-                        target: 'callDecide',
+                        guard: 'plansDecideThenCode',
+                        target: 'decideCall',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
                                 params: {
-                                    source: 'planAnalysis',
-                                    target: 'callDecide',
+                                    source: 'planning',
+                                    target: 'decideCall',
                                     acceptedOutcome: 'decideThenCode',
                                 },
                             },
-                            'acceptPlainPlan',
+                            'acceptPlan',
                         ],
                     },
                     {
-                        guard: 'codeViaPullRequestPlanned',
-                        target: 'createBranch',
+                        guard: 'plansCodeViaPullRequest',
+                        target: 'branchCall',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
                                 params: {
-                                    source: 'planAnalysis',
-                                    target: 'createBranch',
+                                    source: 'planning',
+                                    target: 'branchCall',
                                     acceptedOutcome: 'codeViaPullRequest',
                                 },
                             },
-                            { type: 'acceptPullRequestPlan', params: { path: 'code' } },
+                            'acceptPlan',
                         ],
                     },
                     {
-                        guard: 'decideThenCodeViaPullRequestPlanned',
-                        target: 'createBranch',
+                        guard: 'plansDecideThenCodeViaPullRequest',
+                        target: 'branchCall',
                         actions: [
                             {
                                 type: 'playbook.acceptedOutcome',
                                 params: {
-                                    source: 'planAnalysis',
-                                    target: 'createBranch',
+                                    source: 'planning',
+                                    target: 'branchCall',
                                     acceptedOutcome: 'decideThenCodeViaPullRequest',
                                 },
                             },
-                            {
-                                type: 'acceptPullRequestPlan',
-                                params: { path: 'decide-then-code' },
-                            },
+                            'acceptPlan',
                         ],
                     },
-                    {
-                        target: 'failed',
-                        actions: 'rememberMalformedPlayerOutput',
-                    },
+                    { target: 'failed', actions: 'rememberMalformedPlanning' },
                 ],
-                onError: {
-                    target: 'failed',
-                    actions: ['rememberActorError', 'clearBossReplyContext'],
-                },
+                onError: { target: 'failed', actions: 'rememberPlayerError' },
             },
         },
         awaitBossReply: {
             id: 'awaitBossReply',
-            description: STATE_DESCRIPTIONS.awaitBossReply,
-            meta: playbookMeta('awaitBossReply'),
+            description: "Waiting for Boss to answer the acting agent's question.",
             tags: ['playbook.parked'],
-            on: {
-                BOSS_REPLY: [
-                    {
-                        guard: 'emptyBossReply',
-                        target: 'failed',
-                        actions: 'rememberMalformedBossReply',
-                    },
-                    ...resumableStates(['planAnalysis']),
-                ],
-                START_DEV: {
-                    guard: 'startsDev',
-                    target: 'planAnalysis',
-                    actions: 'startDev',
+            meta: {
+                playbook: {
+                    stateId: 'awaitBossReply',
+                    description: "Waiting for Boss to answer the acting agent's question.",
                 },
             },
+            on: {
+                BOSS_INTENT: { guard: 'hasNewRequest', target: 'planning', actions: 'startFreshRun' },
+                BOSS_REPLY: [
+                    ...resumableStates(['planning']),
+                    { target: 'failed', actions: 'rememberInvalidReply' },
+                ],
+            },
         },
-        createBranch: {
-            id: 'createBranch',
-            description: STATE_DESCRIPTIONS.createBranch,
-            meta: playbookMeta('createBranch'),
+        branchCall: {
+            id: 'branchCall',
+            description: 'BRANCH prepares the delivery branch for the planned destination.',
             tags: ['playbook.suspended'],
+            meta: {
+                playbook: {
+                    stateId: 'branchCall',
+                    description: 'BRANCH prepares the delivery branch for the planned destination.',
+                },
+            },
             invoke: {
                 src: 'playbook',
                 input: ({ context }) => ({
-                    stateId: 'createBranch',
-                    sourceItem: 'DEV-5',
+                    stateId: 'branchCall',
+                    sourceItem: 'dev-5',
                     playbookId: 'branch',
-                    text: composeRelay(PLANNED_CALL_TEMPLATE, plannedCallValues(context)),
+                    text: branchRequest(context),
                 }),
                 onDone: [
                     {
-                        guard: 'branchSucceededForCode',
-                        target: 'callCode',
-                        actions: ['rememberBranchResult', branchDelivery],
-                    },
-                    {
-                        guard: 'branchSucceededForDecide',
-                        target: 'callDecide',
-                        actions: ['rememberBranchResult', branchDelivery],
-                    },
-                    {
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithInsufficientResult',
-                            params: { playbookId: 'branch' },
-                        },
-                    },
-                ],
-                onError: [
-                    {
-                        guard: 'authoredBranchResult',
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithAuthoredChildResult',
-                            params: { playbookId: 'branch' },
-                        },
-                    },
-                    { target: 'failed', actions: 'rememberActorError' },
-                ],
-            },
-        },
-        callCode: {
-            id: 'callCode',
-            description: STATE_DESCRIPTIONS.callCode,
-            meta: playbookMeta('callCode'),
-            tags: ['playbook.suspended'],
-            invoke: {
-                src: 'playbook',
-                input: ({ context }) => ({
-                    stateId: 'callCode',
-                    sourceItem: 'DEV-2',
-                    playbookId: 'code',
-                    text: codeCallText(context),
-                }),
-                onDone: [
-                    {
-                        guard: 'codeSucceededOnPullRequestPath',
-                        target: 'openPullRequest',
-                        actions: ['rememberCodeResult', reviewedCode(false)],
-                    },
-                    {
-                        guard: 'codeSucceededOnPlainPath',
-                        target: 'done',
+                        guard: 'branchedForCode',
+                        target: 'codeCall',
                         actions: [
-                            { type: 'completeWithChildSuccess', params: { childPlaybookId: 'code' } },
-                            reviewedCode(true),
+                            'acceptBranch',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'branch',
+                                    meaning: 'Local branch prepared',
+                                    complete: false,
+                                    identifiers: [
+                                        { name: 'branch', from: 'result', path: ['branch'] },
+                                        { name: 'baseRevision', from: 'result', path: ['baseRevision'] },
+                                    ],
+                                },
+                            },
                         ],
                     },
                     {
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithInsufficientResult',
-                            params: { playbookId: 'code' },
-                        },
+                        guard: 'branchedForDecide',
+                        target: 'decideCall',
+                        actions: [
+                            'acceptBranch',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'branch',
+                                    meaning: 'Local branch prepared',
+                                    complete: false,
+                                    identifiers: [
+                                        { name: 'branch', from: 'result', path: ['branch'] },
+                                        { name: 'baseRevision', from: 'result', path: ['baseRevision'] },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                    {
+                        target: 'stopped',
+                        actions: { type: 'relayInsufficientSuccess', params: { playbookId: 'branch' } },
                     },
                 ],
                 onError: [
                     {
-                        guard: 'authoredCodeResult',
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithAuthoredChildResult',
-                            params: { playbookId: 'code' },
-                        },
+                        guard: { type: 'isAuthoredChildFailure', params: { playbookId: 'branch' } },
+                        target: 'stopped',
+                        actions: { type: 'relayAuthoredFailure', params: { playbookId: 'branch' } },
                     },
-                    { target: 'failed', actions: 'rememberActorError' },
+                    {
+                        target: 'failed',
+                        actions: 'rememberControlError',
+                    },
                 ],
             },
         },
-        callDecide: {
-            id: 'callDecide',
-            description: STATE_DESCRIPTIONS.callDecide,
-            meta: playbookMeta('callDecide'),
+        decideCall: {
+            id: 'decideCall',
+            description: 'DECIDE settles the design decision that will guide implementation.',
             tags: ['playbook.suspended'],
+            meta: {
+                playbook: {
+                    stateId: 'decideCall',
+                    description: 'DECIDE settles the design decision that will guide implementation.',
+                },
+            },
             invoke: {
                 src: 'playbook',
                 input: ({ context }) => ({
-                    stateId: 'callDecide',
-                    sourceItem: 'DEV-3',
+                    stateId: 'decideCall',
+                    sourceItem: 'dev-3',
                     playbookId: 'decide',
-                    text: composeRelay(DECIDE_CALL_TEMPLATE, plannedCallValues(context)),
+                    text: decideRequest(context),
                 }),
                 onDone: [
+                    { guard: 'decided', target: 'codeAfterDecideCall', actions: 'acceptDecide' },
                     {
-                        guard: 'decideSucceeded',
-                        target: 'callCodeAfterDecide',
-                        actions: 'rememberDecideResult',
-                    },
-                    {
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithInsufficientResult',
-                            params: { playbookId: 'decide' },
-                        },
+                        target: 'stopped',
+                        actions: { type: 'relayInsufficientSuccess', params: { playbookId: 'decide' } },
                     },
                 ],
                 onError: [
                     {
-                        guard: 'authoredDecideResult',
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithAuthoredChildResult',
-                            params: { playbookId: 'decide' },
-                        },
+                        guard: { type: 'isAuthoredChildFailure', params: { playbookId: 'decide' } },
+                        target: 'stopped',
+                        actions: { type: 'relayAuthoredFailure', params: { playbookId: 'decide' } },
                     },
-                    { target: 'failed', actions: 'rememberActorError' },
+                    {
+                        target: 'failed',
+                        actions: 'rememberControlError',
+                    },
                 ],
             },
         },
-        callCodeAfterDecide: {
-            id: 'callCodeAfterDecide',
-            description: STATE_DESCRIPTIONS.callCodeAfterDecide,
-            meta: playbookMeta('callCodeAfterDecide'),
+        codeAfterDecideCall: {
+            id: 'codeAfterDecideCall',
+            description: 'CODE implements the change under the DECIDE result.',
             tags: ['playbook.suspended'],
+            meta: {
+                playbook: {
+                    stateId: 'codeAfterDecideCall',
+                    description: 'CODE implements the change under the DECIDE result.',
+                },
+            },
             invoke: {
                 src: 'playbook',
                 input: ({ context }) => ({
-                    stateId: 'callCodeAfterDecide',
-                    sourceItem: 'DEV-4',
+                    stateId: 'codeAfterDecideCall',
+                    sourceItem: 'dev-4',
                     playbookId: 'code',
-                    text: codeAfterDecideCallText(context),
+                    text: codeAfterDecideRequest(context),
                 }),
                 onDone: [
                     {
-                        guard: 'codeSucceededOnPullRequestPath',
-                        target: 'openPullRequest',
-                        actions: ['rememberCodeResult', reviewedCode(false)],
-                    },
-                    {
-                        guard: 'codeSucceededOnPlainPath',
+                        guard: 'codedOnPlainPath',
                         target: 'done',
                         actions: [
-                            { type: 'completeWithChildSuccess', params: { childPlaybookId: 'code' } },
-                            reviewedCode(true),
+                            'acceptCode',
+                            'completeWithChildResult',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'code',
+                                    meaning: 'Reviewed local work',
+                                    complete: true,
+                                    identifiers: [
+                                        {
+                                            name: 'finalEvaluatedRevision',
+                                            from: 'result',
+                                            path: ['finalEvaluatedRevision'],
+                                        },
+                                    ],
+                                },
+                            },
                         ],
                     },
                     {
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithInsufficientResult',
-                            params: { playbookId: 'code' },
-                        },
+                        guard: 'codedOnPullRequestPath',
+                        target: 'checkHead',
+                        actions: [
+                            'acceptCode',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'code',
+                                    meaning: 'Reviewed local work',
+                                    complete: false,
+                                    identifiers: [
+                                        {
+                                            name: 'finalEvaluatedRevision',
+                                            from: 'result',
+                                            path: ['finalEvaluatedRevision'],
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                    {
+                        target: 'stopped',
+                        actions: { type: 'relayInsufficientSuccess', params: { playbookId: 'code' } },
                     },
                 ],
                 onError: [
                     {
-                        guard: 'authoredCodeResult',
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithAuthoredChildResult',
-                            params: { playbookId: 'code' },
-                        },
+                        guard: { type: 'isAuthoredChildFailure', params: { playbookId: 'code' } },
+                        target: 'stopped',
+                        actions: { type: 'relayAuthoredFailure', params: { playbookId: 'code' } },
                     },
-                    { target: 'failed', actions: 'rememberActorError' },
+                    {
+                        target: 'failed',
+                        actions: 'rememberControlError',
+                    },
                 ],
             },
         },
-        openPullRequest: {
-            id: 'openPullRequest',
-            description: STATE_DESCRIPTIONS.openPullRequest,
-            meta: { playbook: { ...playbookMeta('openPullRequest').playbook, delivery: { relay: true } } },
+        codeCall: {
+            id: 'codeCall',
+            description: 'CODE implements the change whose design is already settled.',
             tags: ['playbook.suspended'],
+            meta: {
+                playbook: {
+                    stateId: 'codeCall',
+                    description: 'CODE implements the change whose design is already settled.',
+                },
+            },
             invoke: {
                 src: 'playbook',
                 input: ({ context }) => ({
-                    stateId: 'openPullRequest',
-                    sourceItem: 'DEV-6',
-                    playbookId: 'pr',
-                    text: pullRequestCallText(context),
+                    stateId: 'codeCall',
+                    sourceItem: 'dev-2',
+                    playbookId: 'code',
+                    text: codeRequest(context),
                 }),
                 onDone: [
                     {
-                        guard: 'prSucceeded',
+                        guard: 'codedOnPlainPath',
                         target: 'done',
-                        actions: {
-                            type: 'completeWithChildSuccess',
-                            params: { childPlaybookId: 'pr' },
-                        },
+                        actions: [
+                            'acceptCode',
+                            'completeWithChildResult',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'code',
+                                    meaning: 'Reviewed local work',
+                                    complete: true,
+                                    identifiers: [
+                                        {
+                                            name: 'finalEvaluatedRevision',
+                                            from: 'result',
+                                            path: ['finalEvaluatedRevision'],
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
                     },
                     {
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithInsufficientResult',
-                            params: { playbookId: 'pr' },
-                        },
+                        guard: 'codedOnPullRequestPath',
+                        target: 'checkHead',
+                        actions: [
+                            'acceptCode',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'code',
+                                    meaning: 'Reviewed local work',
+                                    complete: false,
+                                    identifiers: [
+                                        {
+                                            name: 'finalEvaluatedRevision',
+                                            from: 'result',
+                                            path: ['finalEvaluatedRevision'],
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                    {
+                        target: 'stopped',
+                        actions: { type: 'relayInsufficientSuccess', params: { playbookId: 'code' } },
                     },
                 ],
                 onError: [
                     {
-                        guard: 'authoredPrResult',
-                        target: 'reportedChildFailure',
-                        actions: {
-                            type: 'completeWithAuthoredChildResult',
-                            params: { playbookId: 'pr' },
-                        },
+                        guard: { type: 'isAuthoredChildFailure', params: { playbookId: 'code' } },
+                        target: 'stopped',
+                        actions: { type: 'relayAuthoredFailure', params: { playbookId: 'code' } },
                     },
-                    { target: 'failed', actions: 'rememberActorError' },
+                    {
+                        target: 'failed',
+                        actions: 'rememberControlError',
+                    },
+                ],
+            },
+        },
+        // dev-55: the runtime retries the checkpoint of this invocation alone.
+        checkHead: {
+            id: 'checkHead',
+            description: 'Check that HEAD is the commit reviewed by CODE before calling PR.',
+            tags: ['playbook.busy'],
+            meta: {
+                playbook: {
+                    stateId: 'checkHead',
+                    description: 'Check that HEAD is the commit reviewed by CODE before calling PR.',
+                },
+            },
+            invoke: {
+                src: 'script',
+                input: ({ context }) => ({
+                    stateId: 'checkHead',
+                    sourceItem: 'dev-53',
+                    command: "reviewed='<final-evaluated-revision>'\n\nhead=$(git rev-parse -q --verify 'HEAD^{commit}') || head='no commit'\n[ \"$head\" = \"$reviewed\" ] ||\n  { echo \"HEAD is at $head, not at the reviewed commit $reviewed.\" >&2; exit 1; }",
+                    values: { 'final-evaluated-revision': context.finalEvaluatedRevision },
+                    result: {
+                        passed: 'The command exited with status zero.',
+                        refused: 'The command exited with a nonzero status.',
+                    },
+                }),
+                onDone: [
+                    { guard: 'headMatches', target: 'prCall' },
+                    { guard: 'headRefused', target: 'failed', actions: 'rememberHeadRefusal' },
+                    { target: 'failed', actions: 'rememberInvalidHeadCheck' },
+                ],
+                onError: { target: 'failed', actions: 'rememberControlError' },
+            },
+        },
+        prCall: {
+            id: 'prCall',
+            description: 'PR opens or reuses the pull request and merges the reviewed work.',
+            tags: ['playbook.suspended'],
+            meta: {
+                playbook: {
+                    stateId: 'prCall',
+                    description: 'PR opens or reuses the pull request and merges the reviewed work.',
+                    delivery: { relay: true },
+                },
+            },
+            invoke: {
+                src: 'playbook',
+                input: ({ context }) => ({
+                    stateId: 'prCall',
+                    sourceItem: 'dev-6',
+                    playbookId: 'pr',
+                    text: prRequest(context),
+                }),
+                onDone: [
+                    { guard: 'merged', target: 'done', actions: 'completeWithChildResult' },
+                    {
+                        target: 'stopped',
+                        actions: { type: 'relayInsufficientSuccess', params: { playbookId: 'pr' } },
+                    },
+                ],
+                onError: [
+                    {
+                        guard: { type: 'isAuthoredChildFailure', params: { playbookId: 'pr' } },
+                        target: 'stopped',
+                        actions: { type: 'relayAuthoredFailure', params: { playbookId: 'pr' } },
+                    },
+                    {
+                        target: 'failed',
+                        actions: 'rememberControlError',
+                    },
                 ],
             },
         },
         failed: {
             id: 'failed',
-            description: STATE_DESCRIPTIONS.failed,
-            meta: playbookMeta('failed'),
+            description: 'DEV parked after a control-plane error or a refused HEAD check.',
             tags: ['playbook.parked'],
+            meta: {
+                playbook: {
+                    stateId: 'failed',
+                    description: 'DEV parked after a control-plane error or a refused HEAD check.',
+                },
+            },
             on: {
-                START_DEV: {
-                    guard: 'startsDev',
-                    target: 'planAnalysis',
-                    actions: 'startDev',
+                BOSS_INTENT: { guard: 'hasNewRequest', target: 'planning', actions: 'startFreshRun' },
+            },
+        },
+        done: {
+            id: 'done',
+            type: 'final',
+            description: "DEV completed with its final child's successful result.",
+            meta: {
+                playbook: {
+                    stateId: 'done',
+                    description: "DEV completed with its final child's successful result.",
+                    terminal: 'success',
                 },
             },
         },
         discussionComplete: {
             id: 'discussionComplete',
             type: 'final',
-            description: STATE_DESCRIPTIONS.discussionComplete,
-            meta: terminalMeta('discussionComplete', 'success'),
+            description: 'DEV completed without a child call: a Boss reply settled that no repository work should follow.',
+            meta: {
+                playbook: {
+                    stateId: 'discussionComplete',
+                    description: 'DEV completed without a child call: a Boss reply settled that no repository work should follow.',
+                    terminal: 'success',
+                },
+            },
         },
-        done: {
-            id: 'done',
+        stopped: {
+            id: 'stopped',
             type: 'final',
-            description: STATE_DESCRIPTIONS.done,
-            meta: terminalMeta('done', 'success'),
-        },
-        reportedChildFailure: {
-            id: 'reportedChildFailure',
-            type: 'final',
-            description: STATE_DESCRIPTIONS.reportedChildFailure,
-            meta: terminalMeta('reportedChildFailure', 'failure'),
+            description: "DEV stopped the path on a child's abort, failure or insufficient success and relayed that child's canonical result.",
+            meta: {
+                playbook: {
+                    stateId: 'stopped',
+                    description: "DEV stopped the path on a child's abort, failure or insufficient success and relayed that child's canonical result.",
+                    terminal: 'failure',
+                },
+            },
         },
     },
 });
-export default devMachine;

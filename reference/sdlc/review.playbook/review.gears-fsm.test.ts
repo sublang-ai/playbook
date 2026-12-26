@@ -17,30 +17,25 @@ import {
   type PlayerInput,
   type PlayerOutput,
   type ReviewContext,
+  type ScriptInput,
+  type ScriptOutput,
 } from '../../review/playbooks/review/review.playbook/review.fsm.js';
 import { reviewPlaybookRegistryEntry } from '../../review/playbooks/review/review.playbook/review.registry.js';
-
-interface RawState {
-  tags?: readonly string[];
-  meta?: unknown;
-  invoke?: {
-    src?: unknown;
-    input?: (args: { context: ReviewContext }) => PlayerInput;
-    onDone?: RawTransition | readonly RawTransition[];
-  };
-  on?: Record<string, RawTransition | readonly RawTransition[]>;
-  states?: Record<string, RawState>;
-}
-
-interface RawMachineConfig {
-  on?: Record<string, RawTransition | readonly RawTransition[]>;
-  states?: Record<string, RawState>;
-}
+import { machineSteps, stateOf } from '../code.playbook/test-support/machine-items.js';
 
 interface RawTransition {
   guard?: unknown;
   target?: unknown;
   actions?: unknown;
+}
+
+interface RawState {
+  type?: string;
+  description?: string;
+  tags?: readonly string[];
+  meta?: unknown;
+  invoke?: { onDone?: readonly RawTransition[] };
+  on?: Record<string, RawTransition | readonly RawTransition[]>;
 }
 
 interface TransitionFixture {
@@ -56,977 +51,504 @@ const gearsText = readFileSync(
   'utf8',
 );
 // DR-108: the action items are the ones a machine state cites; the
-// requirement and test items carry no prompt.
+// requirement and test items carry no prompt or command.
 const gearsItems = gearsActionItems(gearsText);
 const gears = new Map(gearsItems.map((item) => [item.id, item]));
-const gearsBodies = gearsItemBodies(gearsText);
-// A state's `sourceItem` cites its item ignoring ASCII letter case (DR-108 §4).
-const gearsItem = (sourceItem: string) => gearsItemFor(gearsItems, sourceItem);
 
-const machineConfig = (
-  reviewMachine as unknown as { config: RawMachineConfig }
-).config;
-const states = machineConfig.states ?? {};
+const machineConfig = (reviewMachine as unknown as {
+  config: {
+    on: Record<string, readonly RawTransition[]>;
+    states: Record<string, RawState>;
+    output: (args: { context: ReviewContext }) => unknown;
+  };
+}).config;
+const { states } = machineConfig;
 
-const expected = [
-  ['firstReview', 'REVIEW-1'],
-  ['fixFindings', 'REVIEW-2'],
-  ['reviewAfterFix', 'REVIEW-3'],
-  ['reviewAfterRejection', 'REVIEW-4'],
-] as const;
+// The steps by the item each cites: a compile may name its states anew.
+const steps = machineSteps(reviewMachine);
+const FIRST = stateOf(reviewMachine, 'review-1');
+const DISPOSITION = stateOf(reviewMachine, 'review-2');
+const AFTER_FIX = stateOf(reviewMachine, 'review-3');
+const AFTER_REBUTTAL = stateOf(reviewMachine, 'review-4');
+const READ = stateOf(reviewMachine, 'review-28');
+const OBSERVE = stateOf(reviewMachine, 'review-29');
+const CHECK = stateOf(reviewMachine, 'review-30');
+const CORRECTION = stateOf(reviewMachine, 'review-31');
+const REVIEWER_STATES = [FIRST, AFTER_FIX, AFTER_REBUTTAL];
+const inputOf = (stateId: string, context: object = {}) =>
+  steps.find((step) => step.stateId === stateId)!.input(context);
 
-// The machine's typed context before any request: no field set.
-const blank: ReviewContext = {};
+const REVISION = '3'.repeat(40);
+const FIXED = '4'.repeat(40);
+const BEFORE = `${'1'.repeat(40)} ${'2'.repeat(40)}`;
 
-// A stored request.
-const request: ReviewContext = {
-  ...blank,
-  callerInput: 'Initial request',
-};
-
-const context: ReviewContext = {
-  ...request,
-  assessment: {
-    verdict: 'blocked',
-    reviewerOutput: 'Reviewer findings',
-    evaluatedRevision: '3333333333333333333333333333333333333333',
-  },
-  dispositionFindings: 'Findings sent to Coder',
-  coderOutput: 'Coder disposition',
-  latestCommit: '1111111111111111111111111111111111111111',
-};
-
-const findingsEvidence = {
-  evaluatedRevision: '3333333333333333333333333333333333333333',
-} as const;
-
-const done = (output: unknown) => ({
-  type: 'xstate.done.actor.player',
-  output,
+const blank = createActor(reviewMachine, { input: {} }).getSnapshot().context;
+const requested: ReviewContext = { ...blank, callerInput: 'Initial request', evaluatedRevision: REVISION };
+/** Findings of `round` that wait for Coder, whose folder was observed. */
+const findings = (round = 1): ReviewContext => ({
+  ...requested,
+  round,
+  reviewerOutput: 'Findings',
+  findingsRound: round,
+  before: BEFORE,
 });
-
-const pendingContext = (
-  stateId:
-    | 'firstReview'
-    | 'fixFindings'
-    | 'reviewAfterFix'
-    | 'reviewAfterRejection',
-  sourceItem: 'REVIEW-1' | 'REVIEW-2' | 'REVIEW-3' | 'REVIEW-4',
-  roleId: 'coder' | 'reviewer',
-  extra: Partial<ReviewContext> = {},
-): ReviewContext => ({
+/** The later round that Coder's `kind` of disposition leads to. */
+const later = (kind: 'committed' | 'rejectedAll', round = 2): ReviewContext => ({
+  ...requested,
+  round,
+  reviewerOutput: 'Findings',
+  findingsRound: round - 1,
+  dispositionFindings: 'Findings',
+  coderOutput: 'Disposition',
+  dispositionKind: kind,
+});
+/** A fix that waits for its check, and one whose first refusal went to Coder. */
+const checking: ReviewContext = { ...later('committed'), before: BEFORE };
+const correcting: ReviewContext = { ...checking, correctionSent: true, checkResult: 'reason' };
+const asking = (stateId: string, context: ReviewContext): ReviewContext => ({
   ...context,
-  ...extra,
   pendingBossQuestion: {
     questionId: stateId,
     resumeStateId: stateId,
-    sourceItem,
-    asker: { kind: 'role', roleId },
+    sourceItem: steps.find((step) => step.stateId === stateId)!.sourceItem,
+    asker: { kind: 'role', roleId: inputOf(stateId).role },
     question: 'Which requirement applies?',
   },
 });
 
-const interrupt = (targetId: string) => ({
-  type: 'BOSS_INTERRUPT',
-  targetId,
-  bossIntent: 'Redo this round.',
-});
+const done = (output: unknown) => ({ type: 'xstate.done.actor.step', output });
+const script = (guard: string, stdout = '', exitStatus = ['failed', 'refused'].includes(guard) ? 1 : 0) =>
+  done({ guard, exitStatus, stdout });
+const interrupt = (targetId: string) => ({ type: 'BOSS_INTERRUPT', targetId });
+const question = { guard: 'needsBossReply', question: 'Which scope?' };
 
-const laterReviewTransitions: readonly TransitionFixture[] = [
-  {
-    guard: 'acceptHasFindingsBeforeBound',
-    target: '#fixFindings',
-    context: { ...context, round: 2 },
-    event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 2', ...findingsEvidence }),
-  },
-  {
-    // playbook-62 / DR-102: the third round's findings stay unsettled.
-    guard: 'acceptHasFindingsAtBound',
-    target: '#unsettled',
-    context: { ...context, round: 3 },
-    event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 2', ...findingsEvidence }),
-  },
-  {
-    guard: 'acceptReadyBeforeBound',
-    target: '#fixFindings',
-    context: { ...context, round: 2 },
-    event: done({ guard: 'readyWithFindings', reviewerOutput: 'Ready with findings', ...findingsEvidence }),
-  },
-  {
-    guard: 'acceptReadyAtBound',
-    target: '#passedWithFindings',
-    context: { ...context, round: 3 },
-    event: done({ guard: 'readyWithFindings', reviewerOutput: 'Ready with findings', ...findingsEvidence }),
-  },
-  {
-    guard: 'acceptNoFindings',
-    target: '#done',
-    context,
-    event: done({
-      guard: 'noFindings',
-      reviewerOutput: 'I completed the review without findings.',
-      evaluatedRevision: '3333333333333333333333333333333333333333',
-    }),
-  },
-  {
-    guard: 'acceptNeedsBossReply',
-    target: '#awaitBossReply',
-    context,
-    event: done({ guard: 'needsBossReply', question: 'Which scope?' }),
-  },
-  {
-    guard: undefined,
-    target: '#failed',
-    context,
-    event: done({ guard: 'noFindings' }),
-  },
-];
+const reviewerArms = (context: (round: number) => ReviewContext): readonly TransitionFixture[] => {
+  const arm = (guard: string, round: number, target: string): TransitionFixture => ({
+    guard: 'reviewerOutcome', target, context: context(round),
+    event: done({ guard, reviewerOutput: `Report of round ${round}` }),
+  });
+  return [
+    arm('noFindings', 2, 'done'),
+    arm('readyWithFindings', 2, OBSERVE),
+    arm('readyWithFindings', 3, 'passedWithFindings'),
+    arm('hasFindings', 2, OBSERVE),
+    arm('hasFindings', 3, 'unsettled'),
+    { guard: 'asksBoss', target: 'awaitBossReply', context: context(2), event: done(question) },
+    // A report that carries a revision of its own is outside the contract.
+    { guard: undefined, target: 'failed', context: context(2), event: done({ guard: 'noFindings', reviewerOutput: 'Report', evaluatedRevision: REVISION }) },
+  ];
+};
 
 const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
-  // Each Boss jump is guarded by its target id and by the typed context the
-  // target round needs, so no round is entered without its evidence.
+  // A jump is guarded by its target and by the evidence the step needs.
   'root.on.BOSS_INTERRUPT': [
-    {
-      guard: '<inline>',
-      target: '#firstReview',
-      context: request,
-      event: interrupt('firstReview'),
-    },
-    {
-      guard: '<inline>',
-      target: '#fixFindings',
-      context,
-      event: interrupt('fixFindings'),
-    },
-    {
-      guard: '<inline>',
-      target: '#reviewAfterFix',
-      context: { ...context, coderOutcome: 'committed' },
-      event: interrupt('reviewAfterFix'),
-    },
-    {
-      guard: '<inline>',
-      target: '#reviewAfterRejection',
-      context: { ...context, coderOutcome: 'rejectedAll' },
-      event: interrupt('reviewAfterRejection'),
-    },
+    { guard: 'canInterruptTo', target: `#${FIRST}`, context: requested, event: interrupt(FIRST) },
+    { guard: 'canInterruptTo', target: `#${AFTER_FIX}`, context: later('committed'), event: interrupt(AFTER_FIX) },
+    { guard: 'canInterruptTo', target: `#${AFTER_REBUTTAL}`, context: later('rejectedAll'), event: interrupt(AFTER_REBUTTAL) },
+    { guard: 'canInterruptTo', target: `#${DISPOSITION}`, context: findings(), event: interrupt(DISPOSITION) },
   ],
-  'firstReview.invoke.onDone': [
-    {
-      guard: 'acceptHasFindings',
-      target: '#fixFindings',
-      context,
-      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 1', ...findingsEvidence }),
-    },
-    {
-      guard: 'acceptReady',
-      target: '#fixFindings',
-      context,
-      event: done({ guard: 'readyWithFindings', reviewerOutput: 'Ready with findings', ...findingsEvidence }),
-    },
-    {
-      guard: 'acceptNoFindings',
-      target: '#done',
-      context,
-      event: done({
-        guard: 'noFindings',
-        reviewerOutput: 'I completed the review without findings.',
-        evaluatedRevision: '3333333333333333333333333333333333333333',
-      }),
-    },
-    {
-      guard: 'acceptNeedsBossReply',
-      target: '#awaitBossReply',
-      context,
-      event: done({ guard: 'needsBossReply', question: 'Which scope?' }),
-    },
-    {
-      guard: undefined,
-      target: '#failed',
-      context,
-      event: done({ guard: 'hasFindings' }),
-    },
+  [`${READ}.invoke.onDone`]: [
+    { guard: 'headRead', target: FIRST, context: requested, event: script('read', REVISION) },
+    { guard: 'scriptExitedNonzero', target: 'failed', context: requested, event: script('failed') },
+    { guard: undefined, target: 'failed', context: requested, event: script('read', REVISION, 1) },
   ],
-  'fixFindings.invoke.onDone': [
-    {
-      guard: 'acceptCommitted',
-      target: '#reviewAfterFix',
-      context,
-      event: done({
-        guard: 'committed',
-        coderOutput: 'Committed the accepted fixes.',
-        latestCommit: '2222222222222222222222222222222222222222',
-      }),
-    },
-    {
-      guard: 'acceptRejectedAll',
-      target: '#reviewAfterRejection',
-      context,
-      event: done({
-        guard: 'rejectedAll',
-        coderOutput: 'Rejected with evidence',
-      }),
-    },
-    {
-      guard: 'acceptNeedsBossReply',
-      target: '#awaitBossReply',
-      context,
-      event: done({ guard: 'needsBossReply', question: 'Which scope?' }),
-    },
-    {
-      // A commit claim without the receipt-derived commit identity accepts
-      // no arm and fails closed.
-      guard: undefined,
-      target: '#failed',
-      context,
-      event: done({ guard: 'committed', coderOutput: 'Committed.' }),
-    },
+  [`${FIRST}.invoke.onDone`]: reviewerArms((round) => ({ ...requested, round })),
+  [`${AFTER_FIX}.invoke.onDone`]: reviewerArms((round) => later('committed', round)),
+  [`${AFTER_REBUTTAL}.invoke.onDone`]: reviewerArms((round) => later('rejectedAll', round)),
+  [`${OBSERVE}.invoke.onDone`]: [
+    { guard: 'folderObserved', target: DISPOSITION, context: findings(), event: script('observed', BEFORE) },
+    { guard: 'scriptExitedNonzero', target: 'failed', context: findings(), event: script('refused', 'reason') },
+    { guard: undefined, target: 'failed', context: findings(), event: script('observed', BEFORE, 1) },
   ],
-  'reviewAfterFix.invoke.onDone': laterReviewTransitions,
-  'reviewAfterRejection.invoke.onDone': laterReviewTransitions,
-  // A resume answers the pending question of exactly its round; each
-  // follow-up round's fixture carries the Coder disposition that entered it.
+  [`${DISPOSITION}.invoke.onDone`]: [
+    { guard: 'coderDisposed', target: CHECK, context: findings(), event: done({ guard: 'committed', coderOutput: 'Fixed.' }) },
+    { guard: 'coderDisposed', target: AFTER_REBUTTAL, context: findings(), event: done({ guard: 'rejectedAll', coderOutput: 'Rebutted.' }) },
+    { guard: 'asksBoss', target: 'awaitBossReply', context: findings(), event: done(question) },
+    { guard: undefined, target: 'failed', context: findings(), event: done({ guard: 'committed' }) },
+  ],
+  [`${CHECK}.invoke.onDone`]: [
+    { guard: 'fixPassed', target: AFTER_FIX, context: checking, event: script('passed', FIXED) },
+    { guard: 'fixRefused', target: CORRECTION, context: checking, event: script('refused', 'reason') },
+    { guard: 'fixRefused', target: 'failed', context: correcting, event: script('refused', 'reason') },
+    { guard: undefined, target: 'failed', context: checking, event: script('passed', FIXED, 1) },
+  ],
+  [`${CORRECTION}.invoke.onDone`]: [
+    { guard: 'coderReplied', target: CHECK, context: correcting, event: done({ guard: 'replied' }) },
+    { guard: 'asksBoss', target: 'awaitBossReply', context: correcting, event: done(question) },
+    { guard: undefined, target: 'failed', context: correcting, event: done({ guard: 'committed', coderOutput: 'Fixed.' }) },
+  ],
+  // A matching answer leads back to exactly the step that asked.
   'awaitBossReply.on.BOSS_REPLY': [
-    {
-      guard: 'emptyBossReply',
-      target: 'failed',
-      context: pendingContext('firstReview', 'REVIEW-1', 'reviewer'),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'firstReview',
-        answer: '  ',
-      },
-    },
-    {
-      guard: '<inline>',
-      target: '#firstReview',
-      context: pendingContext('firstReview', 'REVIEW-1', 'reviewer'),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'firstReview',
-        answer: 'Answer',
-      },
-    },
-    {
-      guard: '<inline>',
-      target: '#fixFindings',
-      context: pendingContext('fixFindings', 'REVIEW-2', 'coder'),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'fixFindings',
-        answer: 'Answer',
-      },
-    },
-    {
-      guard: '<inline>',
-      target: '#reviewAfterFix',
-      context: pendingContext('reviewAfterFix', 'REVIEW-3', 'reviewer', {
-        coderOutcome: 'committed',
-      }),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'reviewAfterFix',
-        answer: 'Answer',
-      },
-    },
-    {
-      guard: '<inline>',
-      target: '#reviewAfterRejection',
-      context: pendingContext('reviewAfterRejection', 'REVIEW-4', 'reviewer', {
-        coderOutcome: 'rejectedAll',
-      }),
-      event: {
-        type: 'BOSS_REPLY',
-        questionId: 'reviewAfterRejection',
-        answer: 'Answer',
-      },
-    },
+    ...([
+      [FIRST, requested], [AFTER_FIX, later('committed')], [AFTER_REBUTTAL, later('rejectedAll')],
+      [DISPOSITION, findings()], [CORRECTION, correcting],
+    ] as const).map(([stateId, context]) => ({
+      guard: 'canResume', target: `#${stateId}`, context: asking(stateId, context),
+      event: { type: 'BOSS_REPLY', questionId: stateId, answer: 'Answer' },
+    })),
+    { guard: 'replyIsBlank', target: '#failed', context: asking(FIRST, requested), event: { type: 'BOSS_REPLY', questionId: FIRST, answer: '  ' } },
+    // The answer to a step whose evidence is gone resumes nothing.
+    { guard: 'replyMatches', target: '#failed', context: asking(AFTER_FIX, checking), event: { type: 'BOSS_REPLY', questionId: AFTER_FIX, answer: 'Answer' } },
   ],
 };
 
-function orderedTransitions(
-  current: Record<string, RawState>,
-  parent = '',
-): Map<string, readonly RawTransition[]> {
+function orderedTransitions(): Map<string, readonly RawTransition[]> {
   const found = new Map<string, readonly RawTransition[]>();
-  if (parent === '') {
-    for (const [event, transitions] of Object.entries(machineConfig.on ?? {})) {
-      if (Array.isArray(transitions)) found.set(`root.on.${event}`, transitions);
-    }
-  }
-  for (const [key, state] of Object.entries(current)) {
-    const path = parent === '' ? key : `${parent}.${key}`;
-    if (Array.isArray(state.invoke?.onDone)) {
-      found.set(`${path}.invoke.onDone`, state.invoke.onDone);
-    }
-    for (const [event, transitions] of Object.entries(state.on ?? {})) {
-      if (Array.isArray(transitions)) {
-        found.set(`${path}.on.${event}`, transitions);
-      }
-    }
-    for (const [nestedPath, transitions] of orderedTransitions(
-      state.states ?? {},
-      path,
-    )) {
-      found.set(nestedPath, transitions);
-    }
+  const add = (path: string, value: unknown) => { if (Array.isArray(value)) found.set(path, value); };
+  for (const [event, value] of Object.entries(machineConfig.on)) add(`root.on.${event}`, value);
+  for (const [stateId, state] of Object.entries(states)) {
+    add(`${stateId}.invoke.onDone`, state.invoke?.onDone);
+    for (const [event, value] of Object.entries(state.on ?? {})) add(`${stateId}.on.${event}`, value);
   }
   return found;
 }
 
-function guardName(guard: unknown): string | undefined {
-  if (typeof guard === 'string') return guard;
-  if (typeof guard === 'function') return '<inline>';
-  if (typeof guard !== 'object' || guard === null) return undefined;
-  const type = (guard as { type?: unknown }).type;
-  return typeof type === 'string' ? type : undefined;
+const guardOf = (guard: unknown): { type?: string; params?: unknown } =>
+  typeof guard === 'string' ? { type: guard } : (guard as { type?: string; params?: unknown } | undefined) ?? {};
+
+function admits(arm: RawTransition, context: ReviewContext, event: unknown): boolean {
+  const { type, params } = guardOf(arm.guard);
+  if (type === undefined) return true;
+  const guards = reviewMachine.implementations.guards as unknown as Record<
+    string, (args: { context: ReviewContext; event: unknown }, params: unknown) => boolean
+  >;
+  return guards[type]!({ context, event }, params);
 }
 
-function guardParams(guard: unknown): unknown {
-  return typeof guard === 'object' && guard !== null
-    ? (guard as { params?: unknown }).params
-    : undefined;
+/** Runs the machine on scripted players, its commands answered as `commands` says. */
+function scripted(
+  players: (PlayerOutput | Error | 'pending')[],
+  commands: (input: ScriptInput) => ScriptOutput = ({ stateId }) =>
+    stateId === READ ? { guard: 'read', exitStatus: 0, stdout: REVISION }
+      : stateId === OBSERVE ? { guard: 'observed', exitStatus: 0, stdout: BEFORE }
+        : { guard: 'passed', exitStatus: 0, stdout: FIXED },
+) {
+  const inputs: PlayerInput[] = [];
+  const actor = createActor(reviewMachine.provide({
+    actors: {
+      player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
+        inputs.push(input);
+        const next = players.shift();
+        if (next === undefined) throw new Error('unexpected player call');
+        if (next instanceof Error) throw next;
+        return next === 'pending' ? new Promise<never>(() => undefined) : next;
+      }),
+      script: fromPromise<ScriptOutput, ScriptInput>(async ({ input }) => commands(input)),
+    },
+  }), { input: {} }).start();
+  return { actor, inputs, players };
 }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function acceptedOutcomeMarkers(
-  transition: RawTransition,
-): readonly unknown[] {
-  const actions =
-    transition.actions === undefined
-      ? []
-      : Array.isArray(transition.actions)
-        ? transition.actions
-        : [transition.actions];
-  return actions
-    .filter(
-      (action) =>
-        isRecord(action) && action.type === ACCEPTED_OUTCOME_ACTION_TYPE,
-    )
-    .map((action) => action.params);
-}
+const has = (report: string): PlayerOutput => ({ guard: 'hasFindings', reviewerOutput: report });
+const fixed: PlayerOutput = { guard: 'committed', coderOutput: 'Fixed.' };
+const rebutted: PlayerOutput = { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' };
 
 describe('REVIEW GEARS to FSM compilation', () => {
-  it('preserves the canonical role and exact prompt of each REVIEW action', () => {
+  it('compiles each action item to one state that keeps its role, text and results', () => {
     expect([...gears.keys()]).toEqual([
-      'review-1',
-      'review-2',
-      'review-3',
-      'review-4',
+      'review-28', 'review-1', 'review-3', 'review-4', 'review-29', 'review-2', 'review-30', 'review-31',
     ]);
-    // Every other item is a requirement or test item: no prompt, no result
-    // contract.
-    for (const { id, body } of gearsBodies) {
+    expect(steps.map(({ sourceItem }) => sourceItem).sort()).toEqual([...gears.keys()].sort());
+    for (const { id, body } of gearsItemBodies(gearsText)) {
       if (gears.has(id)) continue;
       expect(body, id).not.toMatch(/^>/m);
       expect(body, id).not.toMatch(/^Results:/m);
     }
-    // playbook-1: the FSM export and the registry manifest agree on the
-    // (empty) ordered concurrent role sets.
+    // playbook-1: the FSM export and the registry agree on the (empty)
+    // ordered concurrent role sets.
     expect(concurrentRoleSets).toEqual([]);
-    expect(concurrentRoleSets).toEqual(
-      reviewPlaybookRegistryEntry.concurrentRoleSets,
-    );
-    for (const [stateId, sourceItem] of expected) {
-      const item = gearsItem(sourceItem);
-      const input = states[stateId]?.invoke?.input?.({ context });
-      expect(input).toBeDefined();
-      expect(input?.stateId).toBe(stateId);
-      expect(input?.sourceItem).toBe(sourceItem);
-      expect(item?.player).toBeDefined();
-      expect(input?.role).toBe(item?.player?.toLowerCase());
-      expect(input?.prompt).toBe(item?.prompt.join('\n'));
-      expect(states[stateId]?.tags).toContain('playbook.busy');
-      expect(states[stateId]?.meta).toEqual({
-        playbook: {
-          stateId,
-          description: expect.any(String),
-          role: item?.player?.toLowerCase(),
-          ...(input?.role === 'reviewer' ? { result: input?.result } : {}),
-        },
+    expect(reviewPlaybookRegistryEntry.concurrentRoleSets).toEqual([]);
+
+    for (const { stateId, sourceItem, actor } of steps) {
+      const item = gearsItemFor(gearsItems, sourceItem)!;
+      const input = inputOf(stateId);
+      const role = item.player?.toLowerCase();
+      expect(input.stateId, sourceItem).toBe(stateId);
+      expect(input.role, sourceItem).toBe(role);
+      expect(actor, sourceItem).toBe(role === undefined ? 'script' : 'player');
+      const authored = item.results.map(
+        ({ guard, description }: { guard: string; description: string }) => [guard, description],
+      );
+      const results = Object.entries(input.result);
+      if (role === undefined) {
+        expect(results, sourceItem).toEqual(authored);
+      } else {
+        expect(input.prompt, sourceItem).toBe(item.prompt.join('\n'));
+        expect(results.slice(0, -1), sourceItem).toEqual(authored);
+        expect(results.at(-1), sourceItem).toEqual(['needsBossReply', expect.stringContaining('clarifying question for Boss')]);
+      }
+      expect(states[stateId]!.tags).toContain('playbook.busy');
+      expect(states[stateId]!.meta).toEqual({
+        playbook: { stateId, description: expect.any(String), ...(role === undefined ? {} : { role }) },
       });
     }
   });
 
-  it('preserves each authored result contract and adds compiler-owned Boss suspension', () => {
-    for (const [stateId, sourceItem] of expected) {
-      const input = states[stateId]?.invoke?.input?.({ context });
-      const authored = (gearsItem(sourceItem)?.results ?? []).map(
-        ({ guard, description }: { guard: string; description: string }) => [guard, description],
-      );
-      const results = Object.entries(input?.result ?? {});
-      expect(results.slice(0, -1), stateId).toEqual(authored);
-      expect(results.at(-1)).toEqual(['needsBossReply', expect.stringContaining('clarifying question for Boss')]);
+  it.each(REVIEWER_STATES)('requires a complete, sender-independent Reviewer assessment in %s', (stateId) => {
+    const { prompt, result } = inputOf(stateId);
+    expect(Object.keys(result)).toEqual(['noFindings', 'readyWithFindings', 'hasFindings', 'needsBossReply']);
+    for (const guard of ['noFindings', 'readyWithFindings', 'hasFindings']) {
+      expect(result[guard]).toContain('A progress report, status update or promise of later work supports no guard.');
+      expect(result[guard]).toContain('Finding numbering and presentation format do not determine a verdict.');
+      expect(result[guard]).toContain('`reviewerOutput: <verbatim final text>`');
+      expect(result[guard]).not.toContain('evaluatedRevision');
     }
+    for (const text of [
+      'The evaluated revision is the commit on the `Commit under review` line. Review the committed scope as it stands at that commit, whatever HEAD has become.',
+      'Use the request and Git history to establish the committed scope.',
+      'ask Boss one specific question before reporting a result',
+      'Evaluate the cumulative scope against the requested intent and criteria.',
+      'Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request.',
+      'A fix or rebuttal settles a finding only when evidence resolves it.',
+      'A finding with no stated use or no evidence supporting deferral blocks readiness.',
+      'Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.',
+      // playbook-16
+      'Report the completed assessment without editing files or committing.',
+      // playbook-18
+      'correctness and coherence', 'appropriate behavioral scope', 'minimality', 'organization',
+      '@specs/map.md accuracy', '@specs/meta.md conformance',
+      'Flag fundamental design flaws when postponing the fix would cost more.',
+    ]) expect(prompt).toContain(text);
+    expect(prompt).not.toMatch(/specs\/(?:user|dev|test)\b/);
+    expect(result.noFindings).toContain('every finding settled and passing evidence for all required checks');
+    expect(result.readyWithFindings).toContain('every remaining finding permits the stated use and explaining what would settle each');
   });
 
-  it.each(['firstReview', 'reviewAfterFix', 'reviewAfterRejection'])(
-    'requires a complete, sender-independent Reviewer assessment in %s',
-    (stateId) => {
-      const input = states[stateId]!.invoke!.input!({ context });
-      expect(Object.keys(input.result)).toEqual(['hasFindings', 'readyWithFindings', 'noFindings', 'needsBossReply']);
-      for (const guard of ['hasFindings', 'readyWithFindings', 'noFindings']) {
-        expect(input.result[guard]).toContain('A progress report, status update or promise of later work supports no review outcome.');
-        expect(input.result[guard]).toContain('Finding numbering and presentation format do not determine the verdict.');
-        expect(input.result[guard]).toContain('`reviewerOutput: <verbatim final text>`');
-        expect(input.result[guard]).toContain('`evaluatedRevision: <matching unchanged receipt’s observed HEAD>`');
-      }
-      expect(input.prompt).toContain('Use the request and Git history to establish the committed scope.');
-      expect(input.prompt).toContain('ask Boss one specific question before reporting a result');
-      expect(input.prompt).toContain('Evaluate the cumulative scope against the requested intent and criteria.');
-      expect(input.prompt).toContain('Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request.');
-      expect(input.prompt).toContain('A fix or rebuttal settles a finding only when evidence resolves it.');
-      expect(input.prompt).toContain('A finding with no stated use or no evidence supporting deferral blocks readiness.');
-      expect(input.prompt).toContain('Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.');
-      expect(input.result.hasFindings).toContain('findings with no stated use');
-      expect(input.result.noFindings).toContain('every required check has passing evidence');
-      expect(input.result.readyWithFindings).toContain('every remaining finding permits the use stated in the request');
-      expect(input.result.readyWithFindings).toContain('explaining the action and evidence that would settle each');
-    },
-  );
-
-  it.each(['firstReview', 'reviewAfterFix', 'reviewAfterRejection'])(
-    'preserves all affected-spec checks in %s',
-    (stateId) => {
-      const prompt = states[stateId]!.invoke!.input!({ context }).prompt;
-      for (const check of [
-        'correctness and coherence',
-        'appropriate behavioral scope',
-        'minimality',
-        'organization',
-        '@specs/map.md accuracy',
-        '@specs/meta.md conformance',
-        'Flag fundamental design flaws when postponing the fix would cost more.',
-      ]) {
-        expect(prompt).toContain(check);
-      }
-      expect(prompt).not.toMatch(/specs\/(?:user|dev|test)\b/);
-    },
-  );
-
-  it('asks Coder for the simplest root-cause fix within the request', () => {
-    const { prompt } = states.fixFindings!.invoke!.input!({ context });
-    expect(prompt).toContain('Rebut any that asks for work beyond it.');
-    expect(prompt).toContain('Fix the root cause of every accepted finding in the simplest reliable way');
-    expect(prompt).toContain('If fixes keep adding exceptions or patches, replace the design instead.');
-  });
-
-  it('requires Coder to refresh and record required verification affected by a review fix', () => {
-    const input = states.fixFindings!.invoke!.input!({ context });
-    expect(input.prompt).toContain('Rerun required checks whose definitions or inputs changed');
-    expect(input.prompt).toContain('obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit.');
-    expect(input.prompt).toContain('Reuse passes whose definitions and inputs still match.');
-    expect(input.prompt).toContain('Record the procedures and results in the disposition and commit message, with any applicable reference from the request.');
-    expect(input.prompt).toContain("ask one question naming the affected paths and alternatives before acting.");
-    expect(input.result.committed).toContain('passing results for changed or previously unproved required checks on the fix inputs');
+  it('asks Coder for the simplest root-cause fix with its verification refreshed and recorded', () => {
+    const { prompt } = inputOf(DISPOSITION);
+    for (const text of [
+      'Rebut any that asks for work beyond it.',
+      'Fix the root cause of every accepted finding in the simplest reliable way',
+      'If fixes keep adding exceptions or patches, replace the design instead.',
+      'Rerun required checks whose definitions or inputs changed',
+      'obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit.',
+      'Reuse passes whose definitions and inputs still match.',
+      'Record the procedures and results in the disposition and commit message, with any applicable reference from the request.',
+      'ask one question naming the affected paths and alternatives before acting.',
+    ]) expect(prompt).toContain(text);
   });
 
   it('has one load-bearing fixture for every ordered transition arm', () => {
-    const actual = orderedTransitions(states);
-    expect([...actual.keys()]).toEqual(Object.keys(transitionFixtures));
-
-    const guards = reviewMachine.implementations.guards as unknown as Record<
-      string,
-      (
-        args: { context: ReviewContext; event: unknown },
-        params: unknown,
-      ) => boolean
-    >;
+    const actual = orderedTransitions();
+    expect([...actual.keys()].sort()).toEqual(Object.keys(transitionFixtures).sort());
     for (const [location, fixtures] of Object.entries(transitionFixtures)) {
-      const arms = actual.get(location) ?? [];
-      expect(
-        arms.map((arm) => ({ guard: guardName(arm.guard), target: arm.target })),
-        location,
-      ).toEqual(fixtures.map(({ guard, target }) => ({ guard, target })));
-
-      fixtures.forEach((fixture, index) => {
-        const evaluations = arms.slice(0, index + 1).map((arm) => {
-          const name = guardName(arm.guard);
-          const args = { context: fixture.context, event: fixture.event };
-          if (name === undefined) return true;
-          if (name === '<inline>') {
-            return (arm.guard as (value: typeof args) => boolean)(args);
-          }
-          return guards[name](args, guardParams(arm.guard));
-        });
-        expect(evaluations, `${location}[${index}]`).toEqual([
-          ...Array.from({ length: index }, () => false),
-          true,
-        ]);
+      const arms = actual.get(location)!;
+      expect(arms.map((arm) => ({ guard: guardOf(arm.guard).type, target: arm.target })), location)
+        .toEqual(fixtures.map(({ guard, target }) => ({ guard, target })));
+      fixtures.forEach(({ context, event }, index) => {
+        expect(arms.slice(0, index + 1).map((arm) => admits(arm, context, event)), `${location}[${index}]`)
+          .toEqual([...Array.from({ length: index }, () => false), true]);
       });
     }
   });
 
-  it('marks each governed transition with its stable source, target and outcome', () => {
-    const firstReview = [
-      ['fixFindings', 'hasFindings'],
-      ['fixFindings', 'readyWithFindings'],
-      ['done', 'noFindings'],
-      ['awaitBossReply', 'needsBossReply'],
+  it('marks each accepted outcome of a player with its source and target, and no other arm', () => {
+    const reviewer = [
+      ['done', 'noFindings'], [OBSERVE, 'readyWithFindings'], ['passedWithFindings', 'readyWithFindings'],
+      [OBSERVE, 'hasFindings'], ['unsettled', 'hasFindings'], ['awaitBossReply', 'needsBossReply'],
     ];
-    const laterReview = [
-      ['fixFindings', 'hasFindings'],
-      ['unsettled', 'hasFindings'],
-      ['fixFindings', 'readyWithFindings'],
-      ['passedWithFindings', 'readyWithFindings'],
-      ['done', 'noFindings'],
-      ['awaitBossReply', 'needsBossReply'],
-    ];
-    const governed = {
-      firstReview,
-      fixFindings: [
-        ['reviewAfterFix', 'committed'],
-        ['reviewAfterRejection', 'rejectedAll'],
-        ['awaitBossReply', 'needsBossReply'],
-      ],
-      reviewAfterFix: laterReview,
-      reviewAfterRejection: laterReview,
+    const accepted: Record<string, readonly (readonly string[])[]> = {
+      ...Object.fromEntries(REVIEWER_STATES.map((stateId) => [stateId, reviewer])),
+      [DISPOSITION]: [[CHECK, 'committed'], [AFTER_REBUTTAL, 'rejectedAll'], ['awaitBossReply', 'needsBossReply']],
+      [CORRECTION]: [[CHECK, 'replied'], ['awaitBossReply', 'needsBossReply']],
     };
-
-    for (const [stateId, outcomes] of Object.entries(governed)) {
-      const onDone = states[stateId]?.invoke?.onDone;
-      expect(Array.isArray(onDone), stateId).toBe(true);
-      const arms = onDone as readonly RawTransition[];
-      expect(arms.map((arm) => acceptedOutcomeMarkers(arm)), stateId).toEqual([
-        ...outcomes.map(([target, acceptedOutcome]) => [{ source: stateId, target, acceptedOutcome }]),
-        [],
-      ]);
-      expect(arms.at(-1)?.guard, stateId).toBeUndefined();
+    for (const { stateId } of steps) {
+      const markers = states[stateId]!.invoke!.onDone!.map(({ actions }) =>
+        [actions].flat().filter((action): action is { type: string; params: unknown } =>
+          (action as { type?: unknown } | undefined)?.type === ACCEPTED_OUTCOME_ACTION_TYPE,
+        ).map(({ params }) => params));
+      const outcomes = accepted[stateId] ?? [];
+      expect(markers, stateId).toEqual(states[stateId]!.invoke!.onDone!.map((_, index) => {
+        const outcome = outcomes[index];
+        return outcome === undefined ? []
+          : [{ source: stateId, target: outcome[0], acceptedOutcome: outcome[1] }];
+      }));
     }
   });
 
-  it('keeps every round relay quoted, ordered, and receipt- or player-owned', () => {
+  it('relays the request and the round’s evidence, quoted and after the instructions', () => {
     const request = '> Original request: <caller-input>';
-    const prior = '> Previous findings: <disposition-findings>';
-    const disposition = '> Coder output: <coder-output>';
-    const relays = {
-      'review-1': [request],
+    const round = [request, '> Commit under review: <evaluated-revision>'];
+    const prior = ['> Previous findings: <disposition-findings>', '> Coder output: <coder-output>'];
+    const relays: Record<string, readonly string[]> = {
+      'review-1': round,
       'review-2': [request, '> Reviewer findings: <reviewer-output>'],
-      'review-3': [request, prior, disposition, '> Latest commit: <latest-commit>'],
-      'review-4': [request, prior, disposition],
+      'review-3': [...round, ...prior],
+      'review-4': [...round, ...prior],
+      'review-31': ['> Reason: <check-result>'],
     };
-    for (const [id, item] of gears) {
-      expect(item.prompt.filter((line) => line.startsWith('> ')), id).toEqual(
-        relays[id as keyof typeof relays],
-      );
+    for (const [id, expected] of Object.entries(relays)) {
+      const { prompt } = gears.get(id)!;
+      const firstRelay = prompt.findIndex((line: string) => line.startsWith('> '));
+      expect(prompt.filter((line: string) => line.startsWith('> ')), id).toEqual(expected);
+      // DR-065: every relay stands after the last instruction line.
+      expect(prompt[firstRelay - 1], id).toBe('');
+      expect(prompt.slice(firstRelay).every((line: string) => line === '' || line.startsWith('> ')), id).toBe(true);
     }
-    // DR-065: the prefix pass moved every relay block after the last
-    // instruction line; the layout itself records each move.
-    for (const [id, item] of gears) {
-      const firstRelay = item.prompt.findIndex((line) => line.startsWith('> '));
-      expect(firstRelay, id).toBeGreaterThan(0);
-      expect(item.prompt[firstRelay - 1], id).toBe('');
-      expect(
-        item.prompt.slice(firstRelay).every((line) => line.startsWith('> ')),
-        id,
-      ).toBe(true);
-    }
-
-    const text = gearsText;
-    expect(text).toContain(
-      '`reviewerOutput: <verbatim final text>`',
-    );
-    expect(text).toContain('`coderOutput: <verbatim final text>`');
-    // The review-fix commit identity is annotated as a commit identity, not
-    // verbatim player text: it is receipt-owned effect evidence.
-    expect(text).toContain('`latestCommit: <receipt-owned commit identity>`');
-    expect(text).not.toContain('`latestCommit: <verbatim final text>`');
-    expect(text).not.toMatch(/^## Prefixed prompts$/m);
+    expect(gearsText).not.toMatch(/^## Prefixed prompts$/m);
   });
 
-  // playbook-13/-15: a resumed call that fails leaves its working state
-  // without suspending for its own question, so the failure exit clears the
-  // pending question and reply rather than parking them in `failed`.
-  it.each(
-    (
-      [
-        ['firstReview', []],
-        ['fixFindings', [{ guard: 'hasFindings', reviewerOutput: '1. Finding', ...findingsEvidence }]],
-        [
-          'reviewAfterFix',
-          [
-            { guard: 'hasFindings', reviewerOutput: '1. Finding', ...findingsEvidence },
-            {
-              guard: 'committed',
-              latestCommit: '2222222222222222222222222222222222222222',
-              coderOutput: 'Fixed.',
-            },
-          ],
-        ],
-        [
-          'reviewAfterRejection',
-          [
-            { guard: 'hasFindings', reviewerOutput: '1. Finding', ...findingsEvidence },
-            { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
-          ],
-        ],
-      ] as const
-    ).flatMap(([stateId, before]) =>
-      (['actor error', 'malformed output'] as const).map(
-        (failure) => [stateId, failure, before] as const,
-      ),
-    ),
-  )(
-    'clears the Boss reply when resumed %s fails with %s',
-    async (stateId, failure, before) => {
-      const inputs: PlayerInput[] = [];
-      const script: unknown[] = [
-        ...before,
-        { guard: 'needsBossReply', question: 'Which release applies?' },
-        failure === 'actor error'
-          ? new Error('player is down')
-          : stateId === 'fixFindings'
-            ? { guard: 'committed', coderOutput: 'Committed.' }
-            : { guard: 'hasFindings' },
-      ];
-      const actor = createActor(
-        reviewMachine.provide({
-          actors: {
-            player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
-              inputs.push(input);
-              const next = script.shift();
-              if (next instanceof Error) throw next;
-              return next as PlayerOutput;
-            }),
-          },
-        }),
-        { input: {} },
-      ).start();
-      actor.send({ type: 'START_REVIEW', callerInput: 'Review the release.' });
-      await waitFor(actor, (snapshot) => snapshot.matches('awaitBossReply'));
-      expect(actor.getSnapshot().context.pendingBossQuestion).toMatchObject({
-        resumeStateId: stateId,
-      });
-
-      actor.send({ type: 'BOSS_REPLY', answer: 'Use 6.0.' });
-      const failed = await waitFor(actor, (snapshot) =>
-        snapshot.matches('failed'),
-      );
-
-      // The resumed call carried the question and reply it answers ...
-      expect(inputs.at(-1)).toMatchObject({
-        stateId,
-        pendingBossQuestion: { question: 'Which release applies?' },
-        bossReply: 'Use 6.0.',
-      });
-      // ... and its failure keeps neither: both are cleared.
-      expect(failed.context.lastError).toBeDefined();
-      expect(failed.context.pendingBossQuestion).toBeUndefined();
-      expect(failed.context.bossReply).toBeUndefined();
-      expect(script).toEqual([]);
-      actor.stop();
-    },
-  );
-
-  // Every prompt, Coder's included, relays the caller's request whole: a
-  // later round's conversation may start fresh, so no prompt assumes what an
-  // earlier one said, and a caller's labelled request keeps every label.
-  it.each([
-    ['Boss free text', 'Review the feature.\nRun result: focused suite passed.'],
-    [
-      "CODE's request with implementation evidence",
-      [
-        '> Original intent: Fix the bug.',
-        '> Review scope: every commit of this coding intent, namely abc123, and its resulting repository state.',
-        '> Coder output: Committed the fix. `pnpm test` passed.',
-        '',
-        '> IR number: 125',
-      ].join('\n'),
-    ],
-    [
-      "DECIDE's independent design-review request",
-      [
-        '> Original intent: Choose a design for delivery.',
-        '> Review scope: the `decide`-owned commit abc123 and its resulting repository state.',
-        "> Coder's independent proposal: Delegate publication to PR.",
-        '> Coder output: Committed the synthesized design.',
-      ].join('\n'),
-    ],
-  ] as const)('relays %s whole in every round', async (_name, callerInput) => {
-    const inputs: PlayerInput[] = [];
-    const script: PlayerOutput[] = [
-      { guard: 'hasFindings', reviewerOutput: '1. Finding', ...findingsEvidence },
-      { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
-      { guard: 'hasFindings', reviewerOutput: '1. Finding kept', ...findingsEvidence },
-      {
-        guard: 'committed',
-        latestCommit: '2222222222222222222222222222222222222222',
-        coderOutput: 'Fixed.',
-      },
-      {
-        guard: 'noFindings',
-        reviewerOutput: 'I completed the review without findings.',
-        evaluatedRevision: '2222222222222222222222222222222222222222',
-      },
-    ];
-    const actor = createActor(
-      reviewMachine.provide({
-        actors: {
-          player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
-            inputs.push(input);
-            const next = script.shift();
-            if (next === undefined) throw new Error('unexpected player call');
-            return next;
-          }),
-        },
-      }),
-      { input: {} },
-    ).start();
-    actor.send({ type: 'START_REVIEW', callerInput });
-    const completed = await waitFor(
-      actor,
-      (snapshot) => snapshot.status === 'done',
-    );
-    expect(completed.context.callerInput).toBe(callerInput);
-    expect(completed.context).not.toHaveProperty('originalIntent');
-    expect(completed.output).toEqual({
-      verdict: 'clean',
-      reviewerOutput: 'I completed the review without findings.',
-      evaluatedRevision: '2222222222222222222222222222222222222222',
+  // playbook-13/-15: a resumed call that fails parks neither the question nor
+  // the reply it answered.
+  it.each(([
+    [FIRST, []],
+    [DISPOSITION, [has('1. Finding')]],
+    [AFTER_FIX, [has('1. Finding'), fixed]],
+    [AFTER_REBUTTAL, [has('1. Finding'), rebutted]],
+    [CORRECTION, [has('1. Finding'), fixed]],
+  ] as const).flatMap(([stateId, before]) =>
+    (['actor error', 'malformed output'] as const).map((failure) => [stateId, failure, before] as const),
+  ))('clears the Boss reply when resumed %s fails with %s', async (stateId, failure, before) => {
+    const { actor, inputs, players } = scripted([
+      ...before,
+      { guard: 'needsBossReply', question: 'Which release applies?' },
+      failure === 'actor error' ? new Error('player is down') : { guard: 'unknown' } as unknown as PlayerOutput,
+    ], stateId !== CORRECTION ? undefined : (input) =>
+      input.stateId === READ ? { guard: 'read', exitStatus: 0, stdout: REVISION }
+        : input.stateId === OBSERVE ? { guard: 'observed', exitStatus: 0, stdout: BEFORE }
+          : { guard: 'refused', exitStatus: 1, stdout: 'There is no new commit.' });
+    actor.send({ type: 'BOSS_TASK', callerInput: 'Review the release.' });
+    const asked = await waitFor(actor, (snapshot) => snapshot.matches('awaitBossReply'));
+    expect(asked.context.pendingBossQuestion).toMatchObject({ resumeStateId: stateId });
+    actor.send({ type: 'BOSS_REPLY', answer: 'Use 6.0.' });
+    const failed = await waitFor(actor, (snapshot) => snapshot.matches('failed'));
+    expect(inputs.at(-1)).toMatchObject({
+      stateId, pendingBossQuestion: { question: 'Which release applies?' }, bossReply: 'Use 6.0.',
     });
-    expect(inputs.map(({ sourceItem }) => sourceItem)).toEqual([
-      'REVIEW-1',
-      'REVIEW-2',
-      'REVIEW-4',
-      'REVIEW-2',
-      'REVIEW-3',
-    ]);
-    for (const input of inputs) {
-      expect(input.callerInput, input.sourceItem).toBe(callerInput);
-      expect(input, input.sourceItem).not.toHaveProperty('originalIntent');
-    }
+    expect(failed.context.lastError).toBeDefined();
+    expect(failed.context.pendingBossQuestion).toBeUndefined();
+    expect(failed.context.bossReply).toBeUndefined();
+    expect(players).toEqual([]);
     actor.stop();
   });
 
-  // playbook-62 / DR-102: REVIEW runs at most three Reviewer rounds; the
-  // third round's findings stop REVIEW unsettled with no further Coder call.
-  const scriptedActor = (script: (PlayerOutput | 'pending')[]) => {
-    const inputs: PlayerInput[] = [];
-    const actor = createActor(
-      reviewMachine.provide({
-        actors: {
-          player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
-            inputs.push(input);
-            const next = script.shift();
-            if (next === undefined) throw new Error('unexpected player call');
-            if (next === 'pending') return new Promise<never>(() => undefined);
-            return next;
-          }),
-        },
-      }),
-      { input: {} },
-    ).start();
-    return { actor, inputs };
-  };
-  const commit = {
-    guard: 'committed',
-    latestCommit: '2222222222222222222222222222222222222222',
-    coderOutput: 'Fixed.',
-  } as const;
-
-  it('stops after the third round with its findings unsettled', async () => {
-    const { actor, inputs } = scriptedActor([
-      { guard: 'hasFindings', reviewerOutput: '1. Round one finding', ...findingsEvidence },
-      commit,
-      { guard: 'hasFindings', reviewerOutput: '1. Round two finding', ...findingsEvidence },
-      { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
-      { guard: 'hasFindings', reviewerOutput: '1. Round three finding', ...findingsEvidence },
+  // Every round's prompt relays the caller's request whole: a later round's
+  // conversation may start fresh, and a labelled request keeps every label.
+  it.each([
+    ['Boss free text', 'Review the feature.\nRun result: focused suite passed.'],
+    ["CODE's request with implementation evidence", [
+      '> Original intent: Fix the bug.',
+      '> Review scope: all requested work, including the commits after abc122 up to abc123, and the resulting repository state.',
+      '> Coder output: Committed the fix. `pnpm test` passed.', '', '> IR number: 125',
+    ].join('\n')],
+    ["DECIDE's independent design-review request", [
+      '> Original intent: Choose a design for delivery.',
+      "> Coder's independent proposal: Delegate publication to PR.",
+      '> Coder output: Committed the synthesized design.',
+    ].join('\n')],
+  ])('relays %s whole in every round', async (_name, callerInput) => {
+    const { actor, inputs } = scripted([
+      has('1. Finding'), rebutted, has('1. Finding kept'), fixed,
+      { guard: 'noFindings', reviewerOutput: 'I completed the review without findings.' },
     ]);
-    actor.send({ type: 'START_REVIEW', callerInput: 'Review the release.' });
+    actor.send({ type: 'BOSS_TASK', callerInput });
+    const completed = await waitFor(actor, (snapshot) => snapshot.status === 'done');
+    expect(completed.output).toEqual({
+      verdict: 'clean', reviewerOutput: 'I completed the review without findings.', evaluatedRevision: FIXED,
+    });
+    expect(inputs.map(({ sourceItem }) => sourceItem)).toEqual(['review-1', 'review-2', 'review-4', 'review-2', 'review-3']);
+    for (const input of inputs) expect(input.callerInput, input.sourceItem).toBe(callerInput);
+    // A rebuttal keeps the commit under review, a passed check replaces it.
+    expect(inputs.filter(({ role }) => role === 'reviewer').map(({ evaluatedRevision }) => evaluatedRevision))
+      .toEqual([REVISION, REVISION, FIXED]);
+    actor.stop();
+  });
+
+  // playbook-62: at most three Reviewer rounds, and no disposition after the last.
+  it('stops after the third round with its findings unsettled', async () => {
+    const { actor, inputs } = scripted([has('one'), fixed, has('two'), rebutted, has('three')]);
+    actor.send({ type: 'BOSS_TASK', callerInput: 'Review the release.' });
     const stopped = await waitFor(actor, (snapshot) => snapshot.status === 'done');
     expect(stopped.value).toBe('unsettled');
     expect(stopped.context.round).toBe(3);
-    expect(inputs.map(({ stateId }) => stateId)).toEqual([
-      'firstReview',
-      'fixFindings',
-      'reviewAfterFix',
-      'fixFindings',
-      'reviewAfterRejection',
-    ]);
-    expect(inputs.filter(({ role }) => role === 'coder')).toHaveLength(2);
-    expect(stopped.output).toEqual({
-      verdict: 'blocked',
-      reviewerOutput: '1. Round three finding',
-      ...findingsEvidence,
-    });
-    actor.stop();
-  });
-
-  it('sends the second round findings to Coder before the bound', async () => {
-    const { actor, inputs } = scriptedActor([
-      { guard: 'hasFindings', reviewerOutput: '1. Round one finding', ...findingsEvidence },
-      { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
-      { guard: 'hasFindings', reviewerOutput: '1. Round two finding', ...findingsEvidence },
-      'pending',
-    ]);
-    actor.send({ type: 'START_REVIEW', callerInput: 'Review the release.' });
-    const fixing = await waitFor(
-      actor,
-      (snapshot) => snapshot.matches('fixFindings') && snapshot.context.round === 2,
-    );
-    expect(fixing.context.assessment?.reviewerOutput).toBe('1. Round two finding');
-    await waitFor(actor, () => inputs.length === 4);
-    expect(inputs.at(-1)).toMatchObject({
-      stateId: 'fixFindings',
-      reviewerOutput: '1. Round two finding',
-    });
+    expect(inputs.map(({ stateId }) => stateId)).toEqual([FIRST, DISPOSITION, AFTER_FIX, DISPOSITION, AFTER_REBUTTAL]);
+    expect(inputs[3]).toMatchObject({ reviewerOutput: 'two' });
+    expect(stopped.output).toEqual({ verdict: 'blocked', reviewerOutput: 'three', evaluatedRevision: FIXED });
     actor.stop();
   });
 
   it('keeps the round and disposition on redo and clears them on first-round restart', async () => {
-    const { actor, inputs } = scriptedActor([
-      { guard: 'hasFindings', reviewerOutput: '1. Round one finding', ...findingsEvidence },
-      commit,
-      'pending',
-      'pending',
-      'pending',
-    ]);
-    actor.send({ type: 'START_REVIEW', callerInput: 'Review the release.' });
-    const second = await waitFor(
-      actor,
-      (snapshot) =>
-        snapshot.matches('reviewAfterFix') && snapshot.context.round === 2,
-    );
-    expect(second.context).toMatchObject({
-      callerInput: 'Review the release.',
-      coderOutcome: 'committed',
-      latestCommit: commit.latestCommit,
-      coderOutput: commit.coderOutput,
-    });
-    actor.send({ type: 'BOSS_INTERRUPT', targetId: 'reviewAfterFix' });
-    const redone = await waitFor(actor, () => inputs.length === 4);
-    expect(redone.value).toBe('reviewAfterFix');
-    expect(redone.context).toMatchObject({
-      round: 2,
-      dispositionFindings: '1. Round one finding',
-      latestCommit: commit.latestCommit,
-      coderOutput: commit.coderOutput,
-    });
-    actor.send({ type: 'BOSS_INTERRUPT', targetId: 'firstReview' });
-    const restarted = await waitFor(actor, () => inputs.length === 5);
-    expect(restarted.value).toBe('firstReview');
-    expect(restarted.context).toMatchObject({
-      round: 1,
-      assessment: undefined,
-      dispositionFindings: undefined,
-      latestCommit: undefined,
-      coderOutput: undefined,
-      coderOutcome: undefined,
+    const { actor, inputs } = scripted([has('one'), fixed, 'pending', 'pending', 'pending']);
+    actor.send({ type: 'BOSS_TASK', callerInput: 'Review the release.' });
+    await waitFor(actor, () => inputs.length === 3);
+    const kept = {
+      callerInput: 'Review the release.', round: 2, dispositionFindings: 'one', coderOutput: 'Fixed.',
+      dispositionKind: 'committed', evaluatedRevision: FIXED, before: undefined,
+    };
+    expect(actor.getSnapshot().context).toMatchObject(kept);
+    actor.send({ type: 'BOSS_INTERRUPT', targetId: AFTER_FIX as 'fixReview' });
+    await waitFor(actor, () => inputs.length === 4);
+    expect(actor.getSnapshot().value).toBe(AFTER_FIX);
+    expect(actor.getSnapshot().context).toMatchObject(kept);
+    actor.send({ type: 'BOSS_INTERRUPT', targetId: FIRST as 'firstReview' });
+    await waitFor(actor, () => inputs.length === 5);
+    expect(actor.getSnapshot().value).toBe(FIRST);
+    expect(actor.getSnapshot().context).toMatchObject({
+      callerInput: 'Review the release.', round: 1, reviewerOutput: undefined,
+      dispositionFindings: undefined, coderOutput: undefined, dispositionKind: undefined,
+      evaluatedRevision: FIXED,
     });
     actor.stop();
   });
 
-  it('refuses a Boss jump into a round whose typed context is missing', () => {
-    const jumps = (machineConfig.on?.BOSS_INTERRUPT ?? []) as readonly {
-      guard: (args: { context: ReviewContext; event: unknown }) => boolean;
-      target: string;
-    }[];
-    const enterable = (probe: ReviewContext) =>
-      expected
-        .map(([targetId]) => targetId)
-        .filter((targetId) =>
-          jumps.some(
-            (jump) =>
-              jump.target === `#${targetId}` &&
-              jump.guard({ context: probe, event: interrupt(targetId) }),
-          ),
-        );
+  it('enters by a jump no script step, no correction and no step without its evidence', () => {
+    const jumps = machineConfig.on.BOSS_INTERRUPT!;
+    const enterable = (context: ReviewContext) => Object.keys(states).filter((targetId) =>
+      jumps.some((jump) => jump.target === `#${targetId}` && admits(jump, context, interrupt(targetId)))).sort();
+    const only = (...ids: string[]) => ids.sort();
     expect(enterable(blank)).toEqual([]);
-    expect(enterable(request)).toEqual(['firstReview']);
-    // Findings and a Coder disposition exist, but no disposition is recorded,
-    // so neither follow-up round can be entered.
-    expect(enterable(context)).toEqual(['firstReview', 'fixFindings']);
-    expect(enterable({ ...context, round: 2, coderOutcome: 'committed' }))
-      .toEqual(['firstReview', 'fixFindings', 'reviewAfterFix']);
-    expect(enterable({ ...context, round: 3, coderOutcome: 'committed' }))
-      .toEqual(['firstReview', 'reviewAfterFix']);
-    expect(enterable({ ...context, round: 2, coderOutcome: 'committed', assessment: undefined }))
-      .toEqual(['firstReview', 'reviewAfterFix']);
-    const legacy = { ...context, round: 2, dispositionFindings: undefined, assessment: undefined, reviewerOutput: 'A legacy report' };
-    expect(enterable({ ...legacy, coderOutcome: 'committed' })).toEqual(['firstReview']);
-    expect(enterable({ ...legacy, coderOutcome: 'rejectedAll' })).toEqual(['firstReview']);
-    expect(enterable({ ...legacy, round: undefined, coderOutcome: 'committed' })).toEqual(['firstReview']);
-    expect(enterable({ ...request, reviewerOutput: 'First-round findings from a legacy review' }))
-      .toEqual(['firstReview', 'fixFindings']);
+    expect(enterable({ ...requested, evaluatedRevision: undefined })).toEqual([]);
+    expect(enterable(requested)).toEqual(only(FIRST));
+    expect(enterable(findings())).toEqual(only(DISPOSITION));
+    // The observation refused.
+    expect(enterable({ ...findings(), before: undefined })).toEqual(only(FIRST));
+    // From an accepted fix until its check passes there is no step to enter.
+    expect(enterable(checking)).toEqual([]);
+    expect(enterable(correcting)).toEqual([]);
+    expect(enterable(later('committed'))).toEqual(only(FIRST, AFTER_FIX));
+    expect(enterable(later('rejectedAll', 3))).toEqual(only(FIRST, AFTER_REBUTTAL));
+    expect(enterable({ ...later('committed'), coderOutput: undefined })).toEqual(only(FIRST));
   });
 
-  it('requires a canonical report and full receipt OID before accepting any assessment', () => {
-    const guards = reviewMachine.implementations.guards as unknown as Record<
-      string,
-      (args: { context: ReviewContext; event: unknown }, params?: unknown) => boolean
-    >;
-    for (const [asserts, guard] of [
-      ['acceptNoFindings', 'noFindings'],
-      ['acceptHasFindings', 'hasFindings'],
-      ['acceptReady', 'readyWithFindings'],
-    ]) {
-      for (const evaluatedRevision of [undefined, ' ', '1234', 'a'.repeat(39), 'A'.repeat(40), 'x'.repeat(40), 'a'.repeat(63)]) {
-        expect(guards[asserts]({ context, event: done({ guard, evaluatedRevision, reviewerOutput: 'Report' }) })).toBe(false);
+  it('accepts an assessment only with a nonblank report, nothing beside it and a commit under review', () => {
+    const arms = states[FIRST]!.invoke!.onDone!;
+    const accepted = (context: ReviewContext, output: unknown) =>
+      arms.slice(0, -1).some((arm) => admits(arm, context, done(output)));
+    for (const guard of ['noFindings', 'readyWithFindings', 'hasFindings']) {
+      expect(accepted(requested, { guard, reviewerOutput: 'Report' })).toBe(true);
+      expect(accepted({ ...requested, evaluatedRevision: undefined }, { guard, reviewerOutput: 'Report' })).toBe(false);
+      for (const reviewerOutput of [undefined, '', '  ', 7]) {
+        expect(accepted(requested, { guard, reviewerOutput })).toBe(false);
       }
-      for (const reviewerOutput of [undefined, '', '  ']) {
-        expect(guards[asserts]({ context, event: done({ guard, reviewerOutput, ...findingsEvidence }) })).toBe(false);
-      }
-      expect(guards[asserts]({ context, event: done({
-        guard, evaluatedRevision: 'a'.repeat(64), reviewerOutput: 'Report',
-      }) })).toBe(true);
-    }
-    for (const latestCommit of [undefined, ' ', '1234']) {
-      expect(guards.acceptCommitted({
-        context,
-        event: done({ guard: 'committed', coderOutput: 'Committed.', latestCommit }),
-      })).toBe(false);
+      expect(accepted(requested, { guard, reviewerOutput: 'Report', evaluatedRevision: REVISION })).toBe(false);
     }
   });
 
   it('returns only the assessment fields from typed context', () => {
-    const output = (
-      reviewMachine as unknown as {
-        config: { output: (args: { context: ReviewContext }) => unknown };
-      }
-    ).config.output;
+    const { output } = machineConfig;
+    const complete: ReviewContext = { ...later('committed'), reviewerOutput: 'Report' };
     for (const verdict of ['clean', 'ready-with-findings', 'blocked'] as const) {
-      const assessment = { ...context.assessment!, verdict };
-      expect(output({ context: { ...context, assessment } })).toEqual(assessment);
+      expect(output({ context: { ...complete, verdict } }))
+        .toEqual({ verdict, evaluatedRevision: REVISION, reviewerOutput: 'Report' });
     }
-    for (const missing of [
-      { verdict: undefined },
-      { evaluatedRevision: undefined },
-      { reviewerOutput: ' ' },
-    ]) {
-      expect(() =>
-        output({ context: { ...context, assessment: { ...context.assessment!, ...missing } } as ReviewContext }),
-      ).toThrow(/without a complete receipt-backed assessment/);
+    for (const missing of ['evaluatedRevision', 'reviewerOutput', 'verdict']) {
+      expect(() => output({ context: { ...complete, verdict: 'clean', [missing]: undefined } }))
+        .toThrow(/without an accepted assessment/);
     }
   });
 
-  it('declares the terminal kind of each final state', () => {
-    const states = (
-      reviewMachine as unknown as {
-        config: {
-          states: Record<
-            string,
-            { type?: string; description?: string; meta?: unknown }
-          >;
-        };
-      }
-    ).config.states;
-    const descriptions = {
-      done: 'Review complete. No findings remain at the evaluated revision.',
-      passedWithFindings: 'Review complete. The reviewed scope is ready for the stated use with the reported findings.',
-      unsettled: 'Review complete after three rounds. Remaining findings block readiness at the evaluated revision.',
+  it('declares each final a success with a meaning of its own', () => {
+    const descriptions: Record<string, string> = {
+      done: 'The review ended with verdict clean: Reviewer left no findings.',
+      passedWithFindings: 'The review ended in the third round with verdict ready-with-findings.',
+      unsettled: 'The review ended in the third round with verdict blocked: findings remain unsettled.',
     };
+    expect(Object.keys(states).filter((stateId) => states[stateId]!.type === 'final')).toEqual(Object.keys(descriptions));
     for (const [stateId, state] of Object.entries(states)) {
-      if (Object.hasOwn(descriptions, stateId)) {
-        const description = descriptions[stateId as keyof typeof descriptions];
-        expect(state.type).toBe('final');
+      const description = descriptions[stateId];
+      if (description === undefined) expect(state.meta).not.toHaveProperty('playbook.terminal');
+      else {
         expect(state.description).toBe(description);
         expect(state.meta).toEqual({ playbook: { stateId, description, terminal: 'success' } });
-      } else {
-        expect(state.type).not.toBe('final');
-        expect(state.meta).not.toHaveProperty('playbook.terminal');
       }
     }
   });

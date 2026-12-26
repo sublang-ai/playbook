@@ -9,7 +9,18 @@ Roles:
 - Coder
 - Reviewer
 
-A direct or nested review starts at `firstReview`, requires a committed HEAD, and preserves the complete ordinary request as `<caller-input>`. The request supplies the intent, scope, criteria, required checks and intended use. Every round reviews the requested committed scope plus all review-fix commits.
+A direct or nested review preserves the complete ordinary request as `<caller-input>`. The request supplies the intent, scope, criteria, required checks and intended use. Every round reviews the requested committed scope plus all review-fix commits.
+
+When a review starts, Captain shall read the commit at HEAD and keep the commit the command prints as `<evaluated-revision>` (`$`):
+
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> commit=$(git rev-parse -q --verify 'HEAD^{commit}') ||
+>   { echo 'Git can read no commit at HEAD: this work needs one.' >&2; exit 1; }
+> printf %s "$commit"
+
+Without a commit `review` parks as failed: "Git can read no commit at HEAD in this folder, and this work needs one. Make a commit, or start in the folder of your repository, then retry."
+The first Reviewer round follows. `<evaluated-revision>` is the commit under review, and every verdict carries it.
 
 At the first round, Captain shall prompt Reviewer:
 
@@ -17,7 +28,7 @@ At the first round, Captain shall prompt Reviewer:
 Begin the review. Read the commit messages in scope for context and rationale.
 ```
 
-After Coder commits a fix, Captain shall prompt Reviewer:
+After a review fix passes its check, Captain shall prompt Reviewer:
 
 ```markdown
 Review the cumulative committed scope, paying particular attention to the latest review-fix commit and its message.
@@ -32,6 +43,7 @@ Review the same committed scope with Coder's rebuttals in view.
 In every Reviewer round, Captain shall include these instructions:
 
 ```markdown
+The evaluated revision is the commit on the `Commit under review` line. Review the committed scope as it stands at that commit, whatever HEAD has become.
 Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.
 Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.
 Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.
@@ -40,36 +52,76 @@ For each remaining finding, explain its effect on the stated use and the action 
 Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.
 ```
 
-In every Reviewer round Captain shall append the original request in quotes (`>`):
+In every Reviewer round Captain shall append the original request and the commit under review in quotes (`>`):
 
 > Original request: <caller-input>
+> Commit under review: <evaluated-revision>
 
 In both later Reviewer rounds Captain shall also append the preceding disposition in quotes (`>`). `<disposition-findings>` is the exact `<reviewer-output>` Coder received for that disposition.
 
 > Previous findings: <disposition-findings>
 > Coder output: <coder-output>
 
-After a fix Captain shall append the commit in quotes (`>`):
-
-> Latest commit: <latest-commit>
-
-In each Reviewer state Judge shall select a guard based on the report and request. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. All four outcomes require a matching unchanged receipt.
+In each Reviewer state Judge shall select a guard based on the report and request. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict.
 
 - `noFindings` requires a complete assessment with every finding settled and passing evidence for all required checks.
 - `readyWithFindings` requires a complete assessment affirming that every remaining finding permits the stated use and explaining what would settle each.
 - `hasFindings` applies to all other completed assessments with remaining findings.
 - `needsBossReply` requires a concrete scope ambiguity that prevents the assessment. The canonical question is presentation. The matching Boss answer reenters the same Reviewer state.
 
-For each completed assessment Judge selects the guard alone. Reconciliation supplies `reviewerOutput` as the complete canonical Reviewer text and `evaluatedRevision` as the full lowercase Git OID observed at HEAD by the matching unchanged receipt.
+For each completed assessment `reviewerOutput` is the complete canonical Reviewer text and `evaluatedRevision` is `<evaluated-revision>`, a full lowercase Git OID. No revision is taken from a report.
 
-Before the third round, either findings guard starts a Coder disposition. Captain shall prompt Coder:
+Before the third round, either findings guard starts a Coder disposition. Captain shall first check that the commit at HEAD is the commit under review (`$`):
+
+> reviewed='<evaluated-revision>'
+>
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || head='no commit'
+> [ "$head" = "$reviewed" ] ||
+>   { echo "HEAD is at $head, not at the commit under review, $reviewed." >&2; exit 1; }
+
+A refusal parks `review` as failed, and Coder is given no findings. Its report is "The commit at HEAD is not the commit under review, so no fix was started. Put the branch back at the commit below and retry, or ask for a new review, which reviews the commit at HEAD.", then a line break, then `<evaluated-revision>`. A retry runs this check again and no step before it.
+
+When the check passes, Captain shall observe the folder and keep what the command prints, the observation or the reason for a refusal, as `<observed>` (`$`):
+
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$head"
+> git add --all
+> tree=$(git write-tree)
+> printf %s "$head $tree"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+When the observation succeeds, `<observed>` becomes `<before>`. A refusal keeps no `<before>` and parks `review` as failed. Its report is "The observation of the folder before the fix refused.", then a line break, then the reason this refusal printed, `<observed>`, unchanged.
+
+Captain shall then prompt Coder:
 
 ```markdown
 Accept or rebut each finding against the request. Rebut any that asks for work beyond it. Fix the root cause of every accepted finding in the simplest reliable way, including other material instances in scope. If fixes keep adding exceptions or patches, replace the design instead. Give concrete evidence for each rebuttal. Keep the resolved scope and every disposition in your report.
-Preserve unrelated existing changes. If a fix requires a decision about Boss's changes, ask one question naming the affected paths and alternatives before acting.
+What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted. If a fix requires a decision about Boss's changes, ask one question naming the affected paths and alternatives before acting.
 Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.
 For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.
-If rebutting every finding, leave the repository unchanged and report the supporting evidence.
+If rebutting every finding, leave the folder as it was, without a file that your checks made or changed, and report the supporting evidence.
 ```
 
 Captain shall append the request and findings in quotes (`>`):
@@ -77,9 +129,131 @@ Captain shall append the request and findings in quotes (`>`):
 > Original request: <caller-input>
 > Reviewer findings: <reviewer-output>
 
-A `committed` disposition requires a matching one-descendant-commit receipt. Reconciliation supplies the receipt-owned `latestCommit` and canonical `coderOutput` before `reviewAfterFix`. A `rejectedAll` disposition requires a matching unchanged receipt and supplies canonical `coderOutput` before `reviewAfterRejection`. A `needsBossReply` disposition carries the canonical question and uses one deferred effect operation, resumed from its exact checkpoint by the matching answer.
+`<coder-output>` is Coder's complete text for a `committed` or `rejectedAll` disposition. A `needsBossReply` disposition carries the canonical question, and the matching Boss answer reenters the same Coder step.
 
-A new review starts at round one. Each accepted Coder disposition advances one round. Restarting the first round on Boss interruption clears prior round data and keeps the request. Redoing a later Reviewer round keeps its number and preceding disposition with the findings Coder received. Reentering the Coder step requires findings from the current Reviewer round.
+After a `committed` disposition, and after each correction, Captain shall check that the fix is committed and keep what the command prints, the commit or the reason for a refusal, as `<check-result>` (`$`):
+
+> before='<before>'
+>
+> # The folder as it is now, taken as before the work.
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$head"
+> # Unquoted, to split the observation into its two words.
+> set -f
+> set -- $before
+> [ $# = 2 ] && git cat-file -e "$2^{tree}" || fail 'The observation from before the work cannot be read: start the work anew.'
+> # A file that was uncommitted before the work is taken as it is now, also where Git has come to ignore it.
+> git diff-tree -r --no-renames "$1" "$2" >"$tmp/raw"
+> LC_ALL=C sed -n 's/^:[0-7]* \([1-7][0-7]*\) [0-9a-f]* \([0-9a-f]*\) ./\1 \2/p' "$tmp/raw" >"$tmp/entries"
+> git update-index --add --replace --index-info <"$tmp/entries"
+> git add --all
+> tree=$(git write-tree)
+>
+> paths() { git -c core.quotePath=false diff-tree -r --no-renames --name-only "$2" "$3" >"$tmp/raw" && LC_ALL=C sort "$tmp/raw" >"$tmp/$1"; }
+> paths was "$1" "$2"
+> paths since "$2" "$tree"
+> paths open "$head" "$tree"
+> paths made "$1" "$head"
+> # Lost: a file that was uncommitted before the work is not as it was, while HEAD holds of it what it held before the work.
+> LC_ALL=C comm -12 "$tmp/was" "$tmp/since" >"$tmp/changed"
+> LC_ALL=C comm -23 "$tmp/changed" "$tmp/made" >"$tmp/lost"
+> # Left uncommitted: any other file that is uncommitted, unless it was so before the work and is as it was.
+> LC_ALL=C comm -23 "$tmp/was" "$tmp/since" >"$tmp/kept"
+> LC_ALL=C comm -23 "$tmp/open" "$tmp/kept" >"$tmp/rest"
+> LC_ALL=C comm -23 "$tmp/rest" "$tmp/lost" >"$tmp/left"
+> {
+>   LC_ALL=C sed 's/^/Lost: /' "$tmp/lost"
+>   LC_ALL=C sed 's/^/Left uncommitted: /' "$tmp/left"
+>   [ "$1" != "$head" ] || echo 'There is no new commit.'
+>   git merge-base --is-ancestor "$1" "$head" || echo "HEAD does not descend from $1."
+>   [ ! -s "$tmp/lost" ] || echo "A lost file was uncommitted before the work and is not as it was, while HEAD holds of that file what it held before the work. Bring each back from the top folder of the worktree with \"git --literal-pathspecs restore --source=$2 --worktree --\" and the name of the file, written as it is on disk, or commit the file where the work builds on what it held."
+> } >"$tmp/wrong"
+> [ ! -s "$tmp/wrong" ] || fail "$(cat "$tmp/wrong")" "Commit the work on top of $1 and leave nothing of it uncommitted."
+> printf %s "$head"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+When the check passes, `<check-result>` is the commit of the fix and becomes `<evaluated-revision>`, and the next Reviewer round follows.
+
+The first refusal of this check for a disposition sends Coder back once. Captain shall relay the reason in quotes (`>`) to Coder, with this instruction:
+
+> Reason: <check-result>
+
+```markdown
+The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+```
+
+Apart from a question, this step has one outcome: Coder replied, whatever the reply says. The work is then checked again, and `<coder-output>` stays that of the disposition. A question suspends for Boss, and the matching answer reenters this step.
+After that correction, every further refusal of the check, on a retry too, parks `review` as failed. Its report is "The check of the committed fix refused it again. Where the reason below is cut, this step's record holds more of it.", then a line break, then the reason this refusal printed, `<check-result>`, unchanged.
+
+After a `rejectedAll` disposition, Captain shall check that the folder is as it was observed and keep what the command prints, the commit or the reason for a refusal, as `<rebuttal-check>` (`$`):
+
+> before='<before>'
+>
+> # The folder as it is now, against the observation.
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # Unquoted, to split the observation into its two words.
+> set -f
+> set -- $before
+> [ $# = 2 ] && git cat-file -e "$2^{tree}" || fail 'The observation cannot be read: start the work anew.'
+> # Every file of the observation as it is now, also where Git has come to ignore it, with whatever else "git add --all" would stage.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$2"
+> git add --all
+> tree=$(git write-tree)
+> git -c core.quotePath=false diff-tree -r --no-renames --name-only "$2" "$tree" >"$tmp/raw"
+> {
+>   LC_ALL=C sed 's/^/Changed: /' "$tmp/raw"
+>   [ "$1" = "$head" ] || echo "HEAD is at $head and was at $1."
+>   [ ! -s "$tmp/raw" ] || echo "A changed file that was there before comes back as it was, from the top folder of the worktree, with \"git --literal-pathspecs restore --source=$2 --worktree --\" and the name of the file, written as it is on disk. A changed file that was not there before is new."
+> } >"$tmp/wrong"
+> [ ! -s "$tmp/wrong" ] || fail "$(cat "$tmp/wrong")" 'Nothing was to change: put the folder back as it was.'
+> printf %s "$head"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+When this check passes, the next Reviewer round follows with `<evaluated-revision>` unchanged.
+A refusal parks `review` as failed, and no correction follows it. Its report is "Coder rebutted every finding, and the folder is not as it was before. Where the reason below is cut, this step's record holds more of it.", then a line break, then the reason this refusal printed, `<rebuttal-check>`, unchanged. A retry runs this check again and no step before it.
+
+A new review starts at round one. Each accepted Coder disposition advances one round; a correction advances none. Restarting the first round on Boss interruption clears prior round data and keeps the request and `<evaluated-revision>`. Redoing a later Reviewer round keeps its number and preceding disposition with the findings Coder received. Reentering the disposition step requires findings from the current Reviewer round.
+Only a new review takes `<evaluated-revision>` from the commit at HEAD, and only a passed check of a fix replaces it. A passed check of a fix or of a rebuttal discards `<before>`. Otherwise a jump, an answer, a retry and a correction keep both.
+Boss jumps to a Reviewer round or to the disposition step alone: to a Reviewer round only while `<evaluated-revision>` is kept and `<before>` is not, and to the disposition step only while `<before>` is kept and no disposition of the current findings has been accepted. From an accepted disposition until its check passes, Boss therefore jumps to no step.
 
 Every `noFindings` ends at the success terminal `done` with verdict `clean`.
 In the third round, `readyWithFindings` ends at the success terminal `passedWithFindings` with verdict `ready-with-findings`.

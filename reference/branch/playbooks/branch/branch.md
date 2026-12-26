@@ -13,7 +13,15 @@ The caller supplies a development request that names a GitHub issue (number or U
 `branch` prepares one delivery at the current commit, preserving the index and all staged, unstaged and untracked content.
 It owns no commit and must never pull, reset, stash or move to a different commit.
 
-When the caller gives the request, Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
+When the caller gives the request, Captain shall read the commit at HEAD and keep the commit the command prints as `<base-revision>` (`$`):
+
+> commit=$(git rev-parse -q --verify 'HEAD^{commit}') ||
+>   { echo 'Git can read no commit at HEAD: this work needs one.' >&2; exit 1; }
+> printf %s "$commit"
+
+Without a commit `branch` parks as failed: "Git can read no commit at HEAD in this folder, and this work needs one. Make a commit, or start in the folder of your repository, then retry."
+
+Captain shall then relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
 
 > Original request: <caller-input>
 
@@ -30,16 +38,19 @@ State the choice and summarize the issue and its comments or the request in one 
 Accept only a choice, refusal or question affirmatively supported by Coder's reply, independent of its presentation.
 For a question resume the same naming decision with Boss's answer.
 For refusal return Coder's complete report and stop.
-For either choice retain the name, summary and destination, taking the entry revision solely from the matching unchanged repository receipt.
+For either choice retain the name, summary and destination. The entry revision is `<base-revision>`.
 For a new branch accept `issueNumber` as a nonnegative JSON safe integer or a nonempty string of ASCII decimal digits. Store its unpadded decimal string for both scripts, with `0` denoting no issue.
 
-Captain performs these mechanical steps without another agent call.
-Each step runs a fixed command in the worktree with retained values bound as single-quoted literals.
-Only its exit status determines success or failure.
-Report the failed check in the command diagnostics and keep command output out of the workflow result.
+What the following commands print stays out of the workflow result.
 
-For a new branch, Captain shall verify the entry commit, destination, authentication, naming rule and availability locally and at the push destination.
+For a new branch, Captain shall verify the entry commit, destination, authentication, naming rule and availability locally and at the push destination (`$`).
 
+> branch='<branch>'
+> revision='<base-revision>'
+> remote='<delivery-remote>'
+> repository='<delivery-repository>'
+> base='<delivery-base>'
+> issue='<issue-number>'
 > node -e '
 > const { spawnSync } = require("node:child_process");
 > const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
@@ -79,10 +90,16 @@ For a new branch, Captain shall verify the entry commit, destination, authentica
 > if (git("ls-remote", "--get-url", "--", push) !== push + "\n") fail("Push URL was redirected");
 > if (git("ls-remote", "--heads", "--", push, ref) !== "") fail("Remote branch already exists");
 > checkHead();
-> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'
+> ' -- "$branch" "$revision" "$remote" "$repository" "$base" "$issue"
 
-After the new branch checks succeed, Captain shall recheck before every attempt, create and attach the branch, and confirm its identity and commit. An existing branch never proves a previous attempt succeeded.
+An existing branch never proves that a previous attempt succeeded. After the new branch checks succeed, Captain shall recheck before every attempt, create and attach the branch, and confirm its identity and commit (`$`).
 
+> branch='<branch>'
+> revision='<base-revision>'
+> remote='<delivery-remote>'
+> repository='<delivery-repository>'
+> base='<delivery-base>'
+> issue='<issue-number>'
 > node -e '
 > const { spawnSync } = require("node:child_process");
 > const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
@@ -125,10 +142,15 @@ After the new branch checks succeed, Captain shall recheck before every attempt,
 > git("switch", "-c", branch);
 > if (git("symbolic-ref", "--quiet", "HEAD") !== ref + "\n") fail("Named branch is not checked out");
 > checkHead();
-> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'
+> ' -- "$branch" "$revision" "$remote" "$repository" "$base" "$issue"
 
-For explicit continuation, Captain shall verify the entry commit, destination, authentication and exact attached non-default branch without creating or switching.
+For explicit continuation, Captain shall verify the entry commit, destination, authentication and exact attached non-default branch without creating or switching (`$`).
 
+> branch='<branch>'
+> revision='<base-revision>'
+> remote='<delivery-remote>'
+> repository='<delivery-repository>'
+> base='<delivery-base>'
 > node -e '
 > const { spawnSync } = require("node:child_process");
 > const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
@@ -165,8 +187,8 @@ For explicit continuation, Captain shall verify the entry commit, destination, a
 > if (branch === target) fail("Cannot continue on the default branch");
 > if (git("symbolic-ref", "--quiet", "HEAD") !== ref + "\n") fail("Named branch is not checked out");
 > checkHead();
-> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>'
+> ' -- "$branch" "$revision" "$remote" "$repository" "$base"
 
 Invalid inputs and lookup errors fail the step. Never fall back between paths.
 A failed read-only check refuses the chosen operation without checkout. An unsuccessful checkout step reports the branch and leaves checkout unconfirmed.
-Confirmed creation and verified continuation return distinct successes with the exact branch name, entry revision and summary.
+`branch` returns `{status:'branched',branch,baseRevision,issueSummary}` after confirmed creation, the same with `status:'continued'` after verified continuation, `{status:'refused',coderOutput}` for Coder's refusal, `{status:'refused',reason}` with `new-branch-checks-failed` or `continuation-checks-failed` after a failed read-only check, and `{status:'checkout-unconfirmed',branch}` after an unsuccessful checkout step. No result has another property. `baseRevision` is `<base-revision>`.
