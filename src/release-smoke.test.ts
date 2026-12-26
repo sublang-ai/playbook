@@ -119,53 +119,12 @@ const sessionStoreConsumerFixture = {
 };
 
 describe('deterministic packed release lane smoke', () => {
-  it('records forbidden effect calls before the fixture rejects them', () => {
-    const source = _testing.installedEffectReconciliationDriverSource();
-    const playerRecordAt = source.indexOf(
-      "const resumeToken = recordCall('player'",
-    );
-    const playerRejectionAt = source.indexOf(
-      'an unresolved-effect control replayed the player',
-    );
-    const judgeRecordAt = source.indexOf(
-      'recordedResumeToken = recordCall(kind',
-    );
-    const judgeRejectionAt = source.indexOf(
-      'an unresolved-effect control started a judge',
-    );
-
-    expect(playerRecordAt).toBeGreaterThan(-1);
-    expect(playerRecordAt).toBeLessThan(playerRejectionAt);
-    expect(judgeRecordAt).toBeGreaterThan(-1);
-    expect(judgeRecordAt).toBeLessThan(judgeRejectionAt);
-  });
-
   it('constructs bundled runtimes with their current declared options', () => {
     const source = _testing.compiledRuntimeImportProbeSource();
 
-    expect(source).toContain(
-      "runtime: codeFactory(construction('code', ['coder'], []))",
-    );
-    expect(source).toContain(
-      "runtime: reviewFactory(construction('review', ['coder', 'reviewer'], []))",
-    );
-    expect(source).toContain(
-      "construction('decide', ['coder', 'reviewer'], [['coder', 'reviewer']])",
-    );
-    expect(source).toContain(
-      "runtime: devFactory(construction('dev', ['analyst'], []))",
-    );
-    expect(source).toContain(
-      "runtime: branchFactory(construction('branch', ['coder'], []))",
-    );
-    expect(source).toContain(
-      "runtime: prFactory(construction('pr', ['coder'], []))",
-    );
-    expect(source).toContain(
-      "runtime: inspectFactory(construction('inspect', ['inspector'], []))",
-    );
-    expect(source).toContain('artifactSchema: 3');
-    expect(source).toContain('emptyPlaybookEffectLedger');
+    for (const id of ['code', 'review', 'decide', 'dev', 'branch', 'pr', 'inspect']) {
+      expect(source).toContain(`runtime: ${id}Factory({})`);
+    }
     expect(source).toContain("const adoptionMembers = ['adopt']");
     expect(source).toContain('absentMembers: adoptionMembers');
     expect(source).not.toContain('coderLlm');
@@ -280,12 +239,10 @@ describe('deterministic packed release lane smoke', () => {
 
   it('executes the asset consumer against a real durable session without provider calls', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'playbook-packed-assets-'));
-    const cwd = join(scratch, 'repo');
+    const cwd = join(scratch, 'folder');
     let host: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     try {
       mkdirSync(cwd);
-      execFileSync('git', ['init', '-q'], { cwd });
-      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline'], { cwd });
       mkdirSync(join(scratch, 'node_modules', '@sublang'), { recursive: true });
       symlinkSync(repoRoot, join(scratch, 'node_modules', '@sublang', 'playbook'), 'junction');
       const configPath = join(scratch, 'config.yaml');
@@ -333,113 +290,6 @@ describe('deterministic packed release lane smoke', () => {
         const configPath = join(scratch, 'tsconfig.json');
         const parsed = ts.parseJsonConfigFileContent(
           _testing.sessionStoreConsumerTsconfig(),
-          ts.sys,
-          scratch,
-          undefined,
-          configPath,
-        );
-        const program = ts.createProgram(parsed.fileNames, parsed.options);
-        const emit = program.emit();
-        const diagnostics = [
-          ...parsed.errors,
-          ...ts.getPreEmitDiagnostics(program),
-          ...emit.diagnostics,
-        ].map((diagnostic) =>
-          ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '),
-        );
-
-        expect(diagnostics).toEqual([]);
-        expect(emit.emitSkipped).toBe(false);
-        expect(existsSync(join(scratch, 'dist', 'consumer.js'))).toBe(true);
-      } finally {
-        rmSync(scratch, { recursive: true, force: true });
-      }
-    },
-    30_000,
-  );
-
-  const hostCapabilitiesConsumerFixture = {
-    repo: '/tmp/playbook-release-smoke/host-capabilities-worktree',
-  };
-
-  it('keeps the packed host-capabilities consumer on the public facade', () => {
-    const source = _testing.hostCapabilitiesConsumerSource(
-      hostCapabilitiesConsumerFixture,
-    );
-    const importSpecifiers = [
-      ...source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g),
-      ...source.matchAll(/\bimport\s+['"]([^'"]+)['"]/g),
-      ...source.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g),
-      ...source.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g),
-    ].map((match) => match[1]);
-
-    const packageImports = importSpecifiers.filter((name) => !name.startsWith('node:'));
-    expect([...new Set(packageImports)]).toEqual(['@sublang/playbook/host-capabilities']);
-    expect(source).not.toMatch(/(?:bin\/repository-effects|reference\/sdlc|src\/)/);
-    expect(source).toContain(JSON.stringify(hostCapabilitiesConsumerFixture.repo));
-    expect(source).toContain(
-      "['identity', 'observe', 'acquire', 'prepareEntry', 'runExclusive', 'runDeferred']",
-    );
-    expect(source).toContain('await prepareRepositoryEntry(entryOptions)');
-    expect(source).toContain(
-      "await capabilities.repository.prepareEntry('existing-work', signal)",
-    );
-    expect(source).toContain('prepared.effects.emptyRoot === baselineHead');
-    expect(source).toContain("['snapshot', 'writeAhead']");
-    expect(source).toContain("kind: 'replace-boundaries'");
-    expect(source).toContain("correctionBudget: { limit: 1, spent: true }");
-    expect(source).toContain(
-      "committed.receipt.classification === 'one-descendant-commit'",
-    );
-    expect(source).toContain("idle.receipt.classification === 'unchanged'");
-    expect(source).toContain('createFailClosedHostCapabilities()');
-    expect(source).toContain("'the worktree claim was not released'");
-    expect(source).toMatch(/@ts-expect-error[^\n]*lease/i);
-    expect(source).toMatch(/@ts-expect-error[^\n]*cohort/i);
-  });
-
-  it('configures the packed host-capabilities consumer for strict emit', () => {
-    const tsconfig = _testing.hostCapabilitiesConsumerTsconfig();
-
-    expect(tsconfig.compilerOptions).toMatchObject({
-      module: 'NodeNext',
-      moduleResolution: 'NodeNext',
-      target: 'ES2022',
-      strict: true,
-      skipLibCheck: false,
-      types: ['node'],
-      noEmitOnError: true,
-      outDir: 'dist',
-    });
-    expect(tsconfig.compilerOptions.noEmit).not.toBe(true);
-    expect(tsconfig.compilerOptions.emitDeclarationOnly).not.toBe(true);
-    expect(tsconfig.files).toEqual(['consumer.ts']);
-  });
-
-  it(
-    'strictly compiles and emits the packed host-capabilities consumer',
-    () => {
-      const scratch = mkdtempSync(join(tmpdir(), 'playbook-release-consumer-'));
-      try {
-        mkdirSync(join(scratch, 'node_modules', '@sublang'), {
-          recursive: true,
-        });
-        symlinkSync(
-          repoRoot,
-          join(scratch, 'node_modules', '@sublang', 'playbook'),
-          'junction',
-        );
-        writeFileSync(join(scratch, 'package.json'), '{"type":"module"}\n');
-        writeFileSync(
-          join(scratch, 'consumer.ts'),
-          _testing.hostCapabilitiesConsumerSource(
-            hostCapabilitiesConsumerFixture,
-          ),
-        );
-
-        const configPath = join(scratch, 'tsconfig.json');
-        const parsed = ts.parseJsonConfigFileContent(
-          _testing.hostCapabilitiesConsumerTsconfig(),
           ts.sys,
           scratch,
           undefined,

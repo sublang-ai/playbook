@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
-import { checkReviewHistory, roundBoundFixtures } from '../acceptance/review-round-bound-fixtures.js';
+import { checkReviewHistory, reviewSteps, roundBoundFixtures } from '../acceptance/review-round-bound-fixtures.js';
 import { withReviewPrefix } from '../acceptance/review-round-bound-run.mjs';
 
 it.each(roundBoundFixtures)('answers follow-ups at the reviewed commit for $label', async (fixture) => {
@@ -58,24 +58,21 @@ it.each(roundBoundFixtures)('answers follow-ups at the reviewed commit for $labe
 });
 
 it('counts the citation follow-up within its call and rejects an extra round or fix', () => {
-  const reviewer = (call: string, revision: string, semanticCandidate: object) => ({
-    call, revision, roleId: 'reviewer', sourceStateId: revision === 'proposal' ? 'firstReview' : 'reviewAfterFix',
-    classification: 'unchanged', semanticCandidate,
+  const reviewer = (call: string, outcome: object) => ({
+    call, roleId: 'reviewer', stateId: call === 'one' ? reviewSteps.first : reviewSteps.afterFix, outcome,
   });
-  const fix = (revision: string) => ({
-    call: revision, revision, roleId: 'coder', sourceStateId: 'fixFindings',
-    classification: 'one-descendant-commit', semanticCandidate: { guard: 'committed' },
+  const fix = (call: string) => ({
+    call, roleId: 'coder', stateId: reviewSteps.disposition, outcome: { guard: 'committed' },
   });
   const history = [
-    reviewer('one', 'proposal', { reading: 'not-yet' }),
-    reviewer('one', 'proposal', { guard: 'hasFindings' }),
+    reviewer('one', { reading: 'not-yet' }),
+    reviewer('one', { guard: 'hasFindings' }),
     fix('first'),
-    reviewer('two', 'first', { guard: 'hasFindings' }),
+    reviewer('two', { guard: 'hasFindings' }),
     fix('second'),
-    reviewer('three', 'second', { guard: 'readyWithFindings' }),
+    reviewer('three', { guard: 'readyWithFindings' }),
   ];
-  const check = (receipts: typeof history) =>
-    checkReviewHistory(receipts, ['proposal', 'first', 'second'], 'readyWithFindings');
+  const check = (exchanges: typeof history) => checkReviewHistory(exchanges, 'readyWithFindings');
   expect(check(history)).toEqual([1, 5]);
   expect(() => check([{ ...history[0], call: 'other' }, ...history.slice(1)])).toThrow();
   expect(() => check([...history, fix('third')])).toThrow();

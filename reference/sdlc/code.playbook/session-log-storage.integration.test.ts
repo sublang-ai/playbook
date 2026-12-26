@@ -27,7 +27,7 @@ async function fixture(fsOps?: object) {
 async function settleTurn(lease: any, turn: number, payload = 'next') {
   const attemptId = randomUUID();
   await lease.beginTurn({ input: payload, attemptId, attemptedExecutionProjection: executionProjection() });
-  await lease.settle({ attemptId, snapshot: shellSnapshot(turn, payload), unresolvedEffects: [] });
+  await lease.settle({ attemptId, snapshot: shellSnapshot(turn, payload) });
 }
 async function physical(file: string) { return JSON.parse(await fs.readFile(file, 'utf8')); }
 async function segmentNames(replayDir: string) { return (await fs.readdir(replayDir)).filter((name) => name.endsWith('.jsonl')).sort(); }
@@ -178,7 +178,7 @@ describe('schema-9 session layout (DR-111)', () => {
     for (let turn = 1; turn <= 4; turn++) {
       const attemptId = randomUUID();
       await lease.beginTurn({ input: 'next', attemptId, attemptedExecutionProjection: executionProjection() });
-      await lease.settle({ attemptId, snapshot: shellSnapshot(turn, payload), unresolvedEffects: [] });
+      await lease.settle({ attemptId, snapshot: shellSnapshot(turn, payload) });
     }
     const expected = await lease.read();
     const stored = await physical(file);
@@ -224,7 +224,7 @@ describe('schema-9 session layout (DR-111)', () => {
     const snapshot = shellSnapshot(1);
     const conversation = { kind: 'pinned', token: 'captain-token' };
     lease.acknowledgeHint('captain', conversation.token);
-    await lease.settle({ attemptId, snapshot: { ...snapshot, captain: { ...snapshot.captain, conversation } }, unresolvedEffects: [] });
+    await lease.settle({ attemptId, snapshot: { ...snapshot, captain: { ...snapshot.captain, conversation } } });
     expect((await lease.readHints()).captain).toEqual(conversation);
     await lease.release();
     expect((await fs.readdir(sessionsDir)).filter((name) => name.startsWith(id)).sort()).toEqual([`${id}.assets`, `${id}.hints.json`, `${id}.json`, `${id}.replay`].sort());
@@ -406,7 +406,7 @@ describe('schema-9 publication and crash safety (DR-111)', () => {
     const replacement = `${segment}.replacement`;
     await fs.writeFile(replacement, await fs.readFile(segment), { mode: 0o600 });
     await fs.rename(replacement, segment);
-    await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'next'), unresolvedEffects: [] });
+    await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'next') });
     expect((await store.readManifest(id)).replay.incomplete).toBe(true);
     expect((await lease.release()).incomplete).toBe(true);
   });
@@ -451,7 +451,7 @@ describe('schema-9 publication and crash safety (DR-111)', () => {
       appendAfterHints = undefined;
       appended = lease.append({ type: 'late_append', text });
     };
-    await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'next'), unresolvedEffects: [] });
+    await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'next') });
     expect(appended).toBeDefined();
     await appended;
     await lease.release();

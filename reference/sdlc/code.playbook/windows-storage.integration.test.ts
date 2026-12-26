@@ -46,7 +46,7 @@ describe.skipIf(process.platform !== 'win32')('native Windows private session st
       for (let n = 0; n < 2; n++) { const lease = await store.acquire(sessionId); await lease.release(); }
       // A blob part over the per-file bound's share of a manifest round-trips.
       const sessionFiles = createSessionFiles({ sessionsDir, sessionId });
-      const large = { schemaVersion: 7, evidence: 'x'.repeat(9 * 1024 * 1024) };
+      const large = { schemaVersion: 8, evidence: 'x'.repeat(9 * 1024 * 1024) };
       const encoded = await sessionFiles.prepareManifest(large, { sealed: [], open: null });
       expect((await sessionFiles.decodeManifest(encoded.bytes)).manifest).toEqual(large);
       const assets = createAssetStore({ directory: join(root, 'assets') });
@@ -81,7 +81,7 @@ describe.skipIf(process.platform !== 'win32')('native Windows private session st
       await lease.append({ type: 'one', timestamp: 1 });
       const attemptId = '94000000-0000-4000-8000-0000000000a2';
       await lease.beginTurn({ input: 'two', attemptId, attemptedExecutionProjection: executionProjection() });
-      await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'two'), unresolvedEffects: [] });
+      await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'two') });
       await lease.append({ type: 'two', timestamp: 2 });
       await lease.release();
       await store.prepare();
@@ -140,7 +140,7 @@ describe.skipIf(process.platform !== 'win32')('native Windows private session st
         expect(await fs.readFile(manifest)).toEqual(before);
       } finally { holder.stdin!.end('\n'); await new Promise((resolve) => holder.on('exit', resolve)); }
       await lease.beginTurn({ input: 'released', attemptId, attemptedExecutionProjection: executionProjection() });
-      await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'released'), unresolvedEffects: [] });
+      await lease.settle({ attemptId, snapshot: shellSnapshot(1, 'released') });
       await lease.release();
       expect((await createCaptainSessionStore({ sessionsDir, env }).validate(sessionId)).integrityValid).toBe(true);
     } finally { await fs.rm(root, { recursive: true, force: true }); }

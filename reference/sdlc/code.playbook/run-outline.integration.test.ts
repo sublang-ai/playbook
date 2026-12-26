@@ -52,6 +52,7 @@ const gateFactory = createXStatePlaybookRuntime(
             stateId: 'check',
             sourceItem: 'GATE-2',
             command: CHECK_COMMAND,
+            values: {},
             result: { checked: 'The command exited zero.', unchecked: 'The command exited nonzero.' },
           }),
           onDone: [
@@ -80,7 +81,7 @@ const gateFactory = createXStatePlaybookRuntime(
   }),
   {
     label: 'gate',
-    compat: { artifactSchema: 3, runtimeAbi: 1 },
+    compat: { artifactSchema: 4, runtimeAbi: 1 },
     snapshotOptions: () => ({}),
     entryEvent: { type: 'START', textField: 'text' },
     roleStates: {},
@@ -91,18 +92,16 @@ const gateEntry = {
   id: 'gate',
   command: 'gate',
   intent: 'Check the worktree, then have CODE make the change',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: gateFactory.compat },
   requiredRoleIds: [],
   concurrentRoleSets: [],
   validateOptions: (value: unknown) => value ?? {},
-  createRuntime: (configuredOptions: unknown, hostCapabilities: any) =>
-    gateFactory({ configuredOptions, hostCapabilities }),
+  createRuntime: (options: unknown) => gateFactory(options),
 };
 
 interface Run {
   readonly decisionPrompts: string[];
-  readonly commit: string;
 }
 
 async function stopAfterThreeSteps(supplyRecord: boolean): Promise<Run> {
@@ -110,7 +109,6 @@ async function stopAfterThreeSteps(supplyRecord: boolean): Promise<Run> {
   const cwd = join(dir, 'repository');
   const decisionPrompts: string[] = [];
   let decisions = 0;
-  let commit = '';
   class Adapter implements AgentAdapter {
     readonly agent = 'claude-code';
     async *run(prompt: string, options?: AgentOptions): AsyncGenerator<AgentEvent> {
@@ -126,14 +124,13 @@ async function stopAfterThreeSteps(supplyRecord: boolean): Promise<Run> {
       } else if (prompt.includes(CLOSING)) {
         result = 'The review stopped.';
       } else if (prompt.includes('This is hidden control work.')) {
-        result = JSON.stringify({ guard: 'directCommit' });
+        result = JSON.stringify({ guard: 'directImplementation' });
       } else if (options?.model === 'synthetic-reviewer') {
         throw new Error('Injected Reviewer transport failure');
       } else if (prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '').startsWith('First determine whether')) {
         await writeFile(join(cwd, 'feature.txt'), 'done\n');
         await git(cwd, 'add', 'feature.txt');
         await git(cwd, 'commit', '-qm', 'feat: make the direct change');
-        commit = await git(cwd, 'rev-parse', 'HEAD');
         result = CODER_TEXT;
       } else throw new Error(`Unexpected fixture call: ${prompt.slice(0, 90)}`);
       yield createEvent('done', this.agent, {
@@ -173,7 +170,7 @@ async function stopAfterThreeSteps(supplyRecord: boolean): Promise<Run> {
     } finally {
       await controller.dispose();
     }
-    return { decisionPrompts, commit };
+    return { decisionPrompts };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -196,11 +193,19 @@ describe('the run outline from the real session host (troubleshooting-16)', () =
     const lines = outlines[0]!.split('\n');
     expect(lines[0]).toBe(`- Check the worktree before coding — script \`${CHECK_COMMAND}\` exited 0`);
     expect(lines[1]).toMatch(/^- Have CODE make the change — nested run of \/code, not returned$/);
-    expect(lines[2]).toMatch(
-      new RegExp(`^  - .+ — role coder, player dev\\.coder; result directCommit; commits ✓ ${run.commit}( ⎇ \\S+)?$`),
-    );
-    expect(lines[3]).toMatch(/^  - .+ — nested run of \/review, not returned$/);
-    expect(lines[4]).toMatch(/^    - .+ — role reviewer, player dev\.reviewer; failed: [a-z-]+$/);
+    // CODE readies the repository, observes the folder, works, checks the work
+    // and has it reviewed; REVIEW reads the commit and calls its Reviewer.
+    const script = '.+ — script `.+` exited 0';
+    for (const [index, line] of [
+      `  - ${script}`,
+      `  - ${script}`,
+      '  - .+ — role coder, player dev\\.coder; result directImplementation',
+      `  - ${script}`,
+      '  - .+ — nested run of /review, not returned',
+      `    - ${script}`,
+      '    - .+ — role reviewer, player dev\\.reviewer; failed: [a-z-]+',
+    ].entries()) expect(lines[index + 2]).toMatch(new RegExp(`^${line}$`));
+    expect(lines).toHaveLength(9);
     const text = outlines[0]!;
     for (const planted of [CODER_TEXT, 'GATE-2', 'GATE-3', 'player-1', 'playbook-1', 'delegate', 'firstPhase']) {
       expect(text).not.toContain(planted);

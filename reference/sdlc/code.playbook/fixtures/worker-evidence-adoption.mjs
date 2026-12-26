@@ -2,14 +2,12 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assign, createMachine } from 'xstate';
 import { createEvent } from '@sublang/cligent';
 import { createXStatePlaybookRuntime } from '../../../../src/xstate-runtime.js';
 import { createSessionStore } from '../session-store.js';
-import { validateCaptainSessionRecord } from '../bin/session-store.js';
 import { openSessionHost } from '../session-host.js';
 import { executionConfigFromPlan } from '../bin/run.js';
 import { loadLaunchPlan } from '../bin/launch-config.js';
@@ -18,7 +16,6 @@ const [dir, phase] = process.argv.slice(2);
 const sessionId = '96000000-0000-4000-8000-000000000001';
 const finding = 'The primary button is hidden behind the footer. Move it above the footer.';
 const question = 'Should I inspect the page again?';
-const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
 let completing = false;
 const meta = (stateId) => ({ playbook: { stateId, description: stateId } });
 const factory = createXStatePlaybookRuntime(createMachine({
@@ -51,19 +48,19 @@ const factory = createXStatePlaybookRuntime(createMachine({
     done: { meta: meta('done'), type: 'final' },
   },
 }, { actions: { 'playbook.acceptedOutcome': () => {} } }), {
-  label: 'inspection', compat: { artifactSchema: 3, runtimeAbi: 1 },
+  label: 'inspection', compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}), unfinishedFinalStateIds: [],
   entryEvent: { type: 'START', textField: 'text' },
   roleStates: { inspect: { role: 'inspector', label: 'Inspect the page' } },
   outcomeAuthority: { governedPlayerStates: { inspect: {
-    done: { fields: {}, repositoryDisposition: 'unchanged' },
+    done: { fields: {} },
   } } },
 });
 const registry = {
-  id: 'inspection', command: 'inspection', intent: 'Inspect a page', artifactSchema: 3,
+  id: 'inspection', command: 'inspection', intent: 'Inspect a page', artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
   requiredRoleIds: ['inspector'], concurrentRoleSets: [], validateOptions: () => ({}),
-  createRuntime: (configuredOptions, hostCapabilities) => factory({ configuredOptions, hostCapabilities }),
+  createRuntime: (options) => factory(options),
 };
 const loadModule = async () => ({ default: registry });
 class Adapter {
@@ -88,9 +85,6 @@ class Adapter {
 }
 
 if (phase === 'start') {
-  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid'); git('config', 'commit.gpgsign', 'false');
-  await writeFile(join(dir, '.gitignore'), 'sessions/\nconfig.yaml\ncalls\nplayers\nidentities.json\n');
-  git('add', '.gitignore'); git('commit', '-qm', 'baseline');
   await writeFile(join(dir, 'calls'), ''); await writeFile(join(dir, 'players'), '');
   await writeFile(join(dir, 'config.yaml'), 'captain: { adapter: claude, model: fixture }\nplayers:\n  page.inspector: { adapter: claude, model: fixture }\nplaybooks:\n  inspection: { from: "fixture://inspection", roles: { inspector: page.inspector } }\n');
 }
@@ -118,33 +112,19 @@ if (phase === 'start') {
   const adopted = await host.handleBossTurn('Resume inspection');
   const targetId = adopted.snapshot.frames[0].sessionId;
   assert.notEqual(sourceId, targetId);
-  assert.equal(adopted.snapshot.frames[0].runtime.retainedEffectSourceSessionId, sourceId);
-  await writeFile(join(dir, 'identities.json'), JSON.stringify({ sourceId, targetId }));
+  await writeFile(join(dir, 'identities.json'), JSON.stringify({ targetId }));
   completing = true;
   await host.handleBossTurn('/inspection Inspect the home page');
   throw new Error('Expected process loss after adopted-root completion');
 }
-const { sourceId, targetId } = JSON.parse(await readFile(join(dir, 'identities.json'), 'utf8'));
+const { targetId } = JSON.parse(await readFile(join(dir, 'identities.json'), 'utf8'));
 const record = await host.read();
 assert.equal(record.uncertain.progress.snapshot.frames?.length ?? 0, 0);
 const step = record.uncertain.progress.steps.find((entry) => entry.kind === 'player' && entry.workerEvidence);
-assert(step, 'accepted adopted result must save its exact evidence reference');
+assert(step, 'accepted adopted step must save its reply and player');
 assert.equal(step.runtimeSessionId, targetId);
-assert.equal(step.workerEvidence.playerId, 'page.inspector');
-const boundary = record.effectLedger.boundaries.find((entry) => entry.boundaryId === step.workerEvidence.boundaryId);
-assert.equal(boundary.runtimeSessionId, sourceId);
-assert.equal(boundary.finalText, finding);
-const preceding = record.snapshot.effectLedger.boundaries.find((entry) => entry.runtimeSessionId === sourceId && entry.callId === boundary.callId);
-assert(preceding, 'adoption restarts native call numbering under retained effect ownership');
-assert.equal(preceding.finalText, finding);
-assert.deepEqual(preceding.semanticCandidate, boundary.semanticCandidate);
-assert.notEqual(preceding.boundaryId, boundary.boundaryId);
-const staleReference = structuredClone(record);
-staleReference.uncertain.progress.steps.find((entry) => entry.workerEvidence).workerEvidence.boundaryId = preceding.boundaryId;
-assert.throws(() => validateCaptainSessionRecord(staleReference), /Worker evidence must name its accepted player boundary/);
-const duplicateReference = structuredClone(record);
-duplicateReference.uncertain.progress.steps.push({ ...structuredClone(step), id: '96000000-0000-4000-8000-000000000099' });
-assert.throws(() => validateCaptainSessionRecord(duplicateReference), /Worker evidence must name its accepted player boundary/);
+assert.equal(step.reply, finding);
+assert.deepEqual(step.workerEvidence, { playerId: 'page.inspector' });
 const recovered = await host.recover();
 assert.equal(recovered.state, 'settled');
 const reply = recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload;

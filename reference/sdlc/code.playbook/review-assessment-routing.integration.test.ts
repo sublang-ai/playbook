@@ -86,7 +86,7 @@ function callerEntry(id: Policy): PlaybookCaptainRegistryEntry {
       },
     },
   }), {
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
     unfinishedFinalStateIds: new Set<string>(),
     entryEvent: { type: 'START', textField: 'text' },
@@ -95,10 +95,10 @@ function callerEntry(id: Policy): PlaybookCaptainRegistryEntry {
   });
   return {
     id, command: id, intent: 'Obtain an independent assessment and decide how to use it.',
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
     requiredRoleIds: [], concurrentRoleSets: [], validateOptions: () => ({}),
-    createRuntime: (_options, hostCapabilities) => factory({ configuredOptions: {}, hostCapabilities }),
+    createRuntime: (options) => factory(options),
   };
 }
 
@@ -297,11 +297,6 @@ async function routeAssessment(verdict: Verdict, restore: boolean, caller: Calle
       expect(parentStates.at(-1)).toBe(caller.destination);
       expect(parentStates).not.toContain('childError');
     }
-    const reviewBoundaries = settled.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'review');
-    expect(reviewBoundaries.at(-1)).toMatchObject({
-      playbookId: 'review', roleId: 'reviewer', finalText: assessment.reviewerOutput,
-      physicalReceipt: { classification: 'unchanged', after: { head } },
-    });
     expect(await git('rev-parse', 'HEAD')).toBe(head);
     if (verdict === 'blocked' && id === 'clean-only') {
       const action = host.listShellActions().find(({ id }) => id.startsWith('investigate:'));
@@ -347,16 +342,14 @@ describe.runIf(compilerOutputDirectory !== undefined)('SLC-compiled REVIEW calle
 
   beforeAll(async () => {
     const digest = async (input: URL) => createHash('sha256').update(await readFile(input)).digest('hex');
-    const catalog = await digest(new URL('../../../slc/workflow-contracts.json', import.meta.url));
     for (const id of ids) {
       const manifest = await validateArtifactManifest(entryPath(id));
       const source = await digest(new URL(`../../../acceptance-fixtures/${id}.md`, import.meta.url));
       expect(manifest?.compiler.package).toBe('@sublang/slc');
-      expect(manifest?.runtime.artifactSchema).toBe(3);
+      expect(manifest?.runtime.artifactSchema).toBe(4);
       const inputs = manifest?.inputs.map(({ path, sha256 }) => ({ name: basename(path), sha256 }));
       expect(inputs).toEqual(expect.arrayContaining([
         { name: `${id}.md`, sha256: source },
-        { name: 'workflow-contracts.json', sha256: catalog },
       ]));
     }
   });

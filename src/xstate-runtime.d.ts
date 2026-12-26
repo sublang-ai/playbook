@@ -1,5 +1,5 @@
 import { type AnyActorRef, type PromiseActorLogic, type SnapshotFrom } from 'xstate';
-import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookChildDelivery, PlaybookDeliveryRecord, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
+import type { CaptainResult, JsonValue, NormalizedError, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookChildDelivery, PlaybookDeliveryRecord, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
 export * from './xstate-playbook-runtime.js';
 /**
  * Immutable cancellation provenance for one runtime operation. The captured
@@ -48,11 +48,10 @@ export declare function detachPersistedMachineSnapshot(persisted: unknown, compl
     readonly lastError?: NormalizedError;
 }): JsonValue;
 /** Authority for one governed delegated-player output field (DR-040 §1). */
-export type PlaybookSemanticFieldAuthority = 'presentation' | 'semantic' | 'effect' | 'runtime';
+export type PlaybookSemanticFieldAuthority = 'presentation' | 'semantic';
 /** One already-validated state-local governed outcome declaration. */
 export interface PlaybookSemanticOutcomeSpec {
     readonly fields: Readonly<Record<string, PlaybookSemanticFieldAuthority>>;
-    readonly repositoryDisposition: PlaybookRepositoryDisposition;
 }
 /**
  * The JSON value shape revealed by probing the compiled machine's guards for
@@ -72,17 +71,8 @@ export declare function describePlaybookSemanticValueShape(shape: PlaybookSemant
 export interface PlaybookSemanticEvidenceInput {
     readonly outcomes: Readonly<Record<string, PlaybookSemanticOutcomeSpec>>;
     readonly semanticCandidate: unknown;
-    readonly finalText?: unknown;
-    readonly receipt?: unknown;
-    readonly runtimeFields?: unknown;
-    /**
-     * What the repository check found at the exchange's end
-     * (call-continuation-2): a `deferred` arm beside a commit arm matches
-     * where it `passed`, whatever the call committed or edited. Absent on a
-     * boundary recorded before the check, where the arm keeps requiring the
-     * same HEAD with at most a worktree change.
-     */
-    readonly check?: unknown;
+    /** The reply that was judged: nonblank. */
+    readonly finalText: string;
     /**
      * DR-089: the shape the compiled machine admits for each semantic-owned
      * field, keyed by outcome; a field it leaves out takes any JSON value
@@ -94,12 +84,6 @@ export interface PlaybookSemanticEvidenceInput {
 export type PlaybookReconciledSemanticOutput = Readonly<Record<string, JsonValue>> & {
     readonly guard: string;
 };
-/** Retained presentation and semantic evidence, kept separate from output. */
-export interface PlaybookRetainedSemanticEvidence {
-    readonly finalText?: string;
-    readonly semanticCandidate: Readonly<Record<string, JsonValue>>;
-}
-export type PlaybookSemanticReconciliationReason = 'missing-presentation-evidence' | 'missing-repository-receipt' | 'invalid-repository-receipt' | 'repository-disposition-mismatch' | 'missing-effect-evidence' | 'missing-runtime-evidence' | 'inconsistent-runtime-evidence';
 /**
  * A governed reading that a reply is no declared outcome (call-continuation-6,
  * PBRT-10): not yet an outcome, with the Captain's optional follow-up for the
@@ -111,71 +95,27 @@ export interface PlaybookSemanticReading {
     readonly account: string;
     readonly followUp?: string;
 }
-/** What a receipt showed against what the accepted outcome required. */
-export interface PlaybookSemanticContradiction {
-    readonly required: PlaybookRepositoryDisposition;
-    readonly observed: PlaybookRepositoryReceipt['classification'];
-    readonly afterHead?: string;
-}
-/** A fail-closed semantic/effect reconciliation decision. */
+/** What one judge candidate says of a reply. */
 export type PlaybookSemanticReconciliation = {
-    readonly status: 'resolved' | 'deferred';
+    readonly status: 'resolved';
     readonly output: PlaybookReconciledSemanticOutput;
-    readonly evidence: PlaybookRetainedSemanticEvidence;
-    /**
-     * PBRT-77 / DR-115: the commit already at HEAD by which a commit
-     * outcome resolved, which the reconciled boundary's own final text
-     * named; absent for every other resolution.
-     */
-    readonly namedCommit?: string;
 } | {
     readonly status: 'reading';
     readonly reading: PlaybookSemanticReading;
-    readonly evidence: PlaybookRetainedSemanticEvidence;
-} | {
-    readonly status: 'unresolved';
-    readonly reason: PlaybookSemanticReconciliationReason;
-    /** DR-063 §1: why it stays unresolved, as a closed structured cause. */
-    readonly cause: PlaybookFailureCause;
-    readonly evidence: PlaybookRetainedSemanticEvidence;
-    /** A declared outcome whose effect the receipt contradicts. */
-    readonly contradiction?: PlaybookSemanticContradiction;
 };
-/** A declared repository disposition, as what the step was to leave. */
-export declare function playbookRequiredDispositionLabel(disposition: PlaybookRepositoryDisposition): string;
-/** A receipt classification, as what the step left. */
-export declare function playbookObservedReceiptLabel(classification: PlaybookRepositoryReceipt['classification'], afterHead: string | undefined): string;
 /**
- * A judge candidate is structurally invalid, rather than merely awaiting or
- * conflicting with effect evidence. Callers use this distinction to spend at
- * most one durable correction budget before asking another hidden judge.
+ * A judge candidate is not one the declared outcomes admit. The caller asks
+ * the hidden judge for at most one correction.
  */
 export declare class PlaybookSemanticCandidateStructureError extends TypeError {
     constructor(message: string);
 }
 /**
- * DR-063 §1: the cause of an unresolved repository-disposition mismatch, read
- * from the disposition the accepted arm required and the receipt the host
- * proved. The receipt states the failure; nothing here infers one. It is also
- * the cause a call holds under where its exchange failed the repository check
- * (call-continuation-3, -6).
- */
-export declare function playbookRepositoryFailureCause(required: PlaybookRepositoryDisposition, receipt: PlaybookRepositoryReceipt): PlaybookFailureCause;
-/**
- * Reconcile one exact semantic candidate with host-owned effect evidence.
- * Presentation prose remains opaque: it is retained verbatim and only its
- * trimmed value is copied into linker-declared presentation fields. No
- * repository fact is inferred from that prose or from the semantic candidate;
- * the prose may only name, as the work, the commit an `unchanged` receipt
- * observed at HEAD (DR-088 §2).
+ * Read one judge candidate against the declared outcomes. Presentation prose
+ * remains opaque: only its trimmed value is copied into the presentation
+ * fields, and every other field is the candidate's own.
  */
 export declare function reconcilePlaybookSemanticEvidence(input: PlaybookSemanticEvidenceInput): PlaybookSemanticReconciliation;
-/** Return the canonical empty host-owned effect-ledger mirror. */
-export declare function emptyPlaybookEffectLedger(): PlaybookEffectLedger;
-/** Validate, detach, and recursively freeze one effect-ledger mirror. */
-export declare function assertPlaybookEffectLedger(value: unknown, path?: string): PlaybookEffectLedger;
-/** Whether current preserves every durable fact in baseline and only extends it. */
-export declare function isPlaybookEffectLedgerMonotonicExtension(baselineValue: unknown, currentValue: unknown): boolean;
 export interface PlaybookRuntimeSnapshotValidationOptions {
     /**
      * Opt in only when the restore path will prepare and confirm the suspended
@@ -184,8 +124,8 @@ export interface PlaybookRuntimeSnapshotValidationOptions {
      */
     allowSuspendedCall?: boolean;
 }
-/** Validate and detach evidence from a live runtime against its host ledger. */
-export declare function assertPlaybookDeliveryRecord(value: unknown, effectLedger: PlaybookEffectLedger): PlaybookDeliveryRecord;
+/** Validate and detach the delivery record of a live runtime or a snapshot. */
+export declare function assertPlaybookDeliveryRecord(value: unknown, path?: string): PlaybookDeliveryRecord;
 export declare function assertPlaybookRuntimeSnapshot(value: unknown, expectedPlaybookId: string, options?: PlaybookRuntimeSnapshotValidationOptions): PlaybookRuntimeSnapshot;
 export interface NestedPlaybookInput {
     stateId: string;
@@ -207,7 +147,6 @@ export interface NestedPlaybookBridgeOptions {
         callerScopeId(): string;
         relays(stateId: string): boolean;
         readChild(callId: string): PlaybookChildDelivery | undefined;
-        ledger(): PlaybookEffectLedger;
         accept(child: PlaybookDeliveryRecord, relay: boolean): void;
     };
     nextCallId(): string;

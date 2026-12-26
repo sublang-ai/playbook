@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 5,
+  "playbookId": "captain",
+  "machine": {
+    "status": "active",
+    "value": "ready",
+    "historyValue": {},
+    "context": {
+      "enabledPlaybooks": [
+        {
+          "id": "code",
+          "command": "code",
+          "intent": "Implement and review a software change."
+        },
+        {
+          "id": "discuss",
+          "command": "discuss",
+          "intent": "Develop independent proposals and synthesize them."
+        }
+      ],
+      "selfPlaybookId": "captain",
+      "bossText": "Fix the parser. Remember the marker amber.",
+      "settlement": {
+        "status": "ok",
+        "outcomeReport": [
+          "The final Captain recorded the marker amber."
+        ],
+        "leafState": "leaf parked at a working state"
+      }
+    },
+    "children": {}
+  },
+  "roleResumeTokens": {},
+  "sequences": {
+    "trace": 12,
+    "turn": 1,
+    "judgeCall": 0,
+    "playerCall": 0,
+    "playbookCall": 0,
+    "captainCall": 2
+  },
+  "state": {
+    "value": "ready",
+    "activeStateIds": [
+      "ready"
+    ],
+    "tags": [
+      "playbook.parked"
+    ],
+    "status": "active",
+    "quiescent": true,
+    "stateId": "ready"
+  },
+  "pendingBossQuestions": []
+}

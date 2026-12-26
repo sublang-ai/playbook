@@ -87,7 +87,7 @@ export async function removeFixtureReplay(path: string) {
   const f = locations(path);
   await Promise.all([fs.rm(f.replayDir, { recursive: true, force: true }), fs.rm(f.legacy, { force: true })]);
 }
-// A schema-7 logical manifest becomes a schema-9 manifest binding the
+// A logical session manifest becomes a schema-9 manifest binding the
 // present log through its checkpoint sequence; anything else is written as given.
 export async function writeFixtureFile(path: any, input: any, options?: any) {
   if (typeof path !== 'string' || !UUID.test(basename(path).replace(/\.json$/, '')) || !path.endsWith('.json')) return fs.writeFile(path, input, options);
@@ -99,7 +99,8 @@ export async function writeFixtureFile(path: any, input: any, options?: any) {
     await fs.writeFile(f.legacy, await readFixtureReplay(path), { mode: 0o600 });
     await fs.rm(f.replayDir, { recursive: true, force: true });
   }
-  if (value?.schemaVersion !== 7) return fs.writeFile(path, input, options);
+  // A manifest of this release or of the one before it (DR-128).
+  if (value?.schemaVersion !== 8 && value?.schemaVersion !== 7) return fs.writeFile(path, input, options);
   const list = await segments(f.replayDir);
   let log;
   try { log = bindingFor(list, value.replay?.seq ?? 0); } catch { log = { sealed: [], open: null }; }

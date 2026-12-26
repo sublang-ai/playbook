@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentEvent, AgentOptions, ApprovalDecision } from '@sublang/cligent';
@@ -93,8 +92,7 @@ it.each([
     }
   }
   try {
-    await mkdir(cwd); execFileSync('git', ['init', '-q'], { cwd });
-    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline'], { cwd });
+    await mkdir(cwd);
     const configPath = join(root, 'config.yaml');
     await writeFile(configPath, 'captain: { adapter: claude, model: captain }\nplayers:\n  worker: { adapter: claude, model: worker }\nplaybooks:\n  question-flow:\n    from: mod://question-flow\n    roles: { worker: worker }\n');
     const loadModule = async () => ({ default: questionRegistry });
@@ -159,6 +157,6 @@ it.each([
       ]);
       expect(records.filter(record => record.type === 'turn_finished')).toHaveLength(2);
     }
-    expect(execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8' })).toBe('');
+    expect(await readdir(cwd)).toEqual([]);
   } finally { await drain(); }
 }, 20_000);

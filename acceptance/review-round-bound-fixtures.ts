@@ -2,59 +2,60 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import assert from 'node:assert/strict';
+import { reviewMachine } from '../reference/review/playbooks/review/review.playbook/review.fsm.js';
+import { stateOf } from '../reference/sdlc/code.playbook/test-support/machine-items.js';
 
-// Each receipt represents one exchange. Only a completed call advances
-// REVIEW. Return the exchange indices that must also have provider evidence.
+/** The steps this history may hold, by the item each carries out. */
+export const reviewSteps = {
+  first: stateOf(reviewMachine, 'review-1'),
+  disposition: stateOf(reviewMachine, 'review-2'),
+  afterFix: stateOf(reviewMachine, 'review-3'),
+};
+
+// Only a completed call advances REVIEW. Return the indices of the exchanges
+// that must also have provider evidence.
 export function checkReviewHistory(
-  receipts: readonly {
+  exchanges: readonly {
     call?: string;
     roleId: string;
-    sourceStateId: string;
-    revision?: string;
-    classification?: string;
-    semanticCandidate: unknown;
+    stateId: string;
+    outcome: unknown;
   }[],
-  revisions: readonly string[],
   finalGuard: string,
 ): number[] {
-  assert.equal(revisions.length, 3, 'Expected the proposal and two fix commits');
   const calls = new Set<string>();
   const live: number[] = [];
   let index = 0;
-  for (const [round, revision] of revisions.entries()) {
-    const call = receipts[index]?.call;
+  for (const round of [0, 1, 2]) {
+    const call = exchanges[index]?.call;
     assert(call && !calls.has(call), 'Expected a new Reviewer call');
     calls.add(call);
     const start = index;
     do {
       assert(index - start <= 2, 'Exceeded the two follow-ups per call');
-      const receipt = receipts[index];
-      assert.equal(receipt.roleId, 'reviewer');
-      assert.equal(receipt.sourceStateId, round === 0 ? 'firstReview' : 'reviewAfterFix');
-      assert.equal(receipt.classification, 'unchanged');
-      assert.equal(receipt.revision, revision);
+      const exchange = exchanges[index];
+      assert.equal(exchange.roleId, 'reviewer');
+      assert.equal(exchange.stateId, round === 0 ? reviewSteps.first : reviewSteps.afterFix);
       if (index > start || round === 2) live.push(index);
-      const outcome = receipt.semanticCandidate as { reading?: string; guard?: string };
+      const outcome = exchange.outcome as { reading?: string; guard?: string };
       index++;
-      if (receipts[index]?.call === call) {
+      if (exchanges[index]?.call === call) {
         assert.equal(outcome.reading, 'not-yet');
       } else if (round === 2) {
         assert.equal(outcome.guard, finalGuard);
       } else {
         assert(outcome.guard === 'hasFindings' || outcome.guard === 'readyWithFindings');
       }
-    } while (receipts[index]?.call === call);
+    } while (exchanges[index]?.call === call);
     if (round === 2) break;
-    const fix = receipts[index++];
+    const fix = exchanges[index++];
     assert(fix?.call && !calls.has(fix.call), 'Expected one Coder disposition');
     calls.add(fix.call);
     assert.equal(fix.roleId, 'coder');
-    assert.equal(fix.sourceStateId, 'fixFindings');
-    assert.equal(fix.classification, 'one-descendant-commit');
-    assert.equal(fix.revision, revisions[round + 1]);
-    assert.deepEqual(fix.semanticCandidate, { guard: 'committed' });
+    assert.equal(fix.stateId, reviewSteps.disposition);
+    assert.deepEqual(fix.outcome, { guard: 'committed' });
   }
-  assert.equal(index, receipts.length, 'Unexpected exchange after the round bound');
+  assert.equal(index, exchanges.length, 'Unexpected exchange after the round bound');
   return live;
 }
 

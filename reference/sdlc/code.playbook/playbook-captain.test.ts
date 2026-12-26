@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createEvent } from '@sublang/cligent';
 import type { AgentAdapter, AgentEvent, AgentOptions } from '@sublang/cligent';
@@ -23,43 +22,31 @@ import type {
   JsonValue,
   PlaybookAdoptionContext,
   PlaybookCallResult,
-  PlaybookControlReceipt,
   PlaybookControlView,
   PlaybookFailureCause,
   PlaybookPorts,
   PlaybookRunResult,
   PlaybookRuntime,
+  PlaybookRecoveryCheckpoint,
   PlaybookRuntimeSnapshot,
   PlaybookSession,
   PlaybookState,
 } from '../../../src/runtime.js';
 import { PLAYBOOK_FAILURE_CODES } from '../../../src/runtime.js';
-import { restoredCheckpoint } from '../../../src/recovery-checkpoint.js';
 import {
-  assertPlaybookEffectLedger,
   attachPlaybookFailureCause,
-  emptyPlaybookEffectLedger,
-  normalizeError,
 } from '../../../src/xstate-runtime.js';
 import {
   _internal,
-  assertPlaybookCaptainUnresolvedEffects,
   assertPlaybookCaptainShellSnapshot,
   createPlaybookCaptainShell,
   type PlaybookCaptainDeps,
   type PlaybookCaptainFrameSnapshot,
-  type PlaybookCaptainRegistryEntryV3,
+  type PlaybookCaptainRegistryEntry,
   type PlaybookCaptainRetainedGeneration,
   type PlaybookCaptainShellSnapshot,
-  type PlaybookCaptainUnresolvedEffect,
-  type PlaybookHostConstructionCapabilities,
 } from './playbook-captain.js';
-import {
-  codePlaybookRegistryEntry,
-  codeSavedCountsLine,
-} from '../../code/playbooks/code/code.playbook/code.registry.js';
-import { branchPlaybookRegistryEntry } from '../../branch/playbooks/branch/branch.playbook/branch.registry.js';
-import type { RepositoryEntryResult } from './host-capabilities.js';
+import { codeSavedCountsLine } from '../../code/playbooks/code/code.playbook/code.registry.js';
 
 type CaptainCallOptions = Parameters<CaptainContext['callCaptain']>[1];
 type SnapshotCaptainAgent = PlaybookCaptainShellSnapshot['captain']['agent'];
@@ -191,7 +178,6 @@ class FakeRuntime implements PlaybookRuntime {
   }[] = [];
   snapshot: PlaybookRuntimeSnapshot | undefined;
   retainedGenerationMetadata?: PlaybookRuntime['retainedGenerationMetadata'];
-  unresolvedEffectEnvelopes?: PlaybookRuntime['unresolvedEffectEnvelopes'];
   adopt?: PlaybookRuntime['adopt'];
   describe?: () => PlaybookControlView;
   apply?: PlaybookRuntime['apply'];
@@ -289,803 +275,6 @@ function quiescentResult(stateId = 'ready'): PlaybookRunResult {
   return { outcome: 'quiescent', state: playbookState(stateId) };
 }
 
-function unresolvedEffectResult(
-  stateId = 'effectReconciliationRequired',
-): PlaybookRunResult {
-  return {
-    outcome: 'unresolved-effect',
-    state: playbookState(stateId),
-  };
-}
-
-const UNRESOLVED_EFFECT_BASELINE_HEAD = 'a'.repeat(40);
-const UNRESOLVED_EFFECT_AFTER_HEAD = 'b'.repeat(40);
-const UNRESOLVED_EFFECT_BOUNDARY_ID =
-  '91000000-0000-4000-8000-000000000001';
-
-function unresolvedEffectTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-) {
-  const baseline = {
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  return assertPlaybookEffectLedger({
-    schemaVersion: 1,
-    revision: 1,
-    boundaries: [
-      {
-        sequence: 1,
-        boundaryId: UNRESOLVED_EFFECT_BOUNDARY_ID,
-        attemptId: '92000000-0000-4000-8000-000000000002',
-        attemptNumber: 1,
-        playbookId,
-        runtimeSessionId,
-        turnId: 1,
-        callId: `${playbookId}:coder:unresolved`,
-        roleId: 'coder',
-        sourceStateId: 'working',
-        sourceOutcomeSchema: { committed: {} },
-        dispositions: ['one-descendant-commit'],
-        canonicalWorktree: {
-          worktree: baseline.worktree,
-          gitDir: baseline.gitDir,
-        },
-        baseline,
-        physicalReceipt: {
-          classification: 'observation-ambiguous',
-          baseline,
-        },
-        correctionBudget: { limit: 1, spent: false },
-      },
-    ],
-    logicalOperations: [],
-  });
-}
-
-function unresolvedEffectTestProjection(): readonly PlaybookCaptainUnresolvedEffect[] {
-  return [
-    {
-      classification: 'observation-ambiguous',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    },
-  ];
-}
-
-function incompleteUnresolvedEffectTestProjection(): readonly PlaybookCaptainUnresolvedEffect[] {
-  return [
-    {
-      classification: 'incomplete',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    },
-  ];
-}
-
-function orderedLogicalUnresolvedEffectTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-) {
-  const baseline = {
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  const changed = {
-    ...baseline,
-    head: UNRESOLVED_EFFECT_AFTER_HEAD,
-  };
-  const rewritten = {
-    ...baseline,
-    head: 'c'.repeat(40),
-  };
-  const operationId = '93000000-0000-4000-8000-000000000003';
-  const firstOperationBoundaryId =
-    '94000000-0000-4000-8000-000000000004';
-  const secondOperationBoundaryId =
-    '95000000-0000-4000-8000-000000000005';
-  const standaloneBoundaryId =
-    '96000000-0000-4000-8000-000000000006';
-  const commonBoundary = {
-    playbookId,
-    runtimeSessionId,
-    turnId: 1,
-    callId: `${playbookId}:coder:unresolved-chain`,
-    roleId: 'coder',
-    sourceStateId: 'working',
-    sourceOutcomeSchema: { needsBossReply: {}, committed: {} },
-    dispositions: ['deferred', 'one-descendant-commit'],
-    canonicalWorktree: {
-      worktree: baseline.worktree,
-      gitDir: baseline.gitDir,
-    },
-    baseline,
-    correctionBudget: { limit: 1, spent: false },
-  };
-  return {
-    ledger: assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        {
-          ...commonBoundary,
-          sequence: 1,
-          boundaryId: standaloneBoundaryId,
-          attemptId: '97000000-0000-4000-8000-000000000007',
-          attemptNumber: 1,
-          after: rewritten,
-          physicalReceipt: {
-            classification: 'multiple-commits',
-            baseline,
-            after: rewritten,
-          },
-        },
-        {
-          ...commonBoundary,
-          sequence: 2,
-          boundaryId: firstOperationBoundaryId,
-          attemptId: '98000000-0000-4000-8000-000000000008',
-          attemptNumber: 1,
-          after: baseline,
-          physicalReceipt: {
-            classification: 'unchanged',
-            baseline,
-            after: baseline,
-          },
-          logicalOperationId: operationId,
-        },
-        {
-          ...commonBoundary,
-          sequence: 3,
-          boundaryId: secondOperationBoundaryId,
-          attemptId: '99000000-0000-4000-8000-000000000009',
-          attemptNumber: 2,
-          after: changed,
-          physicalReceipt: {
-            classification: 'one-descendant-commit',
-            baseline,
-            after: changed,
-            commitOid: changed.head,
-          },
-          logicalOperationId: operationId,
-        },
-      ],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId,
-          playbookId,
-          runtimeSessionId,
-          boundaryIds: [firstOperationBoundaryId, secondOperationBoundaryId],
-          originalBaseline: baseline,
-          checkpointRestorationEligible: false,
-          logicalReceipt: {
-            classification: 'one-descendant-commit',
-            baseline,
-            after: changed,
-            commitOid: changed.head,
-          },
-        },
-      ],
-    }),
-    references: [
-      { kind: 'logical-operation' as const, operationId },
-      { kind: 'boundary' as const, boundaryId: standaloneBoundaryId },
-      { kind: 'boundary' as const, boundaryId: secondOperationBoundaryId },
-      { kind: 'logical-operation' as const, operationId },
-    ],
-  };
-}
-
-function conservativeOpenLogicalUnresolvedEffectTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-) {
-  const baseline = {
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  const checkpoint = {
-    ...baseline,
-    projection: { 'pending.txt': 'pending' },
-    projectionDigest:
-      'sha256:5ac3dde381e027490b02ecd5dcffe9bb3edc07d7f852fb235021c121e3c17927',
-  };
-  const committedWithResidual = {
-    ...checkpoint,
-    head: UNRESOLVED_EFFECT_AFTER_HEAD,
-  };
-  const ambiguousAfter = {
-    ...baseline,
-    projection: { 'pending.txt': 'changed' },
-    projectionDigest:
-      'sha256:3bfc50b8d5bb2e93ee6ae79eccfab3649e1d42ef6679c07df2d49241e9712ae6',
-  };
-  const residualOperationId = 'a1000000-0000-4000-8000-000000000001';
-  const residualFirstId = 'a2000000-0000-4000-8000-000000000002';
-  const residualLatestId = 'a3000000-0000-4000-8000-000000000003';
-  const ambiguousOperationId = 'a4000000-0000-4000-8000-000000000004';
-  const ambiguousBoundaryId = 'a5000000-0000-4000-8000-000000000005';
-  const boundaryBase = {
-    playbookId,
-    runtimeSessionId,
-    turnId: 1,
-    callId: `${playbookId}:coder:open-logical`,
-    roleId: 'coder',
-    sourceStateId: 'working',
-    sourceOutcomeSchema: { needsBossReply: {}, committed: {} },
-    dispositions: ['deferred', 'one-descendant-commit'],
-    canonicalWorktree: {
-      worktree: baseline.worktree,
-      gitDir: baseline.gitDir,
-    },
-    correctionBudget: { limit: 1, spent: false },
-  };
-  return {
-    ledger: assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 5,
-      boundaries: [
-        {
-          ...boundaryBase,
-          sequence: 1,
-          boundaryId: residualFirstId,
-          attemptId: 'a6000000-0000-4000-8000-000000000006',
-          attemptNumber: 1,
-          baseline,
-          after: checkpoint,
-          physicalReceipt: {
-            classification: 'worktree-only-change',
-            baseline,
-            after: checkpoint,
-          },
-          logicalOperationId: residualOperationId,
-        },
-        {
-          ...boundaryBase,
-          sequence: 2,
-          boundaryId: residualLatestId,
-          attemptId: 'a7000000-0000-4000-8000-000000000007',
-          attemptNumber: 2,
-          baseline: checkpoint,
-          after: committedWithResidual,
-          physicalReceipt: {
-            classification: 'one-descendant-commit',
-            baseline: checkpoint,
-            after: committedWithResidual,
-            commitOid: committedWithResidual.head,
-          },
-          logicalOperationId: residualOperationId,
-        },
-        {
-          ...boundaryBase,
-          sequence: 3,
-          boundaryId: ambiguousBoundaryId,
-          attemptId: 'a8000000-0000-4000-8000-000000000008',
-          attemptNumber: 1,
-          baseline,
-          after: ambiguousAfter,
-          physicalReceipt: {
-            classification: 'observation-ambiguous',
-            baseline,
-            after: ambiguousAfter,
-          },
-          logicalOperationId: ambiguousOperationId,
-        },
-      ],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId: residualOperationId,
-          playbookId,
-          runtimeSessionId,
-          boundaryIds: [residualFirstId, residualLatestId],
-          originalBaseline: baseline,
-          checkpointRestorationEligible: false,
-        },
-        {
-          sequence: 2,
-          operationId: ambiguousOperationId,
-          playbookId,
-          runtimeSessionId,
-          boundaryIds: [ambiguousBoundaryId],
-          originalBaseline: baseline,
-          checkpointRestorationEligible: false,
-        },
-      ],
-    }),
-    references: [
-      { kind: 'logical-operation' as const, operationId: residualOperationId },
-      { kind: 'logical-operation' as const, operationId: ambiguousOperationId },
-    ],
-  };
-}
-
-// DR-062: an open chain whose latest physical receipt already accounted for
-// the operation's own original baseline keeps the classification that receipt
-// proved, even though the after projection is no longer byte-equal.
-function absorbedOpenLogicalUnresolvedEffectTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-) {
-  const baseline = {
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    projection: { 'boss.txt': 'dirty' },
-    projectionDigest:
-      'sha256:eebb7cfc718f0116b0d449fc2e67978f736647e980c647e437f6853765f0d529',
-  };
-  const absorbedAfter = {
-    ...baseline,
-    head: UNRESOLVED_EFFECT_AFTER_HEAD,
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  const alteredAfter = {
-    ...baseline,
-    projection: { 'boss.txt': 'changed' },
-    projectionDigest:
-      'sha256:d158b6c5c76dac7f09f5985584df83e8054351e8ebf4d3b420964f51e2cbfc41',
-  };
-  const absorbedOperationId = 'b1000000-0000-4000-8000-000000000001';
-  const askedBoundaryId = 'b2000000-0000-4000-8000-000000000002';
-  const absorbedBoundaryId = 'b3000000-0000-4000-8000-000000000003';
-  const alteredOperationId = 'b4000000-0000-4000-8000-000000000004';
-  const alteredBoundaryId = 'b5000000-0000-4000-8000-000000000005';
-  const boundaryBase = {
-    playbookId,
-    runtimeSessionId,
-    turnId: 1,
-    callId: `${playbookId}:coder:absorbed-logical`,
-    roleId: 'coder',
-    sourceStateId: 'working',
-    sourceOutcomeSchema: { needsBossReply: {}, committed: {} },
-    dispositions: ['deferred', 'one-descendant-commit'],
-    canonicalWorktree: {
-      worktree: baseline.worktree,
-      gitDir: baseline.gitDir,
-    },
-    correctionBudget: { limit: 1, spent: false },
-  };
-  return {
-    ledger: assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 5,
-      boundaries: [
-        {
-          ...boundaryBase,
-          sequence: 1,
-          boundaryId: askedBoundaryId,
-          attemptId: 'b6000000-0000-4000-8000-000000000006',
-          attemptNumber: 1,
-          baseline,
-          after: baseline,
-          physicalReceipt: {
-            classification: 'unchanged',
-            baseline,
-            after: baseline,
-          },
-          logicalOperationId: absorbedOperationId,
-        },
-        {
-          ...boundaryBase,
-          sequence: 2,
-          boundaryId: absorbedBoundaryId,
-          attemptId: 'b7000000-0000-4000-8000-000000000007',
-          attemptNumber: 2,
-          baseline,
-          after: absorbedAfter,
-          physicalReceipt: {
-            classification: 'one-descendant-commit',
-            baseline,
-            after: absorbedAfter,
-            commitOid: absorbedAfter.head,
-            preExisting: { absorbed: ['boss.txt'], altered: [], lost: [] },
-          },
-          logicalOperationId: absorbedOperationId,
-        },
-        {
-          ...boundaryBase,
-          sequence: 3,
-          boundaryId: alteredBoundaryId,
-          attemptId: 'b8000000-0000-4000-8000-000000000008',
-          attemptNumber: 1,
-          baseline,
-          after: alteredAfter,
-          physicalReceipt: {
-            classification: 'worktree-only-change',
-            baseline,
-            after: alteredAfter,
-            preExisting: { absorbed: [], altered: ['boss.txt'], lost: [] },
-          },
-          logicalOperationId: alteredOperationId,
-        },
-      ],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId: absorbedOperationId,
-          playbookId,
-          runtimeSessionId,
-          boundaryIds: [askedBoundaryId, absorbedBoundaryId],
-          originalBaseline: baseline,
-          checkpointRestorationEligible: false,
-        },
-        {
-          sequence: 2,
-          operationId: alteredOperationId,
-          playbookId,
-          runtimeSessionId,
-          boundaryIds: [alteredBoundaryId],
-          originalBaseline: baseline,
-          checkpointRestorationEligible: false,
-        },
-      ],
-    }),
-    references: [
-      { kind: 'logical-operation' as const, operationId: absorbedOperationId },
-      { kind: 'logical-operation' as const, operationId: alteredOperationId },
-    ],
-  };
-}
-
-const CARRIED_COMMIT_OID = 'd'.repeat(40);
-
-// DR-062 §5: one completed boundary whose accepted commit absorbed one
-// pre-existing path, altered another, and added a fresh one of its own.
-function carriedPreExistingTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-) {
-  const baseline = {
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    projection: { 'boss.txt': 'dirty', 'notes/draft.md': 'draft' },
-    projectionDigest: `sha256:${createHash('sha256')
-      .update(
-        JSON.stringify({ 'boss.txt': 'dirty', 'notes/draft.md': 'draft' }),
-      )
-      .digest('hex')}`,
-  };
-  const after = {
-    ...baseline,
-    head: CARRIED_COMMIT_OID,
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  return assertPlaybookEffectLedger({
-    schemaVersion: 1,
-    revision: 1,
-    boundaries: [
-      {
-        sequence: 1,
-        boundaryId: 'c1000000-0000-4000-8000-000000000001',
-        attemptId: 'c2000000-0000-4000-8000-000000000002',
-        attemptNumber: 1,
-        playbookId,
-        runtimeSessionId,
-        turnId: 1,
-        callId: `${playbookId}:coder:carried`,
-        roleId: 'coder',
-        sourceStateId: 'working',
-        sourceOutcomeSchema: { committed: {} },
-        dispositions: ['one-descendant-commit'],
-        canonicalWorktree: {
-          worktree: baseline.worktree,
-          gitDir: baseline.gitDir,
-        },
-        baseline,
-        after,
-        physicalReceipt: {
-          classification: 'one-descendant-commit',
-          baseline,
-          after,
-          commitOid: after.head,
-          preExisting: {
-            absorbed: ['boss.txt'],
-            altered: ['notes/draft.md'],
-            lost: [],
-          },
-        },
-        check: 'passed',
-        correctionBudget: { limit: 1, spent: false },
-      },
-    ],
-    logicalOperations: [],
-  });
-}
-
-const COMMITTED_BEFORE_FAILURE_OID = 'e'.repeat(40);
-
-// DR-089: one completed boundary whose receipt proves one new commit that the
-// turn's later failure leaves standing, outside any unresolved envelope — or,
-// with `commits`, several new commits listed oldest first (DR-088).
-const COMMITTED_BEFORE_FAILURE_FIRST_OID = 'd1'.repeat(20);
-
-const COMMITTED_BEFORE_FAILURE_BRANCH = 'feature/intents';
-
-function committedBeforeFailureTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-  commits?: readonly string[],
-) {
-  const baseline = {
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  const after = {
-    ...baseline,
-    head: COMMITTED_BEFORE_FAILURE_OID,
-    branch: COMMITTED_BEFORE_FAILURE_BRANCH,
-  };
-  return assertPlaybookEffectLedger({
-    schemaVersion: 1,
-    revision: 1,
-    boundaries: [
-      {
-        sequence: 1,
-        boundaryId: 'c3000000-0000-4000-8000-000000000003',
-        attemptId: 'c4000000-0000-4000-8000-000000000004',
-        attemptNumber: 1,
-        playbookId,
-        runtimeSessionId,
-        turnId: 1,
-        callId: `${playbookId}:analyst:committed`,
-        roleId: 'coder',
-        sourceStateId: 'working',
-        sourceOutcomeSchema: { committed: {} },
-        dispositions: ['one-descendant-commit'],
-        canonicalWorktree: {
-          worktree: baseline.worktree,
-          gitDir: baseline.gitDir,
-        },
-        baseline,
-        after,
-        physicalReceipt: {
-          classification: 'one-descendant-commit',
-          baseline,
-          after,
-          commitOid: after.head,
-          ...(commits === undefined ? {} : { commits }),
-        },
-        check: 'passed',
-        finalText: 'Committed the four intent records.',
-        semanticCandidate: { guard: 'committed' },
-        correctionBudget: { limit: 1, spent: false },
-      },
-    ],
-    logicalOperations: [],
-  });
-}
-
-// DR-088 §3: completed steps whose commit outcome took several new commits
-// or the commit already at HEAD, beside two unchanged steps that say nothing:
-// one whose call declares an unchanged outcome and one naming no commit.
-const STEP_FIRST_COMMIT = 'c1'.repeat(20);
-const STEP_LAST_COMMIT = 'e2'.repeat(20);
-const STEP_SINGLE_COMMIT = 'f3'.repeat(20);
-const STEP_BRANCH = 'feature/review-fixes';
-
-function stepCommitTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-  oneCommit = false,
-) {
-  const observation = (head: string, branch?: string) => ({
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head,
-    ...(branch === undefined ? {} : { branch }),
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  });
-  const base = observation(UNRESOLVED_EFFECT_BASELINE_HEAD);
-  // DR-090 §4: the work landed on a branch the after observation names.
-  const atHead = observation(STEP_LAST_COMMIT, STEP_BRANCH);
-  const single = observation(STEP_SINGLE_COMMIT, STEP_BRANCH);
-  const unchanged = { classification: 'unchanged', baseline: atHead, after: atHead };
-  const rows = oneCommit
-    ? [
-        {
-          dispositions: ['one-descendant-commit', 'deferred'],
-          baseline: atHead,
-          after: single,
-          physicalReceipt: {
-            classification: 'one-descendant-commit',
-            baseline: atHead,
-            after: single,
-            commitOid: STEP_SINGLE_COMMIT,
-          },
-          guard: 'committed',
-          finalText: 'Committed the change.',
-        },
-      ]
-    : [
-    {
-      dispositions: ['one-descendant-commit', 'deferred'],
-      baseline: base,
-      after: atHead,
-      physicalReceipt: {
-        classification: 'one-descendant-commit',
-        baseline: base,
-        after: atHead,
-        commitOid: STEP_LAST_COMMIT,
-        commits: [STEP_FIRST_COMMIT, STEP_LAST_COMMIT],
-      },
-      guard: 'committed',
-      finalText: 'Committed the tests, then the audit fixes.',
-    },
-    {
-      dispositions: ['one-descendant-commit', 'deferred'],
-      baseline: atHead,
-      after: atHead,
-      physicalReceipt: unchanged,
-      guard: 'committed',
-      finalText: `The design was already committed as ${STEP_LAST_COMMIT.slice(0, 7)}.`,
-      // DR-115 §1: the reconciler recorded the commit it resolved by.
-      namedCommit: STEP_LAST_COMMIT,
-    },
-    {
-      dispositions: ['one-descendant-commit', 'unchanged', 'deferred'],
-      baseline: atHead,
-      after: atHead,
-      physicalReceipt: unchanged,
-      guard: 'rejectedAll',
-      finalText: `Rejected every finding at ${STEP_LAST_COMMIT}.`,
-    },
-    {
-      dispositions: ['one-descendant-commit', 'deferred'],
-      baseline: atHead,
-      after: atHead,
-      physicalReceipt: unchanged,
-      guard: 'committed',
-      finalText: 'Kept the earlier commit as it is.',
-    },
-      ];
-  return assertPlaybookEffectLedger({
-    schemaVersion: 1,
-    revision: 1,
-    boundaries: rows.map((row, index) => ({
-      sequence: index + 1,
-      boundaryId: `9c000000-0000-4000-8000-00000000000${index + 1}`,
-      attemptId: '9d000000-0000-4000-8000-000000000001',
-      attemptNumber: 1,
-      playbookId,
-      runtimeSessionId,
-      turnId: 1,
-      callId: `${playbookId}:coder:step-${index + 1}`,
-      roleId: 'coder',
-      sourceStateId: 'working',
-      sourceOutcomeSchema: { committed: {} },
-      dispositions: row.dispositions,
-      canonicalWorktree: { worktree: base.worktree, gitDir: base.gitDir },
-      baseline: row.baseline,
-      after: row.after,
-      physicalReceipt: row.physicalReceipt,
-      check: 'passed',
-      ...('namedCommit' in row ? { namedCommit: row.namedCommit } : {}),
-      finalText: row.finalText,
-      semanticCandidate: { guard: row.guard },
-      correctionBudget: { limit: 1, spent: false },
-    })),
-    logicalOperations: [],
-  });
-}
-
-/**
- * One standalone boundary per unresolved-effect classification, each with
- * the HEAD evidence its report form needs: a proven commit, a move, a stay,
- * and no after HEAD at all.
- */
-function everyClassificationUnresolvedEffectTestLedger(
-  playbookId: string,
-  runtimeSessionId: string,
-) {
-  const observation = (head: string, projection: Record<string, string> = {}) => ({
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head,
-    projection,
-    projectionDigest: `sha256:${createHash('sha256')
-      .update(JSON.stringify(projection))
-      .digest('hex')}`,
-  });
-  const baseline = observation(UNRESOLVED_EFFECT_BASELINE_HEAD);
-  const heads = {
-    proven: UNRESOLVED_EFFECT_AFTER_HEAD,
-    multiple: 'c'.repeat(40),
-    rewritten: 'd'.repeat(40),
-    foreign: 'e'.repeat(40),
-    ambiguous: 'f'.repeat(40),
-  };
-  const rows: readonly {
-    readonly classification: PlaybookCaptainUnresolvedEffect['classification'];
-    readonly after?: ReturnType<typeof observation>;
-    readonly receipt: boolean;
-    readonly dispositions: readonly string[];
-  }[] = [
-    { classification: 'one-descendant-commit', after: observation(heads.proven), receipt: true, dispositions: ['one-descendant-commit'] },
-    { classification: 'multiple-commits', after: observation(heads.multiple), receipt: true, dispositions: ['one-descendant-commit'] },
-    { classification: 'rewritten-or-non-descendant', after: observation(heads.rewritten), receipt: true, dispositions: ['one-descendant-commit'] },
-    {
-      classification: 'worktree-only-change',
-      after: observation(UNRESOLVED_EFFECT_BASELINE_HEAD, { 'stray.txt': 'changed' }),
-      receipt: true,
-      dispositions: ['one-descendant-commit'],
-    },
-    { classification: 'concurrent-or-foreign-change', after: observation(heads.foreign), receipt: true, dispositions: ['unchanged'] },
-    { classification: 'observation-ambiguous', receipt: true, dispositions: ['one-descendant-commit'] },
-    { classification: 'observation-ambiguous', after: observation(heads.ambiguous), receipt: true, dispositions: ['one-descendant-commit'] },
-    { classification: 'incomplete', receipt: false, dispositions: ['one-descendant-commit'] },
-  ];
-  const boundaries = rows.map((row, index) => ({
-    sequence: index + 1,
-    boundaryId: `9a000000-0000-4000-8000-00000000000${index + 1}`,
-    attemptId: `9b000000-0000-4000-8000-00000000000${index + 1}`,
-    attemptNumber: 1,
-    playbookId,
-    runtimeSessionId,
-    turnId: 1,
-    callId: `${playbookId}:coder:classification-${index + 1}`,
-    roleId: 'coder',
-    sourceStateId: 'working',
-    sourceOutcomeSchema: { committed: {} },
-    dispositions: row.dispositions,
-    canonicalWorktree: {
-      worktree: baseline.worktree,
-      gitDir: baseline.gitDir,
-    },
-    baseline,
-    ...(row.after === undefined ? {} : { after: row.after }),
-    ...(row.receipt
-      ? {
-          physicalReceipt: {
-            classification: row.classification,
-            baseline,
-            ...(row.after === undefined ? {} : { after: row.after }),
-            ...(row.classification === 'one-descendant-commit'
-              ? { commitOid: heads.proven }
-              : {}),
-          },
-        }
-      : {}),
-    correctionBudget: { limit: 1, spent: false },
-  }));
-  return {
-    heads,
-    ledger: assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 1,
-      boundaries,
-      logicalOperations: [],
-    }),
-    references: boundaries.map(({ boundaryId }) => ({
-      kind: 'boundary' as const,
-      boundaryId,
-    })),
-  };
-}
-
 function terminalResult(
   stateId = 'done',
   output?: JsonValue,
@@ -1127,14 +316,11 @@ function runtimeSnapshot(
     turn?: number;
     roleResumeTokens?: Readonly<Record<string, string>>;
     pendingBossQuestions?: PlaybookRuntimeSnapshot['pendingBossQuestions'];
-    effectLedger?: PlaybookRuntimeSnapshot['effectLedger'];
-    retainedEffectReconciliation?: PlaybookRuntimeSnapshot['retainedEffectReconciliation'];
-    retainedEffectSourceSessionId?: PlaybookRuntimeSnapshot['retainedEffectSourceSessionId'];
     suspendedCall?: NonNullable<PlaybookRuntimeSnapshot['suspendedCall']>;
   } = {},
 ): PlaybookRuntimeSnapshot {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId,
     machine: { value: state.value, status: state.status },
     roleResumeTokens: options.roleResumeTokens ?? {},
@@ -1148,19 +334,6 @@ function runtimeSnapshot(
     },
     state,
     pendingBossQuestions: options.pendingBossQuestions ?? [],
-    effectLedger: options.effectLedger ?? emptyPlaybookEffectLedger(),
-    ...(options.retainedEffectReconciliation === undefined
-      ? {}
-      : {
-          retainedEffectReconciliation:
-            options.retainedEffectReconciliation,
-        }),
-    ...(options.retainedEffectSourceSessionId === undefined
-      ? {}
-      : {
-          retainedEffectSourceSessionId:
-            options.retainedEffectSourceSessionId,
-        }),
     ...(options.suspendedCall === undefined
       ? {}
       : { suspendedCall: options.suspendedCall }),
@@ -1396,7 +569,7 @@ function fakeCodeEntry(
   resumeHook?: ResumeHook,
   restoreHook?: RestoreHook,
 ): {
-  entry: PlaybookCaptainRegistryEntryV3;
+  entry: PlaybookCaptainRegistryEntry;
   validateOptions: ReturnType<typeof vi.fn>;
   createRuntime: ReturnType<typeof vi.fn>;
   runtimes: FakeRuntime[];
@@ -1404,10 +577,7 @@ function fakeCodeEntry(
   const runtimes: FakeRuntime[] = [];
   const validateOptions = vi.fn((value: unknown) => value);
   const createRuntime = vi.fn(
-    (
-      _configuredOptions: unknown,
-      _hostCapabilities: PlaybookHostConstructionCapabilities,
-    ) => {
+    (_configuredOptions: unknown) => {
       const runtime = new FakeRuntime(
         handleHook,
         disposeHook,
@@ -1424,10 +594,10 @@ function fakeCodeEntry(
       id: 'code',
       command: 'code',
       intent: 'software development / SDLC coding workflow',
-      artifactSchema: 3,
+      artifactSchema: 4,
       runtimeProfile: {
         kind: 'shared-factory',
-        compat: { artifactSchema: 3, runtimeAbi: 1 },
+        compat: { artifactSchema: 4, runtimeAbi: 1 },
       },
       requiredRoleIds: ['coder', 'reviewer'],
       concurrentRoleSets: [],
@@ -1471,53 +641,14 @@ function fakePlaybookEntry(
   return registry;
 }
 
-function fakeHostCapabilities(
-  entry: PlaybookCaptainRegistryEntryV3,
-  leaseOwnerToken: string,
-  prepareEntry?: PlaybookHostConstructionCapabilities['repository']['prepareEntry'],
-): PlaybookHostConstructionCapabilities {
-  const effectLedger = emptyPlaybookEffectLedger();
-  const identity = Object.freeze({
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-  });
-  return Object.freeze({
-    authority: Object.freeze({
-      playbookId: entry.id,
-      artifactSchema: 3 as const,
-      cwd: '/current/worktree',
-      sessionId: '10000000-0000-4000-8000-000000000001',
-      leaseOwnerToken,
-      canonicalWorktree: identity,
-      requiredRoleIds: Object.freeze([...entry.requiredRoleIds]),
-      concurrentRoleSets: Object.freeze(
-        entry.concurrentRoleSets.map((roles) => Object.freeze([...roles])),
-      ),
-    }),
-    repository: Object.freeze({
-      identity,
-      ...(prepareEntry === undefined ? {} : { prepareEntry }),
-      observe: vi.fn(async () => ({ marker: leaseOwnerToken })),
-      acquire: vi.fn(async () => ({ marker: leaseOwnerToken })),
-      runExclusive: vi.fn(async () => ({ marker: leaseOwnerToken })),
-      runCohort: vi.fn(async () => ({ marker: leaseOwnerToken })),
-      runDeferred: vi.fn(async () => ({ marker: leaseOwnerToken })),
-    }),
-    effectLedger: Object.freeze({
-      snapshot: vi.fn(() => effectLedger),
-      writeAhead: vi.fn(async () => effectLedger),
-    }),
-  });
-}
-
 function enableGenerationRetention(
   registry: ReturnType<typeof fakeCodeEntry>,
   unfinishedFinalStateIds: readonly string[] = [],
   adoptHook?: AdoptHook,
 ): void {
   const createRuntime = registry.entry.createRuntime;
-  registry.entry.createRuntime = (options, hostCapabilities) => {
-    const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+  registry.entry.createRuntime = (options) => {
+    const runtime = createRuntime(options) as FakeRuntime;
     runtime.retainedGenerationMetadata = Object.freeze({
       unfinishedFinalStateIds: Object.freeze([...unfinishedFinalStateIds]),
     });
@@ -1668,8 +799,7 @@ function makeShell(
     >;
     playerAgents?: Readonly<Record<string, TestSessionAgent>>;
     loadModule?: (specifier: string) => Promise<unknown>;
-    hostCapabilities?: PlaybookCaptainDeps['hostCapabilities'];
-    unresolvedEffectSettlement?: PlaybookCaptainDeps['unresolvedEffectSettlement'];
+    cwd?: string;
     continuity?: PlaybookCaptainDeps['continuity'];
     recordProgress?: PlaybookCaptainDeps['recordProgress'];
     resolveAttachments?: PlaybookCaptainDeps['resolveAttachments'];
@@ -1743,16 +873,6 @@ function makeShell(
       options: opts.playbookOptions?.[r.entry.id] ?? opts.options ?? {},
     };
   }
-  const hostCapabilities =
-    opts.hostCapabilities ??
-    Object.freeze(
-      Object.fromEntries(
-        list.map(({ entry }) => [
-          entry.id,
-          fakeHostCapabilities(entry, `default-${entry.id}-lease`),
-        ]),
-      ),
-    );
   let sessionSequence = 0;
   const sessionIds = opts.sessionIds;
   // CAPTAIN-16/26: the session Captain takes its own previously unissued id at
@@ -1789,17 +909,12 @@ function makeShell(
           `00000000-0000-4000-8000-${String(++sessionSequence).padStart(12, '0')}`
         );
       },
-      hostCapabilities,
+      cwd: opts.cwd ?? SESSION_CWD,
       ...(opts.recordProgress ? { recordProgress: opts.recordProgress } : {}),
       ...(opts.resolveAttachments ? { resolveAttachments: opts.resolveAttachments } : {}),
       ...(opts.readRunRecord ? { readRunRecord: opts.readRunRecord } : {}),
       ...(opts.abortPreparation ? { abortPreparation: opts.abortPreparation } : {}),
       ...(opts.continuity ? { continuity: opts.continuity } : {}),
-      ...(opts.unresolvedEffectSettlement
-        ? {
-            unresolvedEffectSettlement: opts.unresolvedEffectSettlement,
-          }
-        : {}),
       ...(opts.createCaptainRuntime
         ? { createCaptainRuntime: opts.createCaptainRuntime }
         : {}),
@@ -1808,6 +923,7 @@ function makeShell(
 }
 
 const SESSION_CAPTAIN_ID = '00000000-0000-4000-8000-0000000000ff';
+const SESSION_CWD = '/session/folder';
 
 function turn(prompt: string, id = 1): BossTurn {
   return { id, prompt, timestamp: 0 };
@@ -1821,142 +937,6 @@ function captainJson(value: unknown): CaptainRunResult {
   };
 }
 
-describe('Captain unresolved-effect settlement evidence', () => {
-  it('validates, detaches, freezes, and preserves the ordered bounded shape', () => {
-    const source = [
-      {
-        classification: 'incomplete',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      },
-      {
-        classification: 'observation-ambiguous',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-      },
-      {
-        classification: 'one-descendant-commit',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-        commitOid: UNRESOLVED_EFFECT_AFTER_HEAD,
-      },
-    ];
-
-    const evidence = assertPlaybookCaptainUnresolvedEffects(source);
-
-    expect(evidence).toEqual(source);
-    expect(Object.isFrozen(evidence)).toBe(true);
-    expect(evidence.every((entry) => Object.isFrozen(entry))).toBe(true);
-    source[0]!.baselineHead = 'c'.repeat(40);
-    expect(evidence[0]?.baselineHead).toBe(UNRESOLVED_EFFECT_BASELINE_HEAD);
-    expect(Object.keys(evidence[2]!)).toEqual([
-      'classification',
-      'baselineHead',
-      'afterHead',
-      'commitOid',
-    ]);
-  });
-
-  it.each([
-    {
-      classification: 'one-descendant-commit',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-      commitOid: UNRESOLVED_EFFECT_AFTER_HEAD,
-    },
-    {
-      classification: 'multiple-commits',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-    },
-    {
-      classification: 'rewritten-or-non-descendant',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-    },
-    {
-      classification: 'worktree-only-change',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      afterHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    },
-    {
-      classification: 'concurrent-or-foreign-change',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-    },
-    {
-      classification: 'observation-ambiguous',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-    },
-    {
-      classification: 'incomplete',
-      baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-    },
-  ] satisfies readonly PlaybookCaptainUnresolvedEffect[])(
-    'accepts the exact HEAD and commit-OID shape for $classification',
-    (candidate) => {
-      expect(assertPlaybookCaptainUnresolvedEffects([candidate])).toEqual([
-        candidate,
-      ]);
-    },
-  );
-
-  it('accepts canonical 64-character Git OIDs', () => {
-    const candidate = {
-      classification: 'observation-ambiguous' as const,
-      baselineHead: 'a'.repeat(64),
-      afterHead: 'b'.repeat(64),
-    };
-    expect(assertPlaybookCaptainUnresolvedEffects([candidate])).toEqual([
-      candidate,
-    ]);
-  });
-
-  it.each([
-    [{ classification: 'unchanged', baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD }],
-    [{ classification: 'incomplete', baselineHead: 'not-an-oid' }],
-    [{ classification: 'incomplete', baselineHead: 'A'.repeat(40) }],
-    [{ classification: 'incomplete', baselineHead: 'a'.repeat(63) }],
-    [
-      {
-        classification: 'multiple-commits',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      },
-    ],
-    [
-      {
-        classification: 'one-descendant-commit',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-      },
-    ],
-    [
-      {
-        classification: 'one-descendant-commit',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-        commitOid: 'c'.repeat(40),
-      },
-    ],
-    [
-      {
-        classification: 'worktree-only-change',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        commitOid: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      },
-    ],
-    [
-      {
-        classification: 'incomplete',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        internalBoundaryId: UNRESOLVED_EFFECT_BOUNDARY_ID,
-      },
-    ],
-  ])('rejects a malformed bounded projection %#', (candidate) => {
-    expect(() => assertPlaybookCaptainUnresolvedEffects(candidate)).toThrow();
-  });
-});
 
 // CAPTAIN-19/20/21: the acting turn's result-phase closing-reply call is the
 // turn's only summary, and the shell supplies its outcome report.
@@ -2059,38 +1039,10 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
     expect(registry.createRuntime).not.toHaveBeenCalled();
   });
 
-  it('rejects configured host capabilities before loading a registry', async () => {
-    const registry = fakeCodeEntry();
-    const loadModule = vi.fn(async () => ({ default: registry.entry }));
-    const shell = makeShell(registry, {
-      options: { hostCapabilities: {} },
-      loadModule,
-    });
-
-    await expect(shell.init!(stubSession().session)).rejects.toThrow(
-      'options.hostCapabilities is host-owned and cannot be configured',
-    );
-
-    expect(loadModule).not.toHaveBeenCalled();
-    expect(registry.validateOptions).not.toHaveBeenCalled();
-  });
-
-  it('rejects host capabilities injected by registry option validation', async () => {
-    const registry = fakeCodeEntry();
-    registry.validateOptions.mockReturnValue({ hostCapabilities: {} });
-    const shell = makeShell(registry);
-
-    await expect(shell.init!(stubSession().session)).rejects.toThrow(
-      'options.hostCapabilities is host-owned and cannot be configured',
-    );
-
-    expect(registry.createRuntime).not.toHaveBeenCalled();
-  });
-
   it('rejects a registry without an implementation runtime profile', async () => {
     const registry = fakeCodeEntry();
     const { runtimeProfile: _runtimeProfile, ...entry } = registry.entry;
-    registry.entry = entry as unknown as PlaybookCaptainRegistryEntryV3;
+    registry.entry = entry as unknown as PlaybookCaptainRegistryEntry;
     const shell = makeShell(registry);
 
     await expect(shell.init!(stubSession().session)).rejects.toThrow(
@@ -2104,14 +1056,14 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
   it.each([
     [
       'an extra profile field',
-      { kind: 'bespoke', artifactSchema: 3, extra: true },
+      { kind: 'bespoke', artifactSchema: 4, extra: true },
     ],
     [
       'an unsafe shared-factory ABI',
       {
         kind: 'shared-factory',
         compat: {
-          artifactSchema: 3,
+          artifactSchema: 4,
           runtimeAbi: Number.MAX_SAFE_INTEGER + 1,
         },
       },
@@ -2120,7 +1072,7 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
       'a non-plain profile',
       Object.assign(Object.create({ inherited: true }), {
         kind: 'bespoke',
-        artifactSchema: 3,
+        artifactSchema: 4,
       }),
     ],
     [
@@ -2128,7 +1080,7 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
       Object.defineProperty(
         { kind: 'bespoke' },
         'artifactSchema',
-        { value: 3 },
+        { value: 4 },
       ),
     ],
   ])('rejects a runtime profile with %s', async (_name, runtimeProfile) => {
@@ -2136,7 +1088,7 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
     registry.entry = {
       ...registry.entry,
       runtimeProfile,
-    } as unknown as PlaybookCaptainRegistryEntryV3;
+    } as unknown as PlaybookCaptainRegistryEntry;
     const shell = makeShell(registry);
 
     await expect(shell.init!(stubSession().session)).rejects.toThrow(
@@ -2147,16 +1099,16 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
     expect(registry.createRuntime).not.toHaveBeenCalled();
   });
 
-  it('rejects a legacy schema-2 manifest before option validation or construction', async () => {
+  it.each([2, 3])('rejects a schema-%i manifest before option validation or construction', async (artifactSchema) => {
     const registry = fakeCodeEntry();
     registry.entry = {
       ...registry.entry,
-      artifactSchema: 2,
+      artifactSchema,
       runtimeProfile: {
         kind: 'shared-factory',
-        compat: { artifactSchema: 2, runtimeAbi: 1 },
+        compat: { artifactSchema, runtimeAbi: 1 },
       },
-    } as unknown as PlaybookCaptainRegistryEntryV3;
+    } as unknown as PlaybookCaptainRegistryEntry;
     const shell = makeShell(registry);
 
     await expect(shell.init!(stubSession().session)).rejects.toThrow(
@@ -2165,200 +1117,6 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
 
     expect(registry.validateOptions).not.toHaveBeenCalled();
     expect(registry.createRuntime).not.toHaveBeenCalled();
-  });
-
-  it('rejects a schema-3 registry without current-host capabilities during init', async () => {
-    const registry = fakeCodeEntry();
-    const shell = makeShell(registry, { hostCapabilities: {} });
-
-    await expect(shell.init!(stubSession().session)).rejects.toThrow(
-      '/code schema-3 runtime requires current-host construction capabilities',
-    );
-
-    expect(registry.createRuntime).not.toHaveBeenCalled();
-  });
-
-  it('rejects capabilities for playbooks outside the enabled schema-3 set', async () => {
-    const registry = fakeCodeEntry();
-    const extraEntry = fakePlaybookEntry('review', 'review').entry;
-    const shell = makeShell(registry, {
-      hostCapabilities: {
-        code: fakeHostCapabilities(registry.entry, 'current-code'),
-        review: fakeHostCapabilities(extraEntry, 'unconfigured-review'),
-      },
-    });
-
-    await expect(shell.init!(stubSession().session)).rejects.toThrow(
-      /must exactly cover schema-3 playbooks/,
-    );
-    expect(registry.createRuntime).not.toHaveBeenCalled();
-  });
-
-  it('injects exact current-host capabilities separately for schema-3 construction', async () => {
-    const registry = fakeCodeEntry(async (runtime) => {
-      const state = playbookState('ready');
-      runtime.snapshot = runtimeSnapshot('code', state, { turn: 1 });
-      return { outcome: 'quiescent', state };
-    });
-    const hostCapabilities = fakeHostCapabilities(
-      registry.entry,
-      'current-host-capability',
-    );
-    const shell = makeShell(registry, {
-      options: { mode: 'configured' },
-      hostCapabilities: { code: hostCapabilities },
-    });
-    await shell.init!(stubSession().session);
-    await shell.handleBossTurn(turn('/code task'), stubContext().context);
-
-    expect(registry.createRuntime).toHaveBeenCalledWith(
-      { mode: 'configured' },
-      hostCapabilities,
-    );
-    expect(JSON.stringify(shell.exportSnapshot())).not.toContain(
-      'current-host-capability',
-    );
-  });
-
-  it('rejects disagreeing current-host ledger mirrors before construction', async () => {
-    const code = fakeCodeEntry();
-    const review = fakePlaybookEntry('review', 'review');
-    const codeCapability = fakeHostCapabilities(
-      code.entry,
-      'current-code-capability',
-    );
-    const reviewBase = fakeHostCapabilities(
-      review.entry,
-      'current-review-capability',
-    );
-    const observation = {
-      worktree: '/current/worktree',
-      gitDir: '/current/worktree/.git',
-      head: 'a'.repeat(40),
-      projection: {},
-      projectionDigest:
-        'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-    };
-    const reviewLedger = assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 1,
-      boundaries: [
-        {
-          sequence: 1,
-          boundaryId: '10000000-0000-4000-8000-000000000010',
-          attemptId: '10000000-0000-4000-8000-000000000011',
-          attemptNumber: 1,
-          playbookId: 'review',
-          runtimeSessionId: '10000000-0000-4000-8000-000000000012',
-          turnId: 1,
-          callId: 'review:coder:1',
-          roleId: review.entry.requiredRoleIds[0],
-          sourceStateId: 'reviewing',
-          sourceOutcomeSchema: { type: 'object' },
-          dispositions: ['unchanged'],
-          canonicalWorktree: {
-            worktree: observation.worktree,
-            gitDir: observation.gitDir,
-          },
-          baseline: observation,
-          correctionBudget: { limit: 1, spent: false },
-        },
-      ],
-      logicalOperations: [],
-    });
-    const reviewCapability: PlaybookHostConstructionCapabilities = {
-      ...reviewBase,
-      effectLedger: {
-        snapshot: () => reviewLedger,
-        writeAhead: async () => reviewLedger,
-      },
-    };
-    const shell = makeShell([code, review], {
-      hostCapabilities: {
-        code: codeCapability,
-        review: reviewCapability,
-      },
-    });
-
-    await expect(shell.init!(stubSession().session)).rejects.toThrow(
-      /capabilities disagree on their effect ledger/,
-    );
-    expect(code.createRuntime).not.toHaveBeenCalled();
-    expect(review.createRuntime).not.toHaveBeenCalled();
-  });
-
-  it('rejects mismatched schema-3 capability authority before construction', async () => {
-    const registry = fakeCodeEntry();
-    const foreign = fakeHostCapabilities(
-      { ...registry.entry, id: 'review' } as PlaybookCaptainRegistryEntryV3,
-      'foreign-host-capability',
-    );
-    const shell = makeShell(registry, {
-      hostCapabilities: { code: foreign },
-    });
-
-    await expect(shell.init!(stubSession().session)).rejects.toThrow(
-      '/code schema-3 current-host capability authority does not match its imported artifact',
-    );
-    expect(registry.createRuntime).not.toHaveBeenCalled();
-  });
-
-  it('rejects malformed schema-3 capability structure and authority', async () => {
-    const mutations: Array<
-      (
-        capability: PlaybookHostConstructionCapabilities,
-      ) => PlaybookHostConstructionCapabilities
-    > = [
-      (capability) =>
-        ({
-          ...capability,
-          unknown: true,
-        }) as unknown as PlaybookHostConstructionCapabilities,
-      (capability) => ({
-        ...capability,
-        authority: { ...capability.authority, requiredRoleIds: [] },
-      }),
-      (capability) => ({
-        ...capability,
-        authority: {
-          ...capability.authority,
-          concurrentRoleSets: [['coder', 'coder']],
-        },
-      }),
-      (capability) => ({
-        ...capability,
-        repository: {
-          ...capability.repository,
-          identity: {
-            worktree: '/foreign/worktree',
-            gitDir: '/foreign/worktree/.git',
-          },
-        },
-      }),
-      (capability) =>
-        ({
-          ...capability,
-          repository: {
-            ...capability.repository,
-            runDeferred: undefined,
-          },
-        }) as unknown as PlaybookHostConstructionCapabilities,
-    ];
-
-    for (const mutate of mutations) {
-      const registry = fakeCodeEntry();
-      const malformed = mutate(
-        fakeHostCapabilities(registry.entry, 'malformed-authority'),
-      );
-      const shell = makeShell(registry, {
-        hostCapabilities: { code: malformed },
-      });
-
-      await expect(shell.init!(stubSession().session)).rejects.toThrow(
-        /current-host capability authority does not match/,
-      );
-      expect(registry.createRuntime).not.toHaveBeenCalled();
-    }
   });
 
   it('captures every imported registry member once before later use', async () => {
@@ -2395,14 +1153,21 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
     expect(registry.createRuntime).toHaveBeenCalledTimes(1);
   });
 
+  // playbook-captain-5: the host states the folder; the shell takes no other.
+  it('refuses construction without an absolute working directory', () => {
+    const { entry } = fakeCodeEntry();
+    const options = { playbooks: { code: { from: 'mod://code', roles: {}, options: {} } }, captainAdapter: 'claude' };
+    const loadModule = async () => ({ default: entry });
+    for (const deps of [{ loadModule }, { loadModule, cwd: '' }, { loadModule, cwd: 'session/folder' }]) {
+      expect(() => createPlaybookCaptainShell(options, deps as PlaybookCaptainDeps)).toThrow(
+        'the Captain shell requires an absolute working directory',
+      );
+    }
+  });
+
   it('dispatches /code text to a lazily constructed CODE runtime', async () => {
     const registry = fakeCodeEntry();
-    const hostCapabilities = fakeHostCapabilities(
-      registry.entry,
-      'lazy-code-runtime-lease',
-    );
     const shell = makeShell(registry, {
-      hostCapabilities: { code: hostCapabilities },
     });
     const session = stubSession([
       { id: 'code-coder', adapter: 'claude' },
@@ -2417,11 +1182,10 @@ describe('createPlaybookCaptainShell explicit CODE routing (CAPTAIN-12/15)', () 
     );
 
     expect(registry.createRuntime).toHaveBeenCalledTimes(1);
-    expect(registry.createRuntime).toHaveBeenCalledWith(
-      {},
-      hostCapabilities,
-    );
+    expect(registry.createRuntime).toHaveBeenCalledWith({});
     expect(registry.runtimes[0]?.initCount).toBe(1);
+    expect(process.cwd()).not.toBe(SESSION_CWD);
+    expect(registry.runtimes[0]?.session?.cwd).toBe(SESSION_CWD);
     expect(registry.runtimes[0]?.inputs).toEqual([
       {
         text: 'fix the failing test',
@@ -3480,178 +2244,6 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     ).toBe(true);
   });
 
-  it('exposes an unresolved-effect root without claiming final completion', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000001';
-    let authoritativeLedger = unresolvedEffectTestLedger(
-      'code',
-      rootSessionId,
-    );
-    const order: string[] = [];
-    const registry = fakeCodeEntry(
-      async (runtime) => {
-        runtime.snapshot = runtimeSnapshot(
-          'code',
-          playbookState('editing'),
-          { turn: 1, effectLedger: authoritativeLedger },
-        );
-        return quiescentResult('editing');
-      },
-      async () => {
-        order.push('dispose');
-      },
-    );
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    const applied: Parameters<NonNullable<PlaybookRuntime['apply']>>[0][] = [];
-    const unresolved = unresolvedEffectResult();
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(
-        options,
-        hostCapabilities,
-      ) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => [
-        {
-          kind: 'boundary',
-          boundaryId: authoritativeLedger.boundaries[0]!.boundaryId,
-        },
-      ];
-      runtime.describe = () => ({
-        state: unresolved.state,
-        pendingQuestions: [],
-        actions: [
-          {
-            id: 'reconcile:unresolved-effect',
-            label: 'Retry unresolved effect reconciliation',
-            standing: 'ready',
-          },
-          {
-            id: 'abandon:unresolved-effect',
-            label: 'Abandon unresolved workflow attempt',
-            standing: 'ready',
-          },
-        ],
-      });
-      runtime.apply = async (input) => {
-        order.push('apply');
-        applied.push(input);
-        return { disposition: 'executed', run: unresolved };
-      };
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilitiesBase = fakeHostCapabilities(
-      registry.entry,
-      'unresolved-root-lease',
-    );
-    const snapshotLedger = vi.fn(() => authoritativeLedger);
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilitiesBase,
-      effectLedger: {
-        snapshot: snapshotLedger,
-        writeAhead: async () => authoritativeLedger,
-      },
-    };
-    const begin = vi.fn(async () => {
-      order.push('begin');
-    });
-    const complete = vi.fn(async () => {
-      order.push('complete');
-    });
-    let ledgerReadsAtPresentation: number | undefined;
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-      unresolvedEffectSettlement: { begin, complete },
-    });
-    const session = stubSession();
-    const parked = stubContext();
-
-    await shell.init!(session.session);
-    await shell.handleBossTurn(
-      turn('/code begin the edit'),
-      parked.context,
-    );
-    const possibleEffectLine =
-      'Possible repository effect, which could not be excluded: the repository could not be observed after the step; ' +
-      `the repository stood at ${UNRESOLVED_EFFECT_BASELINE_HEAD} before it; no HEAD was available after it.`;
-    expect(turnSummaryCalls(parked)[0]?.prompt).toContain(possibleEffectLine);
-    expect(parked.replies[0]).toContain(possibleEffectLine);
-    expect(parked.replies[0]).toContain(
-      'This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.',
-    );
-    expect(parked.replies[0]).not.toContain('/current/worktree');
-    expect(parked.replies[0]).not.toContain(UNRESOLVED_EFFECT_BOUNDARY_ID);
-    expect(applied).toEqual([]);
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual(
-      unresolvedEffectTestProjection(),
-    );
-    // CAPTAIN-62: the shell's control is its own, not the leaf's, so a root
-    // fenced for effect reconciliation still offers the Boss a way out — and
-    // that give-up settles through this same path, carrying the fence's
-    // ordered report like every other controller settlement (CAPTAIN-58).
-    expect(shell.describeShellActions!()).toEqual([
-      { id: 'give-up', label: 'Stop /code', standing: 'ready' },
-    ]);
-    const abandonment = stubContext([
-      captainJson({
-        action: 'runtime',
-        actionId: 'abandon:unresolved-effect',
-      }),
-      () => {
-        order.push('present');
-        ledgerReadsAtPresentation = snapshotLedger.mock.calls.length;
-        // Authoritative history cannot shrink after presentation. The disposed
-        // runtime exposes no live envelope; its frozen report must still survive.
-        authoritativeLedger = { ...authoritativeLedger, revision: authoritativeLedger.revision + 1 };
-        return {
-          status: 'ok',
-          turnId: 2,
-          finalText: 'The unresolved attempt has no authored completion.',
-        };
-      },
-    ]);
-    await shell.handleBossTurn(
-      turn('abandon the unresolved attempt', 2),
-      abandonment.context,
-    );
-
-    expect(applied).toHaveLength(1);
-    expect(applied[0]?.actionId).toBe('abandon:unresolved-effect');
-    expect(unresolved).toEqual({
-      outcome: 'unresolved-effect',
-      state: playbookState('effectReconciliationRequired'),
-    });
-    expect(unresolved).not.toHaveProperty('stateDescription');
-    expect(unresolved).not.toHaveProperty('output');
-    expect(registry.runtimes[0]?.disposeCount).toBe(1);
-    expect(order).toEqual(['apply', 'begin', 'dispose', 'complete', 'present']);
-    expect(ledgerReadsAtPresentation).toBeGreaterThan(0);
-    const expectedSettlement = {
-      rootPlaybookId: 'code',
-      unresolvedEffects: unresolvedEffectTestProjection(),
-    };
-    expect(begin).toHaveBeenCalledWith(expectedSettlement);
-    expect(complete).toHaveBeenCalledWith(expectedSettlement);
-    const exported = shell.exportSettlement();
-    expect(exported).toMatchObject({
-      snapshot: { mode: 'chat' },
-      retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-      unresolvedEffects: unresolvedEffectTestProjection(),
-    });
-    const publicEvidence = JSON.stringify({
-      statuses: session.statuses,
-      summary: turnSummaryCalls(abandonment).map(({ prompt }) => prompt),
-      replies: abandonment.replies,
-      telemetry: telemetryWithTopic(session, 'playbook.captain.fsm.state'),
-    });
-    expect(publicEvidence).toContain(possibleEffectLine);
-    expect(publicEvidence).not.toContain('/current/worktree');
-    expect(publicEvidence).not.toContain(UNRESOLVED_EFFECT_BOUNDARY_ID);
-    expect(publicEvidence).not.toContain('/code completed');
-    expect(publicEvidence).not.toContain('◇ /code finished');
-    expect(publicEvidence).not.toContain('"event":"final"');
-
-    await shell.dispose?.();
-  });
 
   it('reports no delivery and records no input for words a runtime refuses without accepting them', async () => {
     let run = 0;
@@ -3706,1752 +2298,6 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     expect(shell.exportSnapshot()!.frames[0]!.inputs).toEqual(['commit it']);
     await shell.dispose?.();
   });
-
-  it('exports the restored unresolved-effect projection after a safe no-action turn', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000011';
-    const authoritativeLedger = unresolvedEffectTestLedger(
-      'code',
-      rootSessionId,
-    );
-    const registry = fakeCodeEntry(async (runtime) => {
-      const state = playbookState('effectReconciliationRequired');
-      runtime.snapshot = runtimeSnapshot('code', state, {
-        turn: 1,
-        effectLedger: authoritativeLedger,
-      });
-      return { outcome: 'quiescent', state };
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => [
-        {
-          kind: 'boundary',
-          boundaryId: UNRESOLVED_EFFECT_BOUNDARY_ID,
-        },
-      ];
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'unresolved-restore-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => authoritativeLedger),
-        writeAhead: vi.fn(async () => authoritativeLedger),
-      },
-    };
-    const source = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-    await source.init!(stubSession().session);
-    await source.handleBossTurn(
-      turn('/code preserve unresolved evidence'),
-      stubContext().context,
-    );
-    const snapshot = source.exportSnapshot();
-    expect(snapshot).toBeDefined();
-    expect(source.exportSettlement()?.unresolvedEffects).toEqual(
-      unresolvedEffectTestProjection(),
-    );
-
-    const target = makeShell(registry, {
-      restoredSession: true,
-      hostCapabilities: { code: capabilities },
-    });
-    const restoredHost = stubSession();
-    await target.restore(restoredHost.session, snapshot!);
-
-    expect(restoredHost.statuses).toEqual([]);
-    expect(restoredHost.telemetry).toEqual([]);
-    expect(target.exportSettlement()).toBeUndefined();
-    const restoredTurn = stubContext([
-      captainJson({ action: 'respond', text: 'The episode remains parked.' }),
-    ]);
-    await target.handleBossTurn(
-      turn('leave the parked episode untouched', 2),
-      restoredTurn.context,
-    );
-
-    expect(registry.runtimes[1]?.inputs).toEqual([]);
-    expect(registry.runtimes[1]?.apply).toBeUndefined();
-    expect(capabilities.repository.observe).not.toHaveBeenCalled();
-    expect(capabilities.effectLedger.writeAhead).not.toHaveBeenCalled();
-    expect(target.exportSettlement()?.unresolvedEffects).toEqual(
-      unresolvedEffectTestProjection(),
-    );
-    expect(turnSummaryCalls(restoredTurn)).toHaveLength(0);
-    expect(restoredTurn.replies).toHaveLength(1);
-    expect(restoredTurn.replies[0]).toContain(
-      'Possible repository effect, which could not be excluded: the repository could not be observed after the step; ' +
-        `the repository stood at ${UNRESOLVED_EFFECT_BASELINE_HEAD} before it; no HEAD was available after it.`,
-    );
-    expect(restoredTurn.replies[0]).not.toContain('/current/worktree');
-    expect(restoredTurn.replies[0]).not.toContain(
-      UNRESOLVED_EFFECT_BOUNDARY_ID,
-    );
-
-    await target.dispose?.();
-    await source.dispose?.();
-  });
-
-  it('exports an empty unresolved-effect list at an ordinary safe settlement', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000021';
-    const ledger = emptyPlaybookEffectLedger();
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('editing'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('editing');
-    });
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'resolved-root-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    await shell.handleBossTurn(turn('/code begin ordinary work'), stubContext().context);
-
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([]);
-    await shell.dispose?.();
-  });
-
-  it.each([
-    [
-      'unsupported identity kind',
-      [{ kind: 'receipt', boundaryId: UNRESOLVED_EFFECT_BOUNDARY_ID }],
-    ],
-    [
-      'evidence-bearing identity',
-      [
-        {
-          kind: 'boundary',
-          boundaryId: UNRESOLVED_EFFECT_BOUNDARY_ID,
-          classification: 'incomplete',
-        },
-      ],
-    ],
-    ['blank identity', [{ kind: 'boundary', boundaryId: '   ' }]],
-    [
-      'absent boundary',
-      [{ kind: 'boundary', boundaryId: '70000000-0000-4000-8000-000000000099' }],
-    ],
-    [
-      'absent logical operation',
-      [
-        {
-          kind: 'logical-operation',
-          operationId: '70000000-0000-4000-8000-000000000098',
-        },
-      ],
-    ],
-  ])('withholds settlement for an %s', async (_label, identities) => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000025';
-    const ledger = unresolvedEffectTestLedger('code', rootSessionId);
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => identities as never;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'malformed-unresolved-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    await shell
-      .handleBossTurn(
-        turn('/code reject malformed unresolved identities'),
-        stubContext().context,
-      )
-      .catch(() => {});
-
-    expect(shell.exportSettlement()).toBeUndefined();
-    expect(capabilities.repository.observe).not.toHaveBeenCalled();
-    await shell.dispose?.();
-  });
-
-  it('orders unresolved effects by ledger sequence and projects a deferred chain once', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000031';
-    const { ledger, references } = orderedLogicalUnresolvedEffectTestLedger(
-      'code',
-      rootSessionId,
-    );
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => references;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'ordered-unresolved-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(
-      turn('/code preserve ordered evidence'),
-      context.context,
-    );
-
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
-      {
-        classification: 'multiple-commits',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: 'c'.repeat(40),
-      },
-      {
-        classification: 'one-descendant-commit',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-        commitOid: UNRESOLVED_EFFECT_AFTER_HEAD,
-      },
-    ]);
-    const rendered = context.replies[0] ?? '';
-    // Each classification in Boss words, never its code (CAPTAIN-58).
-    expect(rendered).toContain(
-      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
-    );
-    expect(rendered).toContain(
-      `2. Observed repository change: the repository gained one new commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to the proven commit ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
-    );
-    expect(rendered).not.toMatch(/\((?:multiple-commits|one-descendant-commit)\)/);
-    expect(rendered).not.toContain('/current/worktree');
-    expect(rendered).not.toContain('projection');
-    expect(rendered).not.toContain(UNRESOLVED_EFFECT_BOUNDARY_ID);
-    await shell.dispose?.();
-  });
-
-  // CAPTAIN-58/59: every classification by its clause, never its code, and
-  // every HEAD form — a proven commit, a move, a stay, and no after HEAD.
-  it('names every classification by its clause and each HEAD by its form', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000041';
-    const { heads, ledger, references } =
-      everyClassificationUnresolvedEffectTestLedger('code', rootSessionId);
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => references;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(registry.entry, 'every-classification-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(turn('/code classify every effect'), context.context);
-
-    const base = UNRESOLVED_EFFECT_BASELINE_HEAD;
-    const lines = [
-      `1. Observed repository change: the repository gained one new commit; HEAD moved from ${base} to the proven commit ${heads.proven}.`,
-      `2. Observed repository change: the repository gained more than one commit; HEAD moved from ${base} to ${heads.multiple}.`,
-      `3. Observed repository change: the repository history was rewritten; HEAD moved from ${base} to ${heads.rewritten}.`,
-      `4. Observed repository change: changes were left uncommitted; HEAD stayed at ${base}.`,
-      `5. Observed repository change: the repository changed during a step that required no changes; HEAD moved from ${base} to ${heads.foreign}.`,
-      `6. Possible repository effect, which could not be excluded: the repository could not be observed after the step; the repository stood at ${base} before it; no HEAD was available after it.`,
-      `7. Possible repository effect, which could not be excluded: what changed in the repository could not be attributed; HEAD moved from ${base} to ${heads.ambiguous}.`,
-      `8. Possible repository effect, which could not be excluded: the step's effect on the repository was not fully recorded; the repository stood at ${base} before it; no HEAD was available after it.`,
-    ];
-    const reply = context.replies[0] ?? '';
-    expect(reply).toContain(
-      [
-        'Repository-effect evidence:',
-        ...lines.map((line) => `- ${line}`),
-        'This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.',
-      ].join('\n'),
-    );
-    const closing = context.captainCalls.find((call) =>
-      isClosingReplyPrompt(call.prompt),
-    );
-    expect(closing?.prompt).toContain(
-      [
-        'Repository-effect evidence (canonical, in ledger order):',
-        ...lines.map((line) => `- ${line}`),
-      ].join('\n'),
-    );
-    for (const text of [reply, closing?.prompt ?? '']) {
-      expect(text).not.toMatch(
-        /\((?:one-descendant-commit|multiple-commits|rewritten-or-non-descendant|worktree-only-change|concurrent-or-foreign-change|observation-ambiguous|incomplete)\)/,
-      );
-      expect(text).not.toContain('stray.txt');
-    }
-    await shell.dispose?.();
-  });
-
-  it('fails open logical-operation evidence closed against its original baseline', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000032';
-    const { ledger, references } =
-      conservativeOpenLogicalUnresolvedEffectTestLedger(
-        'code',
-        rootSessionId,
-      );
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => references;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'conservative-open-logical-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    await shell.handleBossTurn(
-      turn('/code preserve cumulative uncertainty'),
-      stubContext().context,
-    );
-
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
-      {
-        classification: 'observation-ambiguous',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-      },
-      {
-        classification: 'observation-ambiguous',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      },
-    ]);
-    await shell.dispose?.();
-  });
-
-  it('keeps an open chain at the classification its own baseline proved (DR-062)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000033';
-    const { ledger, references } =
-      absorbedOpenLogicalUnresolvedEffectTestLedger('code', rootSessionId);
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => references;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'absorbed-open-logical-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    await shell.handleBossTurn(
-      turn('/code keep the proved classification'),
-      stubContext().context,
-    );
-
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
-      {
-        classification: 'one-descendant-commit',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-        commitOid: UNRESOLVED_EFFECT_AFTER_HEAD,
-      },
-      {
-        classification: 'worktree-only-change',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-      },
-    ]);
-    await shell.dispose?.();
-  });
-
-  it('reports the pre-existing changes one accepted commit carried (DR-062)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000034';
-    const settled = carriedPreExistingTestLedger('code', rootSessionId);
-    let current = emptyPlaybookEffectLedger();
-    const registry = fakeCodeEntry(async (runtime) => {
-      current = settled;
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('editing'),
-        { turn: 1, effectLedger: settled },
-      );
-      return quiescentResult('editing');
-    });
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'carried-pre-existing-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => current),
-        writeAhead: vi.fn(async () => current),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(
-      turn('/code build on the boss dirt'),
-      context.context,
-    );
-
-    expect(context.replies).toHaveLength(1);
-    const reply = context.replies[0]!;
-    // CAPTAIN-65: the carried-change statement is also its line, after the
-    // commit fact of the same boundary (CAPTAIN-97).
-    const fact =
-      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`;
-    expect(reply).toContain(`✓ ${CARRIED_COMMIT_OID}\n${fact}`);
-    expect(reply.split(fact)).toHaveLength(2);
-    expect(reply).not.toContain('fresh.txt');
-    // The closing-reply prompt reads the same information as a settlement fact.
-    expect(
-      context.captainCalls.some(({ prompt }) => prompt.includes(fact)),
-    ).toBe(true);
-    // The fact supplements the unresolved-effect list and never joins it;
-    // the journaled reply is its one appearance in the settlement, which
-    // names its boundary as reported.
-    const settlement = shell.exportSettlement();
-    expect(settlement?.unresolvedEffects).toEqual([]);
-    expect(JSON.stringify(settlement).split(fact)).toHaveLength(2);
-    expect(settlement?.snapshot.reportedEvidence).toEqual({
-      boundaries: [settled.boundaries[0]!.boundaryId],
-      operations: [],
-      named: [],
-    });
-    await shell.dispose?.();
-  });
-
-  it('reports every new commit and the commit already at HEAD each step took (DR-088)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000042';
-    const settled = stepCommitTestLedger('code', rootSessionId);
-    let current = emptyPlaybookEffectLedger();
-    const registry = fakeCodeEntry(async (runtime) => {
-      current = settled;
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('editing'),
-        { turn: 1, effectLedger: settled },
-      );
-      return quiescentResult('editing');
-    });
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(registry.entry, 'step-commit-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => current),
-        writeAhead: vi.fn(async () => current),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(turn('/code commit the work'), context.context);
-
-    expect(context.replies).toHaveLength(1);
-    const reply = context.replies[0]!;
-    const statements = [
-      `The step made 2 new commits on branch ${STEP_BRANCH}, oldest first: ${STEP_FIRST_COMMIT}, ${STEP_LAST_COMMIT}.`,
-      `The step made no new commit; it named ${STEP_LAST_COMMIT}, already at HEAD on branch ${STEP_BRANCH}, as its work.`,
-    ];
-    // DR-090 §5: the reply's report marks each step, words staying with the
-    // facts; each names the branch (DR-090 §4).
-    expect(reply).toContain(
-      [
-        `✓ ${STEP_FIRST_COMMIT} · ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`,
-        `✓ = ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`,
-      ].join('\n'),
-    );
-    expect(reply.split('✓ =')).toHaveLength(2);
-    expect(reply).not.toContain('already at HEAD');
-    // The closing-reply prompt reads the same statements as settlement facts.
-    for (const statement of statements) {
-      expect(
-        context.captainCalls.some(({ prompt }) => prompt.includes(statement)),
-      ).toBe(true);
-    }
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([]);
-    await shell.dispose?.();
-  });
-
-  // DR-090 §4 (CAPTAIN-87): a step's one new commit reaches the closing
-  // reply's facts with its branch, and the reply carries its line once
-  // whatever its model wrote (DR-115 §4).
-  it('gives the closing reply a one-commit step\'s hash and branch as a fact (DR-090)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000049';
-    const settled = stepCommitTestLedger('code', rootSessionId, true);
-    let current = emptyPlaybookEffectLedger();
-    const registry = fakeCodeEntry(async (runtime) => {
-      current = settled;
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('editing'),
-        { turn: 1, effectLedger: settled },
-      );
-      return quiescentResult('editing');
-    });
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(registry.entry, 'one-commit-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => current),
-        writeAhead: vi.fn(async () => current),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(turn('/code commit once'), context.context);
-
-    const fact = `The step made one new commit, ${STEP_SINGLE_COMMIT}, on branch ${STEP_BRANCH}.`;
-    const closing = context.captainCalls.find(({ prompt }) =>
-      isClosingReplyPrompt(prompt),
-    );
-    expect(closing?.prompt.split('\n')).toContain(`- ${fact}`);
-    expect(context.replies).toHaveLength(1);
-    const line = `✓ ${STEP_SINGLE_COMMIT} ⎇ ${STEP_BRANCH}`;
-    expect(context.replies[0]!.split(line)).toHaveLength(2);
-    expect(context.replies[0]!.split('✓')).toHaveLength(2);
-    await shell.dispose?.();
-  });
-
-  it('names an unresolved step of several new commits as more than one commit (DR-088)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000043';
-    const ledger = stepCommitTestLedger('code', rootSessionId);
-    const references = [
-      { kind: 'boundary' as const, boundaryId: ledger.boundaries[0]!.boundaryId },
-    ];
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => references;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(registry.entry, 'step-commit-unresolved-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(turn('/code commit twice'), context.context);
-
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
-      {
-        classification: 'multiple-commits',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: STEP_LAST_COMMIT,
-      },
-    ]);
-    expect(context.replies[0]).toContain(
-      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${STEP_LAST_COMMIT}.`,
-    );
-    await shell.dispose?.();
-  });
-
-  it('names an open chain of several new commits as more than one commit (DR-088)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000044';
-    const absorbed = absorbedOpenLogicalUnresolvedEffectTestLedger(
-      'code',
-      rootSessionId,
-    );
-    const firstCommit = 'f'.repeat(40);
-    const ledger = assertPlaybookEffectLedger({
-      ...absorbed.ledger,
-      boundaries: absorbed.ledger.boundaries.map((boundary) =>
-        boundary.physicalReceipt?.classification === 'one-descendant-commit'
-          ? {
-              ...boundary,
-              physicalReceipt: {
-                ...boundary.physicalReceipt,
-                commits: [firstCommit, UNRESOLVED_EFFECT_AFTER_HEAD],
-              },
-            }
-          : boundary,
-      ),
-    });
-    const references = absorbed.references.slice(0, 1);
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => references;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(registry.entry, 'step-commit-chain-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(turn('/code answer and commit twice'), context.context);
-
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
-      {
-        classification: 'multiple-commits',
-        baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-        afterHead: UNRESOLVED_EFFECT_AFTER_HEAD,
-      },
-    ]);
-    expect(context.replies[0]).toContain(
-      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
-    );
-    await shell.dispose?.();
-  });
-
-  it('appends no carried-changes report when no receipt carries one (DR-062)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000035';
-    const ledger = emptyPlaybookEffectLedger();
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('editing'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('editing');
-    });
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'no-carried-pre-existing-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(
-      turn('/code leave the tree alone'),
-      context.context,
-    );
-
-    expect(context.replies).toHaveLength(1);
-    expect(context.replies[0]).not.toContain('carried changes the player did not make');
-    await shell.dispose?.();
-  });
-
-  // CAPTAIN-69: a shell-composed reply says each report once. The fallback
-  // lists the carried-changes facts, which say all that report says, so the
-  // report is omitted; the unresolved-effect report joins no fact and stays.
-  const unusableClosing = {
-    status: 'ok' as const,
-    turnId: 1,
-    finalText: 'Pick one: {"action": "dismiss"}',
-  };
-
-  it('omits a carried-changes report its listed facts state (CAPTAIN-69)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000037';
-    const settled = carriedPreExistingTestLedger('code', rootSessionId);
-    let current = emptyPlaybookEffectLedger();
-    const registry = fakeCodeEntry(async (runtime) => {
-      current = settled;
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('editing'),
-        { turn: 1, effectLedger: settled },
-      );
-      return quiescentResult('editing');
-    });
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(registry.entry, 'carried-fallback-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => current),
-        writeAhead: vi.fn(async () => current),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const context = stubContext([unusableClosing, unusableClosing]);
-    await shell.handleBossTurn(turn('/code build on the boss dirt'), context.context);
-
-    expect(context.replies).toEqual([
-      [
-        'I could not finish reporting that turn, but the reported action completed — please do not send it again.',
-        'Here is what happened:',
-        '- Started /code with the selected request.',
-        // CAPTAIN-97: a boundary's commit fact, then its carried-change
-        // fact, each listed in place of its line.
-        `- The step made one new commit, ${CARRIED_COMMIT_OID}.`,
-        `- The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`,
-        'Ask me where things stand and I will report the current state.',
-      ].join('\n'),
-    ]);
-    await shell.dispose?.();
-  });
-
-  it('keeps an unresolved-effect report no listed fact states (CAPTAIN-69)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000038';
-    const { ledger, references } = orderedLogicalUnresolvedEffectTestLedger(
-      'code',
-      rootSessionId,
-    );
-    const registry = fakeCodeEntry(async (runtime) => {
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('effectReconciliationRequired'),
-        { turn: 1, effectLedger: ledger },
-      );
-      return quiescentResult('effectReconciliationRequired');
-    });
-    const createRuntime = registry.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    registry.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => references;
-      return runtime;
-    }) as typeof registry.entry.createRuntime;
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(registry.entry, 'unresolved-fallback-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => ledger),
-        writeAhead: vi.fn(async () => ledger),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const context = stubContext([unusableClosing, unusableClosing]);
-    await shell.handleBossTurn(turn('/code preserve ordered evidence'), context.context);
-
-    expect(context.replies).toHaveLength(1);
-    const reply = context.replies[0]!;
-    expect(reply).toMatch(/^I could not finish reporting that turn/);
-    expect(reply.split('Repository-effect evidence:')).toHaveLength(2);
-    expect(reply).toContain(
-      `- 1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
-    );
-    await shell.dispose?.();
-  });
-
-  it('never reports a boundary an earlier turn already reported (DR-062)', async () => {
-    const rootSessionId = '21000000-0000-4000-8000-000000000036';
-    const settled = carriedPreExistingTestLedger('code', rootSessionId);
-    let current = emptyPlaybookEffectLedger();
-    const registry = fakeCodeEntry(async (runtime) => {
-      current = settled;
-      runtime.snapshot = runtimeSnapshot(
-        'code',
-        playbookState('editing'),
-        { turn: 1, effectLedger: settled },
-      );
-      return quiescentResult('editing');
-    });
-    const capabilityBase = fakeHostCapabilities(
-      registry.entry,
-      'repeated-carried-pre-existing-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => current),
-        writeAhead: vi.fn(async () => current),
-      },
-    };
-    const shell = makeShell(registry, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-
-    await shell.init!(stubSession().session);
-    const first = stubContext();
-    await shell.handleBossTurn(turn('/code carry the dirt'), first.context);
-    expect(first.replies[0]).toContain('carried changes the player did not make');
-    // CAPTAIN-97: the turn's settlement names what its reply carried.
-    shell.exportSettlement();
-
-    const second = stubContext();
-    await shell.handleBossTurn(turn('/code keep going'), second.context);
-    expect(second.replies).toHaveLength(1);
-    expect(second.replies[0]).not.toContain('carried changes the player did not make');
-    expect(second.replies[0]).not.toContain(CARRIED_COMMIT_OID);
-    await shell.dispose?.();
-  });
-
-  describe('Boss is told what the ledger proves (CAPTAIN-97, CAPTAIN-98)', () => {
-    const CARRIED_FACT =
-      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`;
-    const COMMIT_LINE = `✓ ${CARRIED_COMMIT_OID}`;
-    const EMPTY = { boundaries: [], operations: [], named: [] };
-    const count = (text: string | undefined, part: string): number =>
-      (text ?? '').split(part).length - 1;
-    // The turn's whole reply carries each line exactly once.
-    const carriesBoth = (reply: string | undefined): void => {
-      expect(count(reply, `${COMMIT_LINE}\n`)).toBe(1);
-      expect(count(reply, CARRIED_FACT)).toBe(1);
-      expect(reply!.indexOf(COMMIT_LINE)).toBeLessThan(reply!.indexOf(CARRIED_FACT));
-    };
-    const carriesNeither = (reply: string | undefined): void => {
-      expect(reply ?? '').not.toContain(CARRIED_COMMIT_OID);
-      expect(reply ?? '').not.toContain('carried changes the player did not make');
-    };
-
-    // One CODE leaf whose `/code` turn completes the carried-change boundary;
-    // a turn whose text asks parks it on a Boss question.
-    function harness(rootSessionId: string, finish: 'parked' | 'terminal' = 'parked') {
-      const settled = carriedPreExistingTestLedger('code', rootSessionId);
-      const state: { current: ReturnType<typeof assertPlaybookEffectLedger> } = {
-        current: emptyPlaybookEffectLedger(),
-      };
-      const registry = fakeCodeEntry(async (runtime, runtimeTurn) => {
-        if (runtimeTurn.text.includes('commit')) state.current = settled;
-        runtime.snapshot = runtimeSnapshot('code', playbookState('editing'), {
-          turn: 1,
-          effectLedger: state.current,
-        });
-        if (runtimeTurn.text.includes('ask')) {
-          await runtime.ports!.emitTelemetry(
-            stateTelemetry('awaitBossReply', {
-              pendingBossQuestions: [{
-                resumeStateId: 'review',
-                sourceItem: 'CODE-7',
-                player: 'Coder',
-                question: 'Which branch should I use?',
-              }],
-            }),
-          );
-          return undefined;
-        }
-        return finish === 'terminal' ? terminalResult() : quiescentResult('editing');
-      });
-      const capabilities: PlaybookHostConstructionCapabilities = {
-        ...fakeHostCapabilities(registry.entry, `reported-${rootSessionId}`),
-        effectLedger: {
-          snapshot: vi.fn(() => state.current),
-          writeAhead: vi.fn(async () => state.current),
-        },
-      };
-      const shell = (restoredSession = false) =>
-        makeShell(registry, {
-          ...(restoredSession ? { restoredSession } : { sessionIds: [rootSessionId] }),
-          hostCapabilities: { code: capabilities },
-        });
-      return { settled, state, registry, capabilities, shell };
-    }
-
-    it('starts a fresh shell with nothing reported', async () => {
-      const { shell } = harness('21000000-0000-4000-8000-000000000101');
-      const fresh = shell();
-      await fresh.init!(stubSession().session);
-      const first = stubContext([
-        captainJson({ action: 'respond', text: 'Nothing is running yet.' }),
-      ]);
-      await fresh.handleBossTurn(turn('hello'), first.context);
-      expect(fresh.exportSettlement()?.snapshot.reportedEvidence).toEqual(EMPTY);
-      await fresh.dispose?.();
-    });
-
-    it('names a settled reply\'s evidence and never carries it again, here or restored', async () => {
-      const { settled, shell } = harness('21000000-0000-4000-8000-000000000102');
-      const source = shell();
-      await source.init!(stubSession().session);
-      const first = stubContext();
-      await source.handleBossTurn(turn('/code commit the dirt'), first.context);
-      carriesBoth(first.replies.at(-1));
-      const settlement = source.exportSettlement()!;
-      expect(settlement.snapshot.reportedEvidence).toEqual({
-        ...EMPTY,
-        boundaries: [settled.boundaries[0]!.boundaryId],
-      });
-      const later = stubContext();
-      await source.handleBossTurn(turn('keep going', 2), later.context);
-      carriesNeither(later.replies.at(-1));
-
-      const target = shell(true);
-      await target.restore(stubSession().session, settlement.snapshot);
-      const restored = stubContext([
-        captainJson({ action: 'respond', text: 'Still parked.' }),
-      ]);
-      await target.handleBossTurn(turn('where are we?', 3), restored.context);
-      expect(restored.replies).toHaveLength(1);
-      carriesNeither(restored.replies[0]);
-      await source.dispose?.();
-      await target.dispose?.();
-    });
-
-    const disruptions = [
-      'closing reply cancelled',
-      'reply threw',
-      'cancelled after the reply',
-      'cancelled after it returned',
-    ] as const;
-    const nextReplies = ['bare command reply', 'direct answer', 'failed decision call', 'twice-malformed decision', 'question relay'] as const;
-    it.each(disruptions.flatMap((disruption) => nextReplies.map((next) => [disruption, next] as const)))(
-      'keeps the evidence of a turn whose %s owed, and the next %s carries it once',
-      async (disruption, next) => {
-        const { shell } = harness(
-          '21000000-0000-4000-8000-000000000103',
-          next === 'question relay' ? 'parked' : 'terminal',
-        );
-        const live = shell();
-        await live.init!(stubSession().session);
-        let first: StubContext;
-        first = stubContext([], (prompt) => {
-          if (disruption === 'closing reply cancelled' && isClosingReplyPrompt(prompt)) {
-            first.controller.abort();
-          }
-        });
-        if (disruption === 'reply threw' || disruption === 'cancelled after the reply') {
-          const emit = first.context.emitReply;
-          first.context.emitReply = async (text) => {
-            await emit(text);
-            if (disruption === 'reply threw') throw new Error('the host lost the reply');
-            first.controller.abort();
-          };
-        }
-        await live
-          .handleBossTurn(turn('/code commit the dirt'), first.context)
-          .catch(() => undefined);
-        // Settled without the reply: the signal aborts before its export.
-        if (disruption === 'cancelled after it returned') {
-          carriesBoth(first.replies.at(-1));
-          first.controller.abort();
-        }
-        expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(EMPTY);
-
-        const scripted: CaptainReply[] = {
-          'bare command reply': [],
-          'direct answer': [captainJson({ action: 'respond', text: 'Here is the answer.' })],
-          'failed decision call': [{ status: 'error', turnId: 1, error: 'decision unavailable' }],
-          'twice-malformed decision': [
-            { status: 'ok', turnId: 1, finalText: 'not json' },
-            { status: 'ok', turnId: 1, finalText: 'still not json' },
-          ],
-          'question relay': [],
-        }[next];
-        const text = {
-          'bare command reply': '/code',
-          'direct answer': 'what happened?',
-          'failed decision call': 'what happened?',
-          'twice-malformed decision': 'what happened?',
-          'question relay': '/code ask which branch',
-        }[next];
-        const second = stubContext(scripted);
-        await live.handleBossTurn(turn(text, 2), second.context);
-        expect(second.replies).toHaveLength(1);
-        carriesBoth(second.replies[0]);
-        live.exportSettlement();
-        const third = stubContext([
-          captainJson({ action: 'respond', text: 'Nothing more.' }),
-        ]);
-        await live.handleBossTurn(turn('anything else?', 3), third.context);
-        carriesNeither(third.replies.at(-1));
-        await live.dispose?.();
-      },
-    );
-
-    it('adds nothing to a snapshot or progress write before the settlement export', async () => {
-      const progress: unknown[] = [];
-      const { settled, registry, capabilities } = harness('21000000-0000-4000-8000-000000000104');
-      const live = makeShell(registry, {
-        sessionIds: ['21000000-0000-4000-8000-000000000104'],
-        hostCapabilities: { code: capabilities },
-        recordProgress: async (change) => {
-          progress.push(JSON.parse(JSON.stringify(change)));
-        },
-      });
-      await live.init!(stubSession().session);
-      const context = stubContext();
-      await live.handleBossTurn(turn('/code commit the dirt'), context.context);
-      carriesBoth(context.replies.at(-1));
-      const boundaryId = settled.boundaries[0]!.boundaryId;
-      expect(live.exportSnapshot()?.reportedEvidence).toEqual(EMPTY);
-      expect(progress.length).toBeGreaterThan(0);
-      expect(JSON.stringify(progress)).not.toContain(`"boundaries":["${boundaryId}"]`);
-      const named = { ...EMPTY, boundaries: [boundaryId] };
-      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
-      expect(live.exportSnapshot()?.reportedEvidence).toEqual(named);
-      await live.dispose?.();
-    });
-
-    it('holds the reply\'s evidence in both settlement exports when the signal aborts between them', async () => {
-      const { settled, shell } = harness('21000000-0000-4000-8000-000000000105');
-      const live = shell();
-      await live.init!(stubSession().session);
-      const context = stubContext();
-      await live.handleBossTurn(turn('/code commit the dirt'), context.context);
-      const named = { ...EMPTY, boundaries: [settled.boundaries[0]!.boundaryId] };
-      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
-      context.controller.abort();
-      const again = live.exportSettlement()!;
-      expect(again.snapshot.reportedEvidence).toEqual(named);
-      const next = stubContext([captainJson({ action: 'respond', text: 'Done.' })]);
-      await live.handleBossTurn(turn('and now?', 2), next.context);
-      carriesNeither(next.replies.at(-1));
-
-      const target = shell(true);
-      await target.restore(stubSession().session, again.snapshot);
-      const restored = stubContext([captainJson({ action: 'respond', text: 'Done.' })]);
-      await target.handleBossTurn(turn('and now?', 3), restored.context);
-      carriesNeither(restored.replies.at(-1));
-      await live.dispose?.();
-      await target.dispose?.();
-    });
-
-    it('carries the lines once after a failed settlement write and never after a failed write that reported success', async () => {
-      const { shell } = harness('21000000-0000-4000-8000-000000000106');
-      const live = shell();
-      await live.init!(stubSession().session);
-      await live.handleBossTurn(
-        turn('hello'),
-        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
-      );
-      // The record the failed write left: the settlement before the turn.
-      const earlier = live.exportSettlement()!.snapshot;
-      const context = stubContext();
-      await live.handleBossTurn(turn('/code commit the dirt', 2), context.context);
-      carriesBoth(context.replies.at(-1));
-      // The record a write left that reported failure after it landed.
-      const later = live.exportSettlement()!.snapshot;
-
-      // The store recovers the record against the durable ledger it reads.
-      const fromEarlier = shell(true);
-      await fromEarlier.restore(stubSession().session, {
-        ...earlier,
-        effectLedger: later.effectLedger,
-      });
-      const first = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
-      await fromEarlier.handleBossTurn(turn('where are we?', 3), first.context);
-      carriesBoth(first.replies.at(-1));
-
-      const fromLater = shell(true);
-      await fromLater.restore(stubSession().session, later);
-      const second = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
-      await fromLater.handleBossTurn(turn('where are we?', 3), second.context);
-      carriesNeither(second.replies.at(-1));
-      await live.dispose?.();
-      await fromEarlier.dispose?.();
-      await fromLater.dispose?.();
-    });
-
-    it('carries in a successor\'s first reply a receipt saved by a process that ended before any reply', async () => {
-      const { settled, state, shell } = harness('21000000-0000-4000-8000-000000000107');
-      const ended = shell();
-      await ended.init!(stubSession().session);
-      await ended.handleBossTurn(
-        turn('hello'),
-        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
-      );
-      const record = ended.exportSettlement()!.snapshot;
-      // The process saved the receipt to the durable ledger, then ended.
-      state.current = settled;
-      await ended.dispose?.();
-
-      // The store recovers the record against the durable ledger it reads.
-      const successor = shell(true);
-      await successor.restore(stubSession().session, {
-        ...record,
-        effectLedger: settled,
-      });
-      const first = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
-      await successor.handleBossTurn(turn('where are we?', 2), first.context);
-      carriesBoth(first.replies.at(-1));
-      await successor.dispose?.();
-    });
-
-    it('carries a boundary completed in place by recovery after a settled reply left it incomplete', async () => {
-      const { settled, state, shell } = harness('21000000-0000-4000-8000-000000000108');
-      const {
-        after: _after,
-        physicalReceipt: _receipt,
-        check: _check,
-        ...incomplete
-      } = settled.boundaries[0]! as typeof settled.boundaries[0] & Record<string, unknown>;
-      state.current = assertPlaybookEffectLedger({
-        ...settled,
-        boundaries: [incomplete],
-      });
-      const live = shell();
-      await live.init!(stubSession().session);
-      const first = stubContext([captainJson({ action: 'respond', text: 'Waiting.' })]);
-      await live.handleBossTurn(turn('hello'), first.context);
-      carriesNeither(first.replies.at(-1));
-      live.exportSettlement();
-      // Recovery completes the same boundary in place.
-      state.current = settled;
-      const second = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
-      await live.handleBossTurn(turn('where are we?', 2), second.context);
-      carriesBoth(second.replies.at(-1));
-      await live.dispose?.();
-    });
-
-    it.each([
-      ['presentedEffectPrefix alone', 4, false],
-      ['presentedEffectPrefix of zero', 0, true],
-      ['neither member', undefined, false],
-    ] as const)(
-      'restores a snapshot holding %s by the legacy reading',
-      async (_label, prefix, carried) => {
-        const rootSessionId = '21000000-0000-4000-8000-000000000109';
-        const { state, shell } = harness(rootSessionId);
-        const live = shell();
-        await live.init!(stubSession().session);
-        await live.handleBossTurn(
-          turn('hello'),
-          stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
-        );
-        // Four boundaries an earlier release ran, the second naming the commit
-        // already at HEAD that its outcome resolved by.
-        state.current = stepCommitTestLedger('code', rootSessionId);
-        const exported = JSON.parse(
-          JSON.stringify(live.exportSnapshot()),
-        ) as Record<string, unknown>;
-        delete exported.reportedEvidence;
-        if (prefix !== undefined) exported.presentedEffectPrefix = prefix;
-        const target = shell(true);
-        await target.restore(
-          stubSession().session,
-          exported as unknown as PlaybookCaptainShellSnapshot,
-        );
-        const restored = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
-        await target.handleBossTurn(turn('where are we?', 2), restored.context);
-        const reply = restored.replies.at(-1);
-        const twoCommits = `✓ ${STEP_FIRST_COMMIT} · ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`;
-        const alreadyAt = `✓ = ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`;
-        // A `namedCommit` is its own evidence: a boundary the legacy reading
-        // takes as reported still owes its already-at line.
-        expect(count(reply, alreadyAt)).toBe(1);
-        expect(count(reply, twoCommits)).toBe(carried ? 1 : 0);
-        const ids = state.current.boundaries.map(({ boundaryId }) => boundaryId);
-        expect(target.exportSettlement()?.snapshot.reportedEvidence).toEqual({
-          boundaries: carried ? [ids[0]] : ids,
-          operations: [],
-          named: [ids[1]],
-        });
-        await live.dispose?.();
-        await target.dispose?.();
-      },
-    );
-
-    // playbook-captain-98: the legacy reading names no boundary of a logical
-    // operation it does not read as reported, nor one the snapshot's writer
-    // left incomplete that recovery completed after the restore.
-    it.each(
-      (['presentedEffectPrefix alone', 'neither member'] as const).flatMap((label) =>
-        (['an open logical operation', 'a boundary recovery completed'] as const).map(
-          (owed) => [label, owed] as const,
-        ),
-      ),
-    )(
-      'restores a snapshot holding %s and carries the lines of %s on its next reply',
-      async (label, owed) => {
-        const rootSessionId = '21000000-0000-4000-8000-000000000111';
-        const { settled, state, shell } = harness(rootSessionId);
-        const boundary = settled.boundaries[0]!;
-        const operationId = 'c3000000-0000-4000-8000-000000000003';
-        const {
-          after: _after,
-          physicalReceipt: _receipt,
-          check: _check,
-          ...incomplete
-        } = boundary as typeof boundary & Record<string, unknown>;
-        const written =
-          owed === 'an open logical operation'
-            ? assertPlaybookEffectLedger({
-                ...settled,
-                boundaries: [{ ...boundary, logicalOperationId: operationId }],
-                logicalOperations: [
-                  {
-                    sequence: 1,
-                    operationId,
-                    playbookId: 'code',
-                    runtimeSessionId: rootSessionId,
-                    boundaryIds: [boundary.boundaryId],
-                    originalBaseline: boundary.baseline,
-                    checkpointRestorationEligible: false,
-                  },
-                ],
-              })
-            : assertPlaybookEffectLedger({ ...settled, boundaries: [incomplete] });
-        const live = shell();
-        await live.init!(stubSession().session);
-        await live.handleBossTurn(
-          turn('hello'),
-          stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
-        );
-        state.current = written;
-        const exported = JSON.parse(
-          JSON.stringify(live.exportSnapshot()),
-        ) as Record<string, unknown>;
-        delete exported.reportedEvidence;
-        if (label === 'presentedEffectPrefix alone') exported.presentedEffectPrefix = 1;
-        const target = shell(true);
-        await target.restore(
-          stubSession().session,
-          exported as unknown as PlaybookCaptainShellSnapshot,
-        );
-        // Recovery completes the boundary in place after the restore.
-        if (owed === 'a boundary recovery completed') state.current = settled;
-        const restored = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
-        await target.handleBossTurn(turn('where are we?', 2), restored.context);
-        carriesBoth(restored.replies.at(-1));
-        const later = stubContext([captainJson({ action: 'respond', text: 'Nothing more.' })]);
-        target.exportSettlement();
-        await target.handleBossTurn(turn('anything else?', 3), later.context);
-        carriesNeither(later.replies.at(-1));
-        await live.dispose?.();
-        await target.dispose?.();
-      },
-    );
-
-    // playbook-captain-98: a boundary and a logical operation that share one
-    // UUID are reported under their own kinds.
-    it('leaves a logical operation owed after reporting a boundary that shares its UUID', async () => {
-      const rootSessionId = '21000000-0000-4000-8000-000000000112';
-      const { settled, state, shell } = harness(rootSessionId);
-      const template = settled.boundaries[0]!;
-      const shared = 'c4000000-0000-4000-8000-000000000004';
-      const laterId = 'c5000000-0000-4000-8000-000000000005';
-      const first = 'f1'.repeat(20);
-      const second = 'f2'.repeat(20);
-      const base = { ...template.baseline, projection: {}, projectionDigest: template.after!.projectionDigest };
-      const beside = {
-        ...base,
-        head: first,
-        projection: { 'left.txt': 'left' },
-        projectionDigest: `sha256:${createHash('sha256')
-          .update(JSON.stringify({ 'left.txt': 'left' }))
-          .digest('hex')}`,
-      };
-      const done = { ...base, head: second };
-      // The operation's first boundary commits beside work it leaves; its
-      // second, run by an earlier release, holds no call receipt, so the
-      // operation's own receipt alone names the first commit.
-      const opening = {
-        ...template,
-        boundaryId: shared,
-        baseline: base,
-        after: beside,
-        physicalReceipt: { classification: 'observation-ambiguous' as const, baseline: base, after: beside },
-        check: 'passed' as const,
-        logicalOperationId: shared,
-      };
-      const closing = {
-        ...template,
-        sequence: 2,
-        boundaryId: laterId,
-        attemptId: 'c6000000-0000-4000-8000-000000000006',
-        attemptNumber: 2,
-        baseline: beside,
-        after: done,
-        physicalReceipt: {
-          classification: 'one-descendant-commit' as const,
-          baseline: beside,
-          after: done,
-          commitOid: second,
-          // That release took the call's own work as found at this exchange.
-          preExisting: { absorbed: ['left.txt'], altered: [], lost: [] },
-        },
-        check: 'passed' as const,
-        logicalOperationId: shared,
-      };
-      const operation = {
-        sequence: 1,
-        operationId: shared,
-        playbookId: 'code',
-        runtimeSessionId: rootSessionId,
-        boundaryIds: [shared],
-        originalBaseline: base,
-        checkpointRestorationEligible: false,
-      };
-      const live = shell();
-      await live.init!(stubSession().session);
-      state.current = assertPlaybookEffectLedger({
-        ...settled,
-        boundaries: [opening],
-        logicalOperations: [operation],
-      });
-      const movement = `✓ ${base.head} ⟶ ${first}`;
-      const one = stubContext([captainJson({ action: 'respond', text: 'Working.' })]);
-      await live.handleBossTurn(turn('hello'), one.context);
-      expect(count(one.replies.at(-1), movement)).toBe(1);
-      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual({
-        ...EMPTY,
-        boundaries: [shared],
-      });
-      state.current = assertPlaybookEffectLedger({
-        ...settled,
-        revision: 2,
-        boundaries: [opening, closing],
-        logicalOperations: [
-          {
-            ...operation,
-            boundaryIds: [shared, laterId],
-            logicalReceipt: {
-              classification: 'one-descendant-commit' as const,
-              baseline: base,
-              after: done,
-              commitOid: second,
-              commits: [first, second],
-            },
-          },
-        ],
-      });
-      const two = stubContext([captainJson({ action: 'respond', text: 'Finished.' })]);
-      await live.handleBossTurn(turn('where are we?', 2), two.context);
-      const reply = two.replies.at(-1)!;
-      const lines = reply.split('\n').filter((line) => /^[✓~] /.test(line));
-      // The boundary's evidence is reported; the operation's is still owed.
-      expect(lines).toEqual([`✓ ${second}`, `✓ ${first}`]);
-      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual({
-        boundaries: [shared, laterId],
-        operations: [shared],
-        named: [],
-      });
-      await live.dispose?.();
-    });
-
-    // playbook-captain-43 (verifying playbook-captain-41): a `reportedEvidence`
-    // that repeats an identity, names a boundary without a complete receipt,
-    // an operation without a complete `logicalReceipt`, or under `named` a
-    // boundary without `namedCommit` rejects through restore before a module
-    // import, runtime construction, or host operation.
-    it('rejects reported evidence of a repeated, incomplete, or unnamed identity before any import', async () => {
-      const rootSessionId = '21000000-0000-4000-8000-000000000113';
-      const { settled, state, registry, capabilities } = harness(rootSessionId);
-      const boundary = settled.boundaries[0]!;
-      const operationId = 'c3000000-0000-4000-8000-000000000003';
-      const {
-        after: _after,
-        physicalReceipt: _receipt,
-        check: _check,
-        ...incomplete
-      } = boundary as typeof boundary & Record<string, unknown>;
-      const steps = stepCommitTestLedger('code', rootSessionId);
-      const [first, namedId] = steps.boundaries.map(({ boundaryId }) => boundaryId);
-      const open = assertPlaybookEffectLedger({
-        ...settled,
-        boundaries: [{ ...boundary, logicalOperationId: operationId }],
-        logicalOperations: [{
-          sequence: 1,
-          operationId,
-          playbookId: 'code',
-          runtimeSessionId: rootSessionId,
-          boundaryIds: [boundary.boundaryId],
-          originalBaseline: boundary.baseline,
-          checkpointRestorationEligible: false,
-        }],
-      });
-      const unfinished = assertPlaybookEffectLedger({ ...settled, boundaries: [incomplete] });
-      const live = makeShell(registry, {
-        sessionIds: [rootSessionId],
-        hostCapabilities: { code: capabilities },
-      });
-      await live.init!(stubSession().session);
-      await live.handleBossTurn(
-        turn('hello'),
-        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
-      );
-      const exportOver = (ledger: typeof settled): Record<string, unknown> => {
-        state.current = ledger;
-        return JSON.parse(JSON.stringify(live.exportSnapshot())) as Record<string, unknown>;
-      };
-      const rows: readonly [string, typeof settled, unknown, unknown][] = [
-        ['a repeated boundary', steps, { ...EMPTY, boundaries: [first, first] }, { ...EMPTY, boundaries: [first] }],
-        ['a repeated named boundary', steps, { ...EMPTY, named: [namedId, namedId] }, { ...EMPTY, named: [namedId] }],
-        ['a boundary without a complete receipt', unfinished, { ...EMPTY, boundaries: [boundary.boundaryId] }, EMPTY],
-        ['an operation without a complete logical receipt', open, { ...EMPTY, operations: [operationId] }, { ...EMPTY, boundaries: [boundary.boundaryId] }],
-        ['a named boundary without a named commit', steps, { ...EMPTY, named: [first] }, { ...EMPTY, named: [namedId] }],
-      ];
-      for (const [name, ledger, invalid, valid] of rows) {
-        const exported = exportOver(ledger);
-        const loadModule = vi.fn(async () => {
-          throw new Error('intrinsic validation must precede import');
-        });
-        const statuses = stubSession();
-        const target = makeShell(registry, {
-          restoredSession: true,
-          hostCapabilities: { code: capabilities },
-          loadModule,
-        });
-        const created = registry.createRuntime.mock.calls.length;
-        await expect(
-          target.restore(statuses.session, { ...exported, reportedEvidence: invalid } as unknown as PlaybookCaptainShellSnapshot),
-          name,
-        ).rejects.toThrow(/reported evidence|reportedEvidence/);
-        expect(loadModule, name).not.toHaveBeenCalled();
-        expect(registry.createRuntime.mock.calls.length, name).toBe(created);
-        expect(statuses.statuses, name).toEqual([]);
-        expect(statuses.telemetry, name).toEqual([]);
-        // The same snapshot naming lawful evidence of that ledger restores.
-        const accepted = makeShell(registry, {
-          restoredSession: true,
-          hostCapabilities: { code: capabilities },
-        });
-        await expect(
-          accepted.restore(stubSession().session, { ...exported, reportedEvidence: valid } as unknown as PlaybookCaptainShellSnapshot),
-          name,
-        ).resolves.toBeUndefined();
-        await accepted.dispose?.();
-        await target.dispose?.();
-      }
-      await live.dispose?.();
-    });
-
-    // playbook-captain-48 (verifying playbook-captain-46): a fresh shell given
-    // `reported` at installation takes it as its own; an invalid one rejects,
-    // and a restored shell rejects any.
-    it('takes the reported evidence given at installation as its own, and only in a fresh shell', async () => {
-      const rootSessionId = '21000000-0000-4000-8000-000000000114';
-      const { settled, state, shell } = harness(rootSessionId);
-      // The transferred ledger already holds the boundary a source reply told.
-      state.current = settled;
-      const named = { ...EMPTY, boundaries: [settled.boundaries[0]!.boundaryId] };
-
-      // Without `reported`, the fresh shell owes the ledger's evidence.
-      const owed = shell();
-      await owed.init!(stubSession().session);
-      await owed.installRetainedGenerations({});
-      const owedReply = stubContext([captainJson({ action: 'respond', text: 'Hello.' })]);
-      await owed.handleBossTurn(turn('hello'), owedReply.context);
-      carriesBoth(owedReply.replies.at(-1));
-      await owed.dispose?.();
-
-      const fresh = shell();
-      await fresh.init!(stubSession().session);
-      await fresh.installRetainedGenerations({}, named);
-      const first = stubContext([captainJson({ action: 'respond', text: 'Hello.' })]);
-      await fresh.handleBossTurn(turn('hello'), first.context);
-      expect(first.replies).toHaveLength(1);
-      carriesNeither(first.replies[0]);
-      expect(fresh.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
-      await fresh.dispose?.();
-
-      for (const invalid of [
-        { ...EMPTY, boundaries: ['91000000-0000-4000-8000-000000000001'] },
-        { ...EMPTY, named: [settled.boundaries[0]!.boundaryId] },
-        { boundaries: [], operations: [] },
-      ]) {
-        const rejected = shell();
-        await rejected.init!(stubSession().session);
-        await expect(
-          rejected.installRetainedGenerations({}, invalid as typeof named),
-        ).rejects.toThrow(/reported evidence/);
-        await rejected.dispose?.();
-      }
-
-      const source = shell();
-      await source.init!(stubSession().session);
-      await source.handleBossTurn(
-        turn('hello'),
-        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
-      );
-      const snapshot = source.exportSettlement()!.snapshot;
-      for (const any of [named, EMPTY]) {
-        const restored = shell(true);
-        await restored.restore(stubSession().session, snapshot);
-        await expect(
-          restored.installRetainedGenerations({}, any),
-        ).rejects.toThrow(/restored Captain shell keeps its own reported evidence/);
-        await restored.dispose?.();
-      }
-      await source.dispose?.();
-    });
-  });
-
-  it.each(
-    (['capability', 'begin', 'dispose', 'complete'] as const).flatMap(
-      (failurePoint) => [false, true].map((giveUp) => [failurePoint, giveUp] as const),
-    ),
-  )(
-    'keeps unresolved-effect abandonment failed when host %s fails (give-up: %s)',
-    async (failurePoint, giveUp) => {
-      const rootSessionId = '21000000-0000-4000-8000-000000000041';
-      const ledger = unresolvedEffectTestLedger('code', rootSessionId);
-      const failureMessage =
-        failurePoint === 'capability'
-          ? 'requires durable host settlement'
-          : `durable ${failurePoint} failed`;
-      const order: string[] = [];
-      const registry = fakeCodeEntry(
-        async (runtime) => {
-          runtime.snapshot = runtimeSnapshot(
-            'code',
-            playbookState('effectReconciliationRequired'),
-            { turn: 1, effectLedger: ledger },
-          );
-          return quiescentResult('effectReconciliationRequired');
-        },
-        async () => {
-          order.push('dispose');
-          if (failurePoint === 'dispose') {
-            throw new Error(failureMessage);
-          }
-        },
-      );
-      const createRuntime = registry.entry.createRuntime as unknown as
-        PlaybookCaptainRegistryEntryV3['createRuntime'];
-      const unresolved = unresolvedEffectResult();
-      registry.entry.createRuntime = ((options, hostCapabilities) => {
-        const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-        runtime.unresolvedEffectEnvelopes = () => [
-          {
-            kind: 'boundary',
-            boundaryId: UNRESOLVED_EFFECT_BOUNDARY_ID,
-          },
-        ];
-        runtime.describe = () => ({
-          state: unresolved.state,
-          pendingQuestions: [],
-          actions: [
-            {
-              id: 'abandon:unresolved-effect',
-              label: 'Abandon unresolved workflow attempt',
-              standing: 'ready',
-            },
-          ],
-        });
-        runtime.apply = async () => {
-          order.push('apply');
-          return { disposition: 'executed', run: unresolved };
-        };
-        return runtime;
-      }) as typeof registry.entry.createRuntime;
-      const capabilityBase = fakeHostCapabilities(
-        registry.entry,
-        `unresolved-${failurePoint}-lease`,
-      );
-      const capabilities: PlaybookHostConstructionCapabilities = {
-        ...capabilityBase,
-        effectLedger: {
-          snapshot: vi.fn(() => ledger),
-          writeAhead: vi.fn(async () => ledger),
-        },
-      };
-      const begin = vi.fn(async () => {
-        order.push('begin');
-        if (failurePoint === 'begin') {
-          throw new Error(failureMessage);
-        }
-      });
-      const complete = vi.fn(async () => {
-        order.push('complete');
-        if (failurePoint === 'complete') {
-          throw new Error(failureMessage);
-        }
-      });
-      const shell = makeShell(registry, {
-        sessionIds: [rootSessionId],
-        hostCapabilities: { code: capabilities },
-        ...(failurePoint === 'capability'
-          ? {}
-          : { unresolvedEffectSettlement: { begin, complete } }),
-      });
-      await shell.init!(stubSession().session);
-      await shell.handleBossTurn(
-        turn('/code preserve unresolved evidence'),
-        stubContext().context,
-      );
-      const abandonment = stubContext([
-        captainJson({
-          action: 'runtime',
-          actionId: 'abandon:unresolved-effect',
-        }),
-        () => {
-          order.push('present');
-          return {
-            status: 'ok',
-            turnId: 2,
-            finalText: 'The host settlement failed safely.',
-          };
-        },
-      ]);
-
-      await shell.handleBossTurn(
-        turn(giveUp ? shell.submitShellAction!('give-up') : 'abandon the unresolved attempt', 2),
-        abandonment.context,
-      );
-
-      if (giveUp) {
-        expect(abandonment.captainCalls).toEqual([]);
-        expect(abandonment.replies).toHaveLength(1);
-        expect(abandonment.replies[0]).not.toContain('Stopped that workflow');
-        expect(abandonment.replies[0]).toContain('could not confirm');
-        expect(abandonment.replies[0]).toContain('Possible repository effect');
-      } else {
-        const report = turnSummaryCalls(abandonment).at(-1)?.prompt ?? '';
-        expect(report).toContain('Settlement status: failed');
-        expect(report).toContain('Runtime action receipt: failed');
-        expect(report).toContain(failureMessage);
-        expect(report).not.toContain('Applied "abandon:unresolved-effect"');
-      }
-      const expectedOrder = failurePoint === 'capability'
-        ? [] : failurePoint === 'begin'
-          ? ['begin'] : failurePoint === 'dispose'
-            ? ['begin', 'dispose'] : ['begin', 'dispose', 'complete'];
-      expect(order).toEqual(giveUp ? expectedOrder : ['apply', ...expectedOrder, 'present']);
-      expect(registry.runtimes[0]?.disposeCount).toBe(
-        failurePoint === 'capability' || failurePoint === 'begin' ? 0 : 1,
-      );
-      expect(complete).toHaveBeenCalledTimes(
-        failurePoint === 'complete' ? 1 : 0,
-      );
-      expect(shell.exportSettlement()).toBeUndefined();
-
-      await shell.dispose?.();
-    },
-  );
 
   it('dismiss emits shell status and later dispatch constructs a replacement', async () => {
     const registry = fakeCodeEntry();
@@ -6924,7 +3770,7 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
     expect(summary?.prompt).toContain('Use familiar words and usually one to three short sentences');
   });
 
-  it('derives schema-3 saved counts only from accepted outcomes', async () => {
+  it('derives saved counts only from accepted outcomes', async () => {
     const registry = fakeCodeEntry(async (runtime, runtimeTurn) => {
       if (!runtime.ports) throw new Error('runtime ports missing');
       await runtime.ports.emitTelemetry(
@@ -6933,12 +3779,12 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
       await callPlayerAndCommit(
         runtime,
         'coder',
-        'schema-3 player result',
+        'player result',
         runtimeTurn.signal,
         false,
       );
       await runtime.ports.callJudge(
-        'schema-3 raw judge result',
+        'raw judge result',
         runtimeTurn.signal,
       );
       await runtime.ports.emitTelemetry(
@@ -6988,12 +3834,6 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
       });
     });
     const shell = makeShell(registry, {
-      hostCapabilities: {
-        code: fakeHostCapabilities(
-          registry.entry,
-          'accepted-outcome-counts-lease',
-        ),
-      },
     });
     const session = stubSession();
     const context = stubContext([
@@ -7017,7 +3857,7 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
     await shell.dispose?.();
   });
 
-  it('does not count schema-3 outcome evidence rejected by the host sink', async () => {
+  it('does not count outcome evidence rejected by the host sink', async () => {
     const registry = fakeCodeEntry(async (runtime) => {
       if (!runtime.ports) throw new Error('runtime ports missing');
       await runtime.ports.emitTelemetry(
@@ -7028,12 +3868,6 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
       );
     });
     const shell = makeShell(registry, {
-      hostCapabilities: {
-        code: fakeHostCapabilities(
-          registry.entry,
-          'rejected-accepted-outcome-lease',
-        ),
-      },
     });
     const backingSession = stubSession();
     const forwardTelemetry = backingSession.session.emitTelemetry;
@@ -7278,177 +4112,6 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
   });
 });
 
-describe('registry-declared repository entry (playbook-captain-5, playbook-cli-109, playbook-cli-111)', () => {
-  it.each(['absent', 'empty', 'inherited'] as const)(
-    'passes the same capability to a custom CODE registry with an %s map',
-    async (scenario) => {
-      const registry = fakeCodeEntry();
-      if (scenario === 'empty') registry.entry.repositoryEntry = {};
-      if (scenario === 'inherited') {
-        Object.setPrototypeOf(registry.entry, { repositoryEntry: { firstPhase: 'new-work' } });
-      }
-      const capability = fakeHostCapabilities(registry.entry, 'undeclared-entry');
-      const shell = makeShell(registry, { hostCapabilities: { code: capability } });
-      await shell.init!(stubSession().session);
-      await shell.handleBossTurn(turn('/code task'), stubContext().context);
-
-      expect(registry.createRuntime.mock.calls[0]?.[1]).toBe(capability);
-      expect(capability).not.toHaveProperty('preparePlayerEntry');
-      await shell.dispose?.();
-    },
-  );
-
-  it.each([
-    ['an undefined declaration', undefined],
-    ['an array', []],
-    ['a blank state id', { '': 'new-work' }],
-    ['a state id with whitespace', { ' firstPhase': 'new-work' }],
-    ['an unsupported mode', { firstPhase: 'initialize' }],
-    ['an accessor state', Object.defineProperty({}, 'firstPhase', {
-      enumerable: true,
-      get: () => { throw new Error('do not read an accessor'); },
-    })],
-  ])('rejects %s before validating options', async (_label, repositoryEntry) => {
-    const registry = fakeCodeEntry();
-    registry.entry = { ...registry.entry, repositoryEntry } as PlaybookCaptainRegistryEntryV3;
-    const shell = makeShell(registry);
-    await expect(shell.init!(stubSession().session)).rejects.toThrow(/repositoryEntry/);
-    expect(registry.validateOptions).not.toHaveBeenCalled();
-    expect(registry.createRuntime).not.toHaveBeenCalled();
-  });
-
-  it.each(['noncallable', 'accessor', 'inherited'] as const)(
-    'rejects a %s repository preparation operation before calling the factory',
-    async (scenario) => {
-      const registry = fakeCodeEntry();
-      registry.entry.repositoryEntry = { firstPhase: 'new-work' };
-      const base = fakeHostCapabilities(registry.entry, 'invalid-entry-operation');
-      const repository = { ...base.repository };
-      const method = vi.fn();
-      if (scenario === 'inherited') Object.setPrototypeOf(repository, { prepareEntry: method });
-      else if (scenario === 'accessor') {
-        Object.defineProperty(repository, 'prepareEntry', { enumerable: true, get: method });
-      } else Object.assign(repository, { prepareEntry: 'prepare' });
-      const shell = makeShell(registry, { hostCapabilities: { code: { ...base, repository } } });
-
-      await expect(shell.init!(stubSession().session)).rejects.toThrow(/capability authority/);
-      expect(method).not.toHaveBeenCalled();
-      expect(registry.createRuntime).not.toHaveBeenCalled();
-    },
-  );
-
-  it('parks packaged BRANCH before dispatch when repository preparation is unavailable', async () => {
-    const registry = fakePlaybookEntry('branch', 'branch');
-    registry.entry = branchPlaybookRegistryEntry;
-    const capability = fakeHostCapabilities(registry.entry, 'missing-entry-operation');
-    const shell = makeShell(registry, {
-      from: { branch: '@sublang/playbook/branch/registry' },
-      hostCapabilities: { branch: capability },
-    });
-    const context = stubContext();
-    await shell.init!(stubSession().session);
-    await shell.handleBossTurn(turn('/branch for the reported issue'), context.context);
-
-    expect(context.playerCalls).toEqual([]);
-    expect(capability.repository.runExclusive).not.toHaveBeenCalled();
-    expect(shell.exportSnapshot()).toMatchObject({
-      mode: 'engaged.parked',
-      lastError: {
-        cause: {
-          code: 'repository-entry-failed',
-          evidence: { phase: 'resolve', reason: expect.stringContaining('repository.prepareEntry') },
-        },
-      },
-      effectLedger: emptyPlaybookEffectLedger(),
-    });
-    await shell.dispose?.();
-  });
-
-  it.each(['established', 'root only', 'pre-existing', 'partial failure', 'cancelled', 'coincident failure'] as const)(
-    'reports verified repository setup before settlement for %s',
-    async (scenario) => {
-      const head = 'a'.repeat(40);
-      const worktree = '/current/worktree';
-      const installedRoot = scenario === 'established' || scenario === 'root only';
-      const effects = scenario === 'pre-existing'
-        ? { initialized: false }
-        : { initialized: scenario !== 'root only', worktree, ...(installedRoot ? { emptyRoot: head } : {}) };
-      const abort = new AbortController();
-      const reason = new Error('Interrupted while creating the baseline');
-      const prepareEntry = vi.fn(async (): Promise<RepositoryEntryResult> => {
-        if (installedRoot || scenario === 'pre-existing') {
-          return { status: 'ready', effects, identity: { worktree, gitDir: `${worktree}/.git` }, head };
-        }
-        if (scenario === 'cancelled' || scenario === 'coincident failure') abort.abort(reason);
-        return {
-          status: 'failed', effects,
-          cause: { phase: scenario === 'cancelled' ? 'cancelled' : 'root', reason: 'Missing Git identity' },
-        };
-      });
-      const host = stubSession();
-      let settlement: { error?: unknown; statusCount: number } | undefined;
-      const statusRecords = () => host.statuses.filter(({ data }) =>
-        data !== undefined && Object.hasOwn(data as object, 'repositoryEntry'),
-      );
-      const registry = fakePlaybookEntry('notes', 'notes', async () => {
-        const capability: PlaybookHostConstructionCapabilities = registry.createRuntime.mock.calls[0]![1];
-        await capability.preparePlayerEntry!({ sourceStateId: 'constructor', signal: abort.signal });
-        await capability.preparePlayerEntry!({ sourceStateId: 'Prepare', signal: abort.signal });
-        try {
-          await capability.preparePlayerEntry!({ sourceStateId: 'prepare', signal: abort.signal });
-          settlement = { statusCount: statusRecords().length };
-        } catch (error) {
-          settlement = { error, statusCount: statusRecords().length };
-        }
-        return quiescentResult();
-      });
-      const authoredMap = { prepare: 'new-work' as const };
-      registry.entry.repositoryEntry = authoredMap;
-      const capability = fakeHostCapabilities(registry.entry, 'entry-operation', prepareEntry);
-      const shell = makeShell(registry, {
-        options: { mode: 'configured' },
-        from: { notes: 'file:///fixture/notes.registry.js' },
-        hostCapabilities: { notes: capability },
-      });
-      await shell.init!(host.session);
-      Object.assign(authoredMap, { prepare: 'existing-work', constructor: 'existing-work', Prepare: 'existing-work' });
-      await shell.handleBossTurn(turn('/notes begin'), stubContext().context);
-
-      const [configuredOptions, passedCapability] = registry.createRuntime.mock.calls[0]!;
-      expect(configuredOptions).toEqual({ mode: 'configured' });
-      expect(Object.isFrozen(passedCapability)).toBe(true);
-      expect(passedCapability.authority).toBe(capability.authority);
-      expect(passedCapability.repository).toBe(capability.repository);
-      expect(passedCapability.effectLedger).toBe(capability.effectLedger);
-      expect(prepareEntry).toHaveBeenCalledExactlyOnceWith('new-work', abort.signal);
-      expect(prepareEntry.mock.contexts[0]).toBe(capability.repository);
-      expect(settlement?.statusCount).toBe(scenario === 'pre-existing' ? 0 : 1);
-      if (scenario === 'cancelled') {
-        expect(settlement?.error).toBe(reason);
-      } else if (scenario === 'partial failure' || scenario === 'coincident failure') {
-        expect(normalizeError(settlement?.error).cause).toEqual({
-          code: 'repository-entry-failed',
-          evidence: { phase: 'root', reason: 'Missing Git identity' },
-        });
-        expect(settlement?.error).not.toBe(reason);
-      } else expect(settlement?.error).toBeUndefined();
-      if (scenario === 'pre-existing') {
-        expect(statusRecords()).toEqual([]);
-      } else {
-        expect(statusRecords()).toEqual([{
-          message: expect.any(String), data: { repositoryEntry: effects },
-        }]);
-        const message = statusRecords()[0]!.message;
-        if (effects.initialized) expect(message).toContain(`Initialized Git in ${worktree}`);
-        else expect(message).not.toContain('Initialized Git');
-        if (installedRoot) expect(message).toContain(`The host created empty baseline commit ${head}`);
-        else expect(message).not.toContain('baseline commit');
-      }
-      expect(capability.effectLedger.writeAhead).not.toHaveBeenCalled();
-      await shell.dispose?.();
-    },
-  );
-});
 
 describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () => {
   // These loader cases supply a synthetic two-role registry, not packaged CODE.
@@ -7501,11 +4164,10 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
   async function initWith(
     options: unknown,
     loadModule: (specifier: string) => Promise<unknown>,
-    hostCapabilities?: PlaybookCaptainDeps['hostCapabilities'],
   ): Promise<void> {
     const shell = createPlaybookCaptainShell(
       withSessionAgents(options as Record<string, unknown>),
-      { loadModule, hostCapabilities },
+      { loadModule, cwd: SESSION_CWD },
     );
     await shell.init!(namespacedSession().session);
   }
@@ -7532,16 +4194,12 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
       sessionAgents,
       captainAdapter: 'claude',
     };
-    const hostCapabilities = fakeHostCapabilities(
-      registry.entry,
-      'namespaced-code-runtime-lease',
-    );
     const shell = createPlaybookCaptainShell(options, {
+      cwd: SESSION_CWD,
       loadModule: async (specifier) => {
         if (specifier === CODE_FROM) return { default: registry.entry };
         throw new Error(`no module ${specifier}`);
       },
-      hostCapabilities: { code: hostCapabilities },
     });
     const session = namespacedSession();
     const context = stubContext();
@@ -7553,10 +4211,7 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
     expect(registry.validateOptions).toHaveBeenCalledWith({
       committer: 'reviewer',
     });
-    expect(registry.createRuntime).toHaveBeenCalledWith(
-      { committer: 'reviewer' },
-      hostCapabilities,
-    );
+    expect(registry.createRuntime).toHaveBeenCalledWith({ committer: 'reviewer' });
     expect(registry.runtimes[0]?.inputs.map((i) => i.text)).toEqual([
       'do the task',
     ]);
@@ -7605,13 +4260,6 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
           },
         },
         loader,
-        {
-          code: fakeHostCapabilities(code.entry, 'duplicate-command-code'),
-          code2: fakeHostCapabilities(
-            code2.entry,
-            'duplicate-command-code2',
-          ),
-        },
       ),
     ).rejects.toThrow(/reserved internal Captain command/);
     await expect(
@@ -7623,13 +4271,6 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
           },
         },
         loader,
-        {
-          code: fakeHostCapabilities(code.entry, 'duplicate-command-code'),
-          code2: fakeHostCapabilities(
-            code2.entry,
-            'duplicate-command-code2',
-          ),
-        },
       ),
     ).rejects.toThrow(/duplicate effective command/);
 
@@ -7700,9 +4341,7 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
     for (const [_label, value, diagnostic] of exactRoleCases) {
       const config = value as Record<string, unknown>;
       await expect(
-        initWith(config, loader, {
-          code: fakeHostCapabilities(code.entry, `role-case-${_label}`),
-        }),
+        initWith(config, loader),
       ).rejects.toThrow(diagnostic);
     }
     const withoutAgents = createPlaybookCaptainShell(
@@ -7711,7 +4350,7 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
           code: { from: 'mod://code', roles: codeRoles, options: {} },
         },
       },
-      { loadModule: loader },
+      { loadModule: loader, cwd: SESSION_CWD },
     );
     await expect(withoutAgents.init!(namespacedSession().session)).rejects.toThrow(
       /sessionAgents/,
@@ -7736,7 +4375,6 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
             playbooks: { code: { from: CODE_FROM, roles, options: {} } },
           },
           async () => ({ default: code.entry }),
-          { code: fakeHostCapabilities(code.entry, `retired-${field}-${target}`) },
         )).rejects.toThrow('not a supported effort selection');
       }
     }
@@ -7755,12 +4393,7 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
       },
       {
         loadModule: async () => ({ default: registry.entry }),
-        hostCapabilities: {
-          code: fakeHostCapabilities(
-            registry.entry,
-            'visibility-rejection-lease',
-          ),
-        },
+        cwd: SESSION_CWD,
       },
     );
     const session = namespacedSession();
@@ -8627,190 +5260,6 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
     );
   });
 
-  it('does not translate an unresolved-effect child or resume its parent', async () => {
-    const order: string[] = [];
-    let childStart:
-      | Awaited<ReturnType<PlaybookPorts['callPlaybook']>>
-      | undefined;
-    const code = fakeCodeEntry(
-      async (runtime, runtimeTurn) => {
-        if (!runtime.ports) throw new Error('runtime ports missing');
-        childStart = await runtime.ports.callPlaybook(
-          {
-            callId: 'code:docs:unresolved-effect',
-            playbookId: 'docs',
-            text: 'begin uncertain documentation',
-          },
-          runtimeTurn.signal,
-        );
-        if (childStart.state !== 'suspended') {
-          throw new Error('expected unresolved child to suspend');
-        }
-        return suspendedResult({
-          callId: 'code:docs:unresolved-effect',
-          playbookId: 'docs',
-          childSessionId: childStart.childSessionId,
-        });
-      },
-      async () => {
-        order.push('parent.dispose');
-      },
-      undefined,
-      async () => {
-        throw new Error('unresolved-effect child must not resume its parent');
-      },
-    );
-    const unresolved = unresolvedEffectResult('documentationEffectUnknown');
-    const docs = fakePlaybookEntry(
-      'docs',
-      'docs',
-      async () => unresolved,
-      async () => {
-        order.push('child.dispose');
-      },
-    );
-    const authoritativeLedger = unresolvedEffectTestLedger(
-      'docs',
-      CHILD_ID,
-    );
-    const createDocsRuntime = docs.entry.createRuntime as unknown as
-      PlaybookCaptainRegistryEntryV3['createRuntime'];
-    const applied: Parameters<NonNullable<PlaybookRuntime['apply']>>[0][] = [];
-    docs.entry.createRuntime = ((options, hostCapabilities) => {
-      const runtime = createDocsRuntime(
-        options,
-        hostCapabilities,
-      ) as FakeRuntime;
-      runtime.unresolvedEffectEnvelopes = () => [
-        {
-          kind: 'boundary',
-          boundaryId: UNRESOLVED_EFFECT_BOUNDARY_ID,
-        },
-      ];
-      runtime.describe = () => ({
-        state: unresolved.state,
-        pendingQuestions: [],
-        actions: [
-          {
-            id: 'reconcile:unresolved-effect',
-            label: 'Retry unresolved effect reconciliation',
-            standing: 'ready',
-          },
-          {
-            id: 'abandon:unresolved-effect',
-            label: 'Abandon unresolved workflow attempt',
-            standing: 'ready',
-          },
-        ],
-      });
-      runtime.apply = async (input) => {
-        order.push('apply');
-        applied.push(input);
-        return { disposition: 'executed', run: unresolved };
-      };
-      return runtime;
-    }) as typeof docs.entry.createRuntime;
-    const docsCapabilityBase = fakeHostCapabilities(
-      docs.entry,
-      'unresolved-child-lease',
-    );
-    const docsCapabilities: PlaybookHostConstructionCapabilities = {
-      ...docsCapabilityBase,
-      effectLedger: {
-        snapshot: () => authoritativeLedger,
-        writeAhead: async () => authoritativeLedger,
-      },
-    };
-    const codeCapabilityBase = fakeHostCapabilities(
-      code.entry,
-      'unresolved-parent-lease',
-    );
-    const codeCapabilities: PlaybookHostConstructionCapabilities = {
-      ...codeCapabilityBase,
-      effectLedger: {
-        snapshot: () => authoritativeLedger,
-        writeAhead: async () => authoritativeLedger,
-      },
-    };
-    const begin = vi.fn(async () => {
-      order.push('begin');
-    });
-    const complete = vi.fn(async () => {
-      order.push('complete');
-    });
-    const shell = makeShell([code, docs], {
-      sessionIds: [ROOT_ID, CHILD_ID],
-      hostCapabilities: {
-        code: codeCapabilities,
-        docs: docsCapabilities,
-      },
-      unresolvedEffectSettlement: { begin, complete },
-    });
-    const session = stubSession();
-
-    await shell.init!(session.session);
-    await shell.handleBossTurn(
-      turn('/code coordinate uncertain docs'),
-      stubContext().context,
-    );
-    const abandonment = stubContext([
-      captainJson({
-        action: 'runtime',
-        actionId: 'abandon:unresolved-effect',
-      }),
-      () => {
-        order.push('present');
-        return {
-          status: 'ok',
-          turnId: 2,
-          finalText: 'The unresolved child has no authored completion.',
-        };
-      },
-    ]);
-    await shell.handleBossTurn(
-      turn('abandon the unresolved child', 2),
-      abandonment.context,
-    );
-
-    expect(childStart).toEqual({
-      state: 'suspended',
-      childSessionId: CHILD_ID,
-    });
-    expect(applied).toHaveLength(1);
-    expect(applied[0]?.actionId).toBe('abandon:unresolved-effect');
-    expect(code.runtimes[0]?.resumes).toEqual([]);
-    expect(code.runtimes[0]?.disposeCount).toBe(1);
-    expect(docs.runtimes[0]?.disposeCount).toBe(1);
-    expect(order).toEqual([
-      'apply',
-      'begin',
-      'child.dispose',
-      'parent.dispose',
-      'complete',
-      'present',
-    ]);
-    const expectedSettlement = {
-      rootPlaybookId: 'code',
-      unresolvedEffects: unresolvedEffectTestProjection(),
-    };
-    expect(begin).toHaveBeenCalledWith(expectedSettlement);
-    expect(complete).toHaveBeenCalledWith(expectedSettlement);
-    expect(shell.exportSettlement()).toMatchObject({
-      snapshot: { mode: 'chat' },
-      retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-      unresolvedEffects: unresolvedEffectTestProjection(),
-    });
-    const publicEvidence = JSON.stringify({
-      statuses: session.statuses,
-      summary: turnSummaryCalls(abandonment).map(({ prompt }) => prompt),
-      telemetry: telemetryWithTopic(session, 'playbook.captain.fsm.state'),
-    });
-    expect(publicEvidence).not.toContain('/docs completed');
-    expect(publicEvidence).not.toContain('◇ /docs returned to /code');
-    expect(publicEvidence).not.toContain('"event":"final"');
-
-    await shell.dispose?.();
-  });
 
   it.each([
     {
@@ -9590,10 +6039,10 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
     );
     const createChild = docs.entry.createRuntime;
     let factoryAttempt = 0;
-    docs.entry.createRuntime = (options, hostCapabilities) => {
+    docs.entry.createRuntime = (options) => {
       factoryAttempt += 1;
       if (factoryAttempt === 1) throw new Error('child factory failed');
-      return createChild(options, hostCapabilities);
+      return createChild(options);
     };
     const shell = makeShell([code, docs], {
       sessionIds: [ROOT_ID, CHILD_ID, LEAF_ID],
@@ -9838,48 +6287,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     { id: 'review-reviewer', adapter: 'codex' },
   ];
 
-  it('restores a repository entry failure recorded by the parked runtime', async () => {
-    const lastError = {
-      name: 'Error',
-      message: 'Repository entry failed.',
-      cause: {
-        code: 'repository-entry-failed',
-        evidence: { phase: 'root', reason: 'Git could not create the first commit.' },
-      },
-    } as const;
-    const code = fakeCodeEntry(async (runtime) => {
-      const state = playbookState('failed');
-      runtime.snapshot = runtimeSnapshot('code', state, { turn: 1 });
-      await runtime.ports!.emitTelemetry(stateTelemetry('failed', { lastError }));
-      return { outcome: 'failed', state, error: lastError };
-    });
-    const source = makeShell(code);
-    await source.init!(stubSession(roster).session);
-    await source.handleBossTurn(turn('/code implement it'), stubContext().context);
-    const snapshot = source.exportSnapshot();
-    expect(snapshot).toMatchObject({ mode: 'engaged.parked', lastError });
-    await source.dispose?.();
-
-    const saved = JSON.parse(
-      JSON.stringify(snapshot),
-    ) as PlaybookCaptainShellSnapshot;
-    expect(() =>
-      assertPlaybookCaptainShellSnapshot({
-        ...saved,
-        lastError: {
-          ...lastError,
-          cause: {
-            ...lastError.cause,
-            evidence: { ...lastError.cause.evidence, phase: 'cancelled' },
-          },
-        },
-      }),
-    ).toThrow(/evidence\.phase/);
-    const restored = makeShell(fakeCodeEntry());
-    await restored.restore(stubSession(roster).session, saved);
-    expect(restored.exportSnapshot()).toMatchObject({ mode: 'engaged.parked', lastError });
-    await restored.dispose?.();
-  });
 
   it('exports parked, unfinished-terminal, and clean-terminal retention decisions with the shell snapshot', async () => {
     let invocation = 0;
@@ -9998,7 +6405,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
             runtime.describe = () => {
               throw new Error('description unavailable');
             };
-            runtime.unresolvedEffectEnvelopes = () => [];
           } else if (description === 'mismatched') {
             runtime.describe = () => ({
               state: playbookState('differentState'),
@@ -10050,8 +6456,8 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         },
       );
       const createRuntime = code.entry.createRuntime;
-      code.entry.createRuntime = (options, hostCapabilities) => {
-        const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+      code.entry.createRuntime = (options) => {
+        const runtime = createRuntime(options) as FakeRuntime;
         if (capability === 'marker-only') {
           runtime.retainedGenerationMetadata = Object.freeze({
             unfinishedFinalStateIds: Object.freeze([]),
@@ -10803,19 +7209,15 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       key: 'pr/pr', meaning: 'Pull request merged', complete: true,
       identifiers: [{ name: 'pullRequest', value: '12' }, { name: 'publishedHead', value: 'a'.repeat(40) }],
     };
-    const made = { oid: 'b'.repeat(40), standing: 'made', branch: 'delivery' };
-    const alreadyAt = { oid: made.oid, standing: 'already-at', branch: 'delivery' };
-    const gained = { oid: 'a'.repeat(64), standing: 'gained' };
     const delivery = {
       rootSessionId: replacedRootId,
       command: '/Ship_2',
       complete: true,
       milestones: [partial, complete],
-      commits: [made, alreadyAt, gained],
     };
     const target = {
       rootSessionId: ROOT_ID, command: '/code', complete: false,
-      milestones: [partial], commits: [],
+      milestones: [partial],
     };
 
     async function snapshotWithOutcomes(
@@ -10840,14 +7242,13 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         { turnId: 2, kind: 'outcome', payload: { delivery } },
         { turnId: 2, kind: 'outcome', payload: { delivery: target, facts: ['The target stopped.'] } },
         { turnId: 3, kind: 'boss', payload: 'retry' },
-        { turnId: 3, kind: 'outcome', payload: { delivery: { ...target, milestones: [], commits: [made] } } },
+        { turnId: 3, kind: 'outcome', payload: { delivery: { ...target } } },
       );
       const replay = assertPlaybookCaptainShellSnapshot(snapshot);
       expect(replay.journal).toEqual(snapshot.journal);
       const stop = replay.journal.at(-4)!.payload as { delivery: typeof delivery };
       expect(stop.delivery).not.toBe(delivery);
       expect(Object.isFrozen(stop.delivery.milestones[1]!.identifiers[0])).toBe(true);
-      expect(Object.isFrozen(stop.delivery.commits[0])).toBe(true);
 
       const shell = makeShell([fakeCodeEntry(), fakePlaybookEntry('review', 'review')]);
       await shell.restore(stubSession(roster).session, snapshot);
@@ -10874,17 +7275,12 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         ]),
         [{ ...delivery, complete: false }, /complete.*milestone completeness/],
         [{ ...delivery, milestones: [partial] }, /complete.*milestone completeness/],
-        [{ ...target, milestones: [] }, /at least one milestone or commit/],
+        [{ ...target, milestones: [] }, /at least one milestone/],
         [{ ...delivery, milestones: null }, /milestones must be an array/],
         [{ ...delivery, milestones: [partial, partial] }, /milestones.*unique keys/],
         [{ ...delivery, milestones: [{ ...partial, key: 'unqualified' }] }, /canonical published milestone key/],
         [{ ...delivery, milestones: [{ ...partial, identifiers: [] }] }, /identifiers.*nonempty/],
-        [{ ...delivery, commits: null }, /commits must be an array/],
-        [{ ...delivery, commits: [made, { branch: made.branch, standing: made.standing, oid: made.oid }] }, /duplicates an earlier commit/],
-        [{ ...delivery, commits: [{ ...made, oid: made.oid.slice(0, 7) }] }, /oid.*Git OID/],
-        [{ ...delivery, commits: [{ ...made, standing: 'moved' }] }, /standing.*not supported/],
-        [{ ...delivery, commits: [{ ...made, branch: ' ' }] }, /branch.*non-empty string/],
-        [{ ...delivery, commits: [{ ...made, source: 'unknown' }] }, /unknown field "source"/],
+        [{ ...delivery, commits: [] }, /unknown field "commits"/],
       ];
       for (const [projection, error] of malformed) {
         const seq = snapshot.journal.length;
@@ -10900,7 +7296,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         { turnId: 2, kind: 'boss', payload: '/code continue' },
         { turnId: 2, kind: 'outcome', payload: { delivery } },
         { turnId: 2, kind: 'outcome', payload: { delivery: target } },
-        { turnId: 2, kind: 'outcome', payload: { delivery: { ...delivery, commits: [] } } },
+        { turnId: 2, kind: 'outcome', payload: { delivery } },
       );
       const loadModule = vi.fn();
       const shell = makeShell([fakeCodeEntry(), fakePlaybookEntry('review', 'review')], { loadModule });
@@ -11133,12 +7529,12 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     await source.init!(sourceSession.session);
     const unopenedSnapshot = source.exportSnapshot()!;
     expect(unopenedSnapshot).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       mode: 'chat',
       captain: {
         sessionId: SESSION_CAPTAIN_ID,
         conversation: { kind: 'unopened' },
-        runtime: { schemaVersion: 4, sequences: { turn: 0 } },
+        runtime: { schemaVersion: 5, sequences: { turn: 0 } },
       },
       issuedSessionIds: [SESSION_CAPTAIN_ID],
       sequences: { turn: 0, journal: 0 },
@@ -11175,12 +7571,12 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
     const snapshot = source.exportSnapshot();
     expect(snapshot).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       mode: 'chat',
       captain: {
         conversation: { kind: 'pinned', token: 'conversation-1' },
         runtime: {
-          schemaVersion: 4,
+          schemaVersion: 5,
           sequences: { turn: 1 },
           state: { tags: expect.arrayContaining(['playbook.parked']) },
         },
@@ -11221,6 +7617,24 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     await restored.dispose?.();
   });
 
+  it('refuses a saved run whose player changed its adapter before any runtime is built', async () => {
+    const code = fakePlaybookEntry('code', 'code', async (runtime) => {
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'));
+    });
+    const shell = makeShell(code);
+    await shell.init!(stubSession(roster).session);
+    await shell.handleBossTurn(turn('/code start'), stubContext().context);
+    const snapshot = structuredClone(shell.exportSnapshot()!) as any;
+    await shell.dispose?.();
+    expect(snapshot.frames).toHaveLength(1);
+    expect(snapshot.playerSessions['code-coder'].adapter).toBe('claude');
+    snapshot.playerSessions['code-coder'].adapter = 'codex';
+    const built = code.createRuntime.mock.calls.length;
+    await expect(makeShell(code).restore(stubSession(roster).session, snapshot))
+      .rejects.toThrow('player "code-coder" is incompatible with current config');
+    expect(code.createRuntime).toHaveBeenCalledTimes(built);
+  });
+
   it('restores needsSeeding chat through the journal recap rather than a stale token', async () => {
     const source = makeShell(fakeCodeEntry());
     await source.init!(stubSession(roster).session);
@@ -11238,7 +7652,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       mode: 'chat',
       captain: {
         conversation: { kind: 'needsSeeding' },
-        runtime: { schemaVersion: 4, sequences: { turn: 1 } },
+        runtime: { schemaVersion: 5, sequences: { turn: 1 } },
       },
       sequences: { turn: 1 },
     });
@@ -11796,103 +8210,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       asker: { kind: 'role' as const, roleId: 'coder' },
       question: 'Which target?',
     };
-    const observation = {
-      worktree: '/current/worktree',
-      gitDir: '/current/worktree/.git',
-      head: 'a'.repeat(40),
-      projection: {},
-      projectionDigest:
-        'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-    };
-    const operationId = '43000000-0000-4000-8000-000000000003';
-    const firstBoundary = {
-      sequence: 1,
-      boundaryId: '41000000-0000-4000-8000-000000000001',
-      attemptId: '42000000-0000-4000-8000-000000000002',
-      attemptNumber: 1,
-      playbookId: 'code',
-      runtimeSessionId: ROOT_ID,
-      turnId: 1,
-      callId: 'code:coder:1',
-      roleId: 'coder',
-      sourceStateId: 'code.coder',
-      sourceOutcomeSchema: { needsBossReply: {}, committed: {} },
-      dispositions: ['deferred', 'one-descendant-commit'],
-      canonicalWorktree: {
-        worktree: observation.worktree,
-        gitDir: observation.gitDir,
-      },
-      baseline: observation,
-      after: observation,
-      physicalReceipt: {
-        classification: 'unchanged',
-        baseline: observation,
-        after: observation,
-      },
-      finalText: pendingQuestion.question,
-      semanticCandidate: {
-        guard: 'needsBossReply',
-        question: pendingQuestion.question,
-      },
-      correctionBudget: { limit: 1, spent: false },
-      logicalOperationId: operationId,
-    };
-    const boundLedger = assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [firstBoundary],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId,
-          playbookId: 'code',
-          runtimeSessionId: ROOT_ID,
-          boundaryIds: [firstBoundary.boundaryId],
-          originalBaseline: observation,
-          checkpoint: observation,
-          pendingQuestion,
-          playerContinuation: { v: 1, playerId: 'code-coder' },
-          checkpointRestorationEligible: false,
-        },
-      ],
-    });
-    const completedLedger = assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        firstBoundary,
-        {
-          ...firstBoundary,
-          sequence: 2,
-          boundaryId: '44000000-0000-4000-8000-000000000004',
-          attemptId: '45000000-0000-4000-8000-000000000005',
-          turnId: 3,
-          callId: 'code:coder:2',
-          finalText: 'Implemented.',
-          semanticCandidate: { guard: 'committed' },
-        },
-      ],
-      logicalOperations: [
-        {
-          sequence: 1,
-          operationId,
-          playbookId: 'code',
-          runtimeSessionId: ROOT_ID,
-          boundaryIds: [
-            firstBoundary.boundaryId,
-            '44000000-0000-4000-8000-000000000004',
-          ],
-          originalBaseline: observation,
-          checkpointRestorationEligible: false,
-          logicalReceipt: {
-            classification: 'unchanged',
-            baseline: observation,
-            after: observation,
-          },
-        },
-      ],
-    });
-    let sourceLedger = emptyPlaybookEffectLedger();
     let runtimeOwnedSnapshot: PlaybookRuntimeSnapshot | undefined;
     const sourceCode = fakeCodeEntry(async (runtime, runtimeTurn) => {
       await callPlayerAndCommit(
@@ -11902,7 +8219,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         runtimeTurn.signal,
         false,
       );
-      sourceLedger = boundLedger;
       runtimeOwnedSnapshot = runtimeSnapshot(
         'code',
         playbookState('awaitBossReply'),
@@ -11910,7 +8226,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
           turn: 1,
           roleResumeTokens: { coder: 'coder-root-token' },
           pendingBossQuestions: [pendingQuestion],
-          effectLedger: sourceLedger,
         },
       );
       runtime.snapshot = runtimeOwnedSnapshot;
@@ -11922,21 +8237,8 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       );
       return quiescentResult('awaitBossReply');
     });
-    const sourceCapabilityBase = fakeHostCapabilities(
-      sourceCode.entry,
-      'source-lease-authority',
-    );
-    const sourceCapabilities: PlaybookHostConstructionCapabilities =
-      Object.freeze({
-        ...sourceCapabilityBase,
-        effectLedger: Object.freeze({
-          snapshot: vi.fn(() => sourceLedger),
-          writeAhead: vi.fn(async () => sourceLedger),
-        }),
-      });
     const source = makeShell(sourceCode, {
       sessionIds: [ROOT_ID],
-      hostCapabilities: { code: sourceCapabilities },
     });
     await source.init!(stubSession(roster).session);
     const sourceContext = stubContext([
@@ -11953,7 +8255,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     const snapshot = source.exportSnapshot();
     expect(snapshot).toMatchObject({
       mode: 'engaged.parked',
-      effectLedger: boundLedger,
       playerSessions: {
         'code-coder': expect.objectContaining({
           resumeToken: 'coder-root-token',
@@ -11966,7 +8267,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
           playbookId: 'code',
           sessionId: ROOT_ID,
           depth: 0,
-          runtime: { effectLedger: boundLedger },
         },
       ],
     });
@@ -11986,14 +8286,10 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     });
 
     let restoredToken: string | false | undefined;
-    let targetLedger = boundLedger;
     let targetInvocation = 0;
     const targetCode = fakeCodeEntry(async (runtime, runtimeTurn) => {
       targetInvocation += 1;
       restoredToken = runtime.session?.playerSessions?.select('coder');
-      expect(
-        targetLedger.logicalOperations[0]?.playerContinuation,
-      ).toEqual({ v: 1, playerId: 'code-coder' });
       if (targetInvocation === 1) {
         runtime.snapshot = runtimeSnapshot(
           'code',
@@ -12002,7 +8298,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
             turn: 2,
             roleResumeTokens: { coder: 'coder-root-token' },
             pendingBossQuestions: [pendingQuestion],
-            effectLedger: targetLedger,
           },
         );
         await runtime.ports?.emitTelemetry(
@@ -12019,32 +8314,17 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         runtimeTurn.signal,
         restoredToken ?? false,
       );
-      targetLedger = completedLedger;
       runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), {
         turn: 3,
         roleResumeTokens:
           runtime.session?.playerSessions?.snapshot() ?? {},
-        effectLedger: targetLedger,
       });
       await runtime.ports?.emitTelemetry(
         stateTelemetry('ready', { pendingBossQuestions: [] }),
       );
       return quiescentResult('ready');
     });
-    const targetCapabilityBase = fakeHostCapabilities(
-      targetCode.entry,
-      'target-lease-authority',
-    );
-    const targetCapabilities: PlaybookHostConstructionCapabilities =
-      Object.freeze({
-        ...targetCapabilityBase,
-        effectLedger: Object.freeze({
-          snapshot: vi.fn(() => targetLedger),
-          writeAhead: vi.fn(async () => targetLedger),
-        }),
-      });
     const target = makeShell(targetCode, {
-      hostCapabilities: { code: targetCapabilities },
     });
     const targetSession = stubSession(roster);
     await target.restore(
@@ -12054,18 +8334,9 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     expect(targetSession.statuses).toEqual([]);
     expect(targetSession.telemetry).toEqual([]);
     expect(targetCode.runtimes[0]?.restoreCount).toBe(1);
-    expect(sourceCode.createRuntime).toHaveBeenCalledWith(
-      {},
-      sourceCapabilities,
-    );
-    expect(targetCode.createRuntime).toHaveBeenCalledWith(
-      {},
-      targetCapabilities,
-    );
+    expect(sourceCode.createRuntime).toHaveBeenCalledWith({});
+    expect(targetCode.createRuntime).toHaveBeenCalledWith({});
     expect(target.exportSnapshot()).toEqual(snapshot);
-    expect(JSON.stringify(snapshot)).not.toMatch(
-      /source-lease-authority|target-lease-authority/,
-    );
 
     const invalidContext = stubContext([
       { status: 'ok', turnId: 2, finalText: 'Still waiting.' },
@@ -12076,9 +8347,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     );
     expect(invalidContext.playerCalls).toEqual([]);
     expect(target.exportSnapshot()).toMatchObject({
-      effectLedger: boundLedger,
       pendingBossQuestions: [pendingQuestion],
-      frames: [{ runtime: { effectLedger: boundLedger } }],
     });
 
     const validContext = stubContext([
@@ -12097,9 +8366,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     ]);
     expect(targetCode.runtimes[0]?.inputs).toHaveLength(2);
     expect(target.exportSnapshot()).toMatchObject({
-      effectLedger: completedLedger,
       pendingBossQuestions: [],
-      frames: [{ runtime: { effectLedger: completedLedger } }],
     });
 
     await source.dispose?.();
@@ -12700,20 +8967,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
   it('restores a nested parked edge with shared tokens and resumes its original parent once', async () => {
     const callId = 'code:review:1';
-    const reviewEntry = { nestedPreparation: 'existing-work' } as Record<
-      string,
-      'new-work' | 'existing-work'
-    >;
-    const preparedHead = 'c'.repeat(40);
-    const worktree = '/current/worktree';
-    const prepareResult: RepositoryEntryResult = {
-      status: 'ready',
-      effects: { initialized: false },
-      identity: { worktree, gitDir: `${worktree}/.git` },
-      head: preparedHead,
-    };
-    const sourcePrepareEntry = vi.fn(async () => prepareResult);
-    const targetPrepareEntry = vi.fn(async () => prepareResult);
     const from = { review: 'file:///fixture/review.registry.js' };
     const waiting = playbookState('waitingForReview', {
       tags: ['playbook.suspended'],
@@ -12738,8 +8991,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       'review',
       'review',
       async (runtime, runtimeTurn) => {
-        const capability: PlaybookHostConstructionCapabilities = sourceReview.createRuntime.mock.calls[0]![1];
-        await capability.preparePlayerEntry!({ sourceStateId: 'nestedPreparation', signal: runtimeTurn.signal });
         await callPlayerAndCommit(
           runtime,
           'reviewer',
@@ -12750,18 +9001,11 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         return quiescentResult('ready');
       },
     );
-    sourceReview.entry.repositoryEntry = reviewEntry;
-    const sourceReviewCapability = fakeHostCapabilities(sourceReview.entry, 'source-review-entry', sourcePrepareEntry);
     const source = makeShell([sourceCode, sourceReview], {
       sessionIds: [ROOT_ID, CHILD_ID],
       from,
-      hostCapabilities: {
-        code: fakeHostCapabilities(sourceCode.entry, 'source-code'),
-        review: sourceReviewCapability,
-      },
     });
     await source.init!(stubSession(roster).session);
-    reviewEntry.nestedPreparation = 'new-work';
     const nestedContext = stubContext([
         { status: 'ok', turnId: 1, finalText: 'Review is waiting.' },
       ]);
@@ -12773,7 +9017,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       resumeToken: 'shared-reviewer-token',
     });
     await source.handleBossTurn(turn('/code inspect it'), nestedContext.context);
-    expect(sourcePrepareEntry).toHaveBeenCalledExactlyOnceWith('existing-work', expect.any(AbortSignal));
+    expect([sourceCode, sourceReview].map(({ runtimes }) => runtimes[0]?.session?.cwd)).toEqual([SESSION_CWD, SESSION_CWD]);
     const projected = { reviewer: 'shared-reviewer-token' };
     sourceCode.runtimes[0]!.snapshot = runtimeSnapshot('code', waiting, {
       turn: 1,
@@ -12793,7 +9037,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       { turn: 1, roleResumeTokens: projected },
     );
     const snapshot = source.exportSnapshot();
-    expect(JSON.stringify(snapshot)).not.toContain('nestedPreparation');
     expect(snapshot).toMatchObject({
       mode: 'engaged.parked',
       playerSessions: {
@@ -12824,20 +9067,12 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     const targetReview = fakePlaybookEntry(
       'review',
       'review',
-      async (_runtime, { signal }) => {
-        const capability: PlaybookHostConstructionCapabilities = targetReview.createRuntime.mock.calls[0]![1];
-        await capability.preparePlayerEntry!({ sourceStateId: 'nestedPreparation', signal });
-        return terminalResult('done', { approved: true });
-      },
+      async () => terminalResult('done', { approved: true }),
     );
-    targetReview.entry.repositoryEntry = reviewEntry;
-    const targetReviewCapability = fakeHostCapabilities(targetReview.entry, 'target-review-entry', targetPrepareEntry);
+    // Another process may restore the run for another folder.
     const target = makeShell([targetCode, targetReview], {
       from,
-      hostCapabilities: {
-        code: fakeHostCapabilities(targetCode.entry, 'target-code'),
-        review: targetReviewCapability,
-      },
+      cwd: '/moved/folder',
     });
     const targetSession = stubSession(roster);
     await target.restore(
@@ -12848,8 +9083,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     expect(targetSession.telemetry).toEqual([]);
     expect(targetCode.runtimes[0]?.restoreCount).toBe(1);
     expect(targetReview.runtimes[0]?.restoreCount).toBe(1);
-    expect(targetPrepareEntry).not.toHaveBeenCalled();
-    reviewEntry.nestedPreparation = 'existing-work';
+    expect([targetCode, targetReview].map(({ runtimes }) => runtimes[0]?.session?.cwd)).toEqual(['/moved/folder', '/moved/folder']);
 
     await target.handleBossTurn(
       turn('/review finish', 2),
@@ -12857,8 +9091,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         { status: 'ok', turnId: 2, finalText: 'Review returned.' },
       ]).context,
     );
-    expect(targetPrepareEntry).toHaveBeenCalledExactlyOnceWith('new-work', expect.any(AbortSignal));
-    expect(targetReview.createRuntime.mock.calls[0]?.[1].repository).toBe(targetReviewCapability.repository);
     expect(targetReview.runtimes[0]?.inputs).toHaveLength(1);
     expect(targetCode.runtimes[0]?.resumes).toHaveLength(1);
     expect(targetCode.runtimes[0]?.resumes[0]?.callId).toBe(callId);
@@ -12971,12 +9203,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     };
     const mismatchedTargetCode = fakeCodeEntry();
     const mismatchedTarget = makeShell(mismatchedTargetCode, {
-      hostCapabilities: {
-        code: fakeHostCapabilities(
-          mismatchedTargetCode.entry,
-          'mismatched-token-restore-lease',
-        ),
-      },
     });
     await expect(
       mismatchedTarget.restore(stubSession(roster).session, mismatchedTokens),
@@ -12984,9 +9210,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     expect(mismatchedTargetCode.createRuntime).not.toHaveBeenCalled();
 
     const target = makeShell(targetCode, {
-      hostCapabilities: {
-        code: fakeHostCapabilities(targetCode.entry, 'gated-restore-lease'),
-      },
     });
     const gatedSession = stubSession(roster);
     await expect(target.restore(gatedSession.session, valid)).rejects.toThrow(
@@ -12998,12 +9221,6 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
     const successfulTargetCode = fakeCodeEntry();
     const successfulTarget = makeShell(successfulTargetCode, {
-      hostCapabilities: {
-        code: fakeHostCapabilities(
-          successfulTargetCode.entry,
-          'successful-restore-lease',
-        ),
-      },
     });
     const successfulSession = stubSession(roster);
     await successfulTarget.restore(successfulSession.session, valid);
@@ -13131,7 +9348,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       });
       const host = stubSession(roster);
       await expect(shell.restore(host.session, snapshot)).rejects.toThrow(
-        /changed snapshot field/,
+        /changed its snapshot/,
       );
       expect(host.statuses).toEqual([]);
       expect(host.telemetry).toEqual([]);
@@ -13142,54 +9359,56 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
   });
 
   it('rejects changed recovery checkpoints and existing or reconstructed calls before opening the gate', async () => {
-    // Let packaged CODE capture its actual invocation before repository-entry
-    // admission fails. No provider or hand-written machine snapshot is needed.
-    const sourceCode = fakeCodeEntry();
-    sourceCode.entry = codePlaybookRegistryEntry;
-    const source = makeShell(sourceCode, { sessionIds: [ROOT_ID] });
-    const started = stubContext();
-    let snapshot: PlaybookCaptainShellSnapshot;
-    try {
-      await source.init!(stubSession(roster).session);
-      await source.handleBossTurn(turn('/code implement the change'), started.context);
-      snapshot = source.exportSnapshot()!;
-      expect(snapshot).toMatchObject({
-        mode: 'engaged.parked',
-        frames: [{ runtime: { recoveryCheckpoint: { call: { exchanges: 0 } } } }],
-      });
-      expect(started.playerCalls).toEqual([]);
-    } finally {
-      await source.dispose?.();
-    }
-
-    for (const drift of ['absent', 'prompt', 'operation', 'exchanges', 'reconstructed-operation', 'reconstructed-exchanges']) {
+    const nested = await nestedSnapshotFixture();
+    if (nested.mode !== 'engaged.parked') throw new Error('expected frames');
+    const recoveryCheckpoint: PlaybookRecoveryCheckpoint = {
+      id: '97000000-0000-4000-8000-000000000001',
+      stateId: 'code.coder',
+      prompt: 'Implement the change.',
+      machine: { status: 'active', value: 'code.coder', context: {}, children: { call: { src: 'player', snapshot: { input: { role: 'coder' } } } } },
+      call: { operationId: '98000000-0000-4000-8000-000000000001', exchanges: 1 },
+    };
+    const snapshot: PlaybookCaptainShellSnapshot = {
+      ...nested,
+      frames: [{
+        ...nested.frames[0]!,
+        runtime: {
+          ...runtimeSnapshot('code', playbookState('failed'), {
+            turn: 1, roleResumeTokens: { reviewer: 'shared-token' },
+          }),
+          recoveryCheckpoint,
+        },
+      }],
+    };
+    for (const drift of ['absent', 'prompt', 'operation', 'exchanges', 'added-call']) {
       const saved = structuredClone(snapshot);
       if (saved.mode !== 'engaged.parked') throw new Error('expected CODE checkpoint');
-      const checkpoint = saved.frames[0]!.runtime.recoveryCheckpoint!;
-      if (drift.startsWith('reconstructed-')) Reflect.deleteProperty(checkpoint, 'call');
+      if (drift === 'added-call') Reflect.deleteProperty(saved.frames[0]!.runtime.recoveryCheckpoint!, 'call');
       const code = fakeCodeEntry(
         undefined, undefined, undefined, undefined,
-        async (runtime, session, restored) => {
+        async (runtime, _session, restored) => {
           const { recoveryCheckpoint: _checkpoint, ...withoutCheckpoint } = restored;
           if (drift === 'absent') {
             runtime.snapshot = withoutCheckpoint;
             return;
           }
-          const changed = { ...restoredCheckpoint(restored, session.sessionId)! };
-          if (drift === 'prompt') changed.prompt += ' changed after restore';
-          if (drift.endsWith('operation')) {
-            changed.call = { ...changed.call!, operationId: '99000000-0000-4000-8000-000000000001' };
-          }
-          if (drift.endsWith('exchanges')) changed.call = { ...changed.call!, exchanges: 99 };
-          runtime.snapshot = { ...restored, recoveryCheckpoint: changed };
+          runtime.snapshot = {
+            ...restored,
+            recoveryCheckpoint: {
+              ...restored.recoveryCheckpoint!,
+              ...(drift === 'prompt' ? { prompt: 'Changed after restore.' } : {}),
+              ...(drift === 'operation' ? { call: { ...recoveryCheckpoint.call!, operationId: '99000000-0000-4000-8000-000000000001' } } : {}),
+              ...(drift === 'exchanges' ? { call: { ...recoveryCheckpoint.call!, exchanges: 99 } } : {}),
+              ...(drift === 'added-call' ? { call: recoveryCheckpoint.call! } : {}),
+            },
+          };
         },
       );
-      code.entry = { ...codePlaybookRegistryEntry, createRuntime: code.createRuntime };
       const captain = fakeSessionCaptain();
       const shell = makeShell(code, { createCaptainRuntime: captain.createCaptainRuntime });
       const host = stubSession(roster);
       try {
-        await expect(shell.restore(host.session, saved), drift).rejects.toThrow(/changed snapshot field recoveryCheckpoint/);
+        await expect(shell.restore(host.session, saved), drift).rejects.toThrow(/changed its snapshot: recoveryCheckpoint/);
         const blocked = stubContext();
         await expect(shell.handleBossTurn(turn('must remain gated', 2), blocked.context)).rejects.toThrow(/init must be called first|restore must complete/);
         expect(blocked.playerCalls).toEqual([]);
@@ -13228,26 +9447,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
     const mutations: readonly [string, () => unknown][] = [
       ['schema version', () => Object.assign(clone(), { schemaVersion: 9 })],
-      ...[-1, 1.5, null, 999].map((presentedEffectPrefix): [string, () => any] => ['presented prefix', () => {
-        const value = Object.assign(clone(), { presentedEffectPrefix });
-        delete value.reportedEvidence;
-        return value;
-      }]),
-      // CAPTAIN-41: `reportedEvidence` and the legacy prefix never together,
-      // three lists of unique identities its ledger holds, kinds apart.
-      ['presented prefix beside reported evidence', () => Object.assign(clone(), { presentedEffectPrefix: 0 })],
-      ...([
-        null,
-        [],
-        'reported',
-        { boundaries: [], operations: [] },
-        { boundaries: [], operations: [], named: [], extra: [] },
-        { boundaries: {}, operations: [], named: [] },
-        { boundaries: [7], operations: [], named: [] },
-        { boundaries: ['91000000-0000-4000-8000-000000000001'], operations: [], named: [] },
-        { boundaries: [], operations: ['91000000-0000-4000-8000-000000000001'], named: [] },
-        { boundaries: [], operations: [], named: ['91000000-0000-4000-8000-000000000001'] },
-      ] as const).map((reportedEvidence): [string, () => any] => ['reported evidence', () => Object.assign(clone(), { reportedEvidence })]),
+      ['reported evidence', () => Object.assign(clone(), { reportedEvidence: { boundaries: [], operations: [], named: [] } })],
       ['unknown field', () => Object.assign(clone(), { ledger: {} })],
       ['chat with engagement members', () => Object.assign(clone(), { mode: 'chat' })],
       ['conversation/history mismatch', () => {
@@ -13484,10 +9684,8 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         captainAdapter: 'claude',
       },
       {
+        cwd: SESSION_CWD,
         loadModule: async () => imported.promise,
-        hostCapabilities: {
-          code: fakeHostCapabilities(registry.entry, 'restore-claim-lease'),
-        },
       },
     );
     const targetSession = stubSession(roster);
@@ -13597,14 +9795,8 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         captainAdapter: 'claude',
       },
       {
+        cwd: SESSION_CWD,
         loadModule: async (specifier) => modules[specifier],
-        hostCapabilities: {
-          code: fakeHostCapabilities(code.entry, 'historical-code-lease'),
-          review: fakeHostCapabilities(
-            review.entry,
-            'historical-review-lease',
-          ),
-        },
         // Restore allocates nothing. The next root allocation deliberately
         // proposes the removed root's historical UUID and must be rejected.
         createSessionId: () => ROOT_ID,
@@ -13935,8 +10127,6 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
   const TARGET_CHILD_ID = '50000000-0000-4000-8000-000000000002';
   const RETRY_ROOT_ID = '60000000-0000-4000-8000-000000000001';
   const RETRY_CHILD_ID = '60000000-0000-4000-8000-000000000002';
-  const ABSENT_DESCENDANT_ID = '70000000-0000-4000-8000-000000000003';
-  const ORIGINAL_SOURCE_ID = '30000000-0000-4000-8000-000000000004';
   const roster: CaptainSession['players'] = [
     { id: 'code-coder', adapter: 'claude' },
     { id: 'code-reviewer', adapter: 'codex' },
@@ -13945,95 +10135,12 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     coder: 'source-coder',
     reviewer: 'source-reviewer',
   } as const;
-  const retainedObservation = {
-    worktree: '/current/worktree',
-    gitDir: '/current/worktree/.git',
-    head: 'a'.repeat(40),
-    projection: {},
-    projectionDigest:
-      'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  // One incomplete boundary, or a second at the same baseline: two records
-  // that read alike apart from their number (CAPTAIN-69).
-  const incompleteRetainedLedger = (boundaries: 1 | 2 = 1) =>
-    assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 1,
-      boundaries: [
-        {
-          sequence: 1,
-          boundaryId: '81000000-0000-4000-8000-000000000001',
-          attemptId: '82000000-0000-4000-8000-000000000002',
-          attemptNumber: 1,
-          playbookId: 'code',
-          runtimeSessionId: ABSENT_DESCENDANT_ID,
-          turnId: 1,
-          callId: 'code:coder:1',
-          roleId: 'coder',
-          sourceStateId: 'editing',
-          sourceOutcomeSchema: { committed: {} },
-          dispositions: ['one-descendant-commit'],
-          canonicalWorktree: {
-            worktree: retainedObservation.worktree,
-            gitDir: retainedObservation.gitDir,
-          },
-          baseline: retainedObservation,
-          correctionBudget: { limit: 1, spent: false },
-        },
-        ...(boundaries === 1
-          ? []
-          : [
-              {
-                sequence: 2,
-                boundaryId: '81000000-0000-4000-8000-000000000009',
-                attemptId: '82000000-0000-4000-8000-00000000000a',
-                attemptNumber: 1,
-                playbookId: 'code',
-                runtimeSessionId: ABSENT_DESCENDANT_ID,
-                turnId: 1,
-                callId: 'code:coder:2',
-                roleId: 'coder',
-                sourceStateId: 'editing',
-                sourceOutcomeSchema: { committed: {} },
-                dispositions: ['one-descendant-commit'],
-                canonicalWorktree: {
-                  worktree: retainedObservation.worktree,
-                  gitDir: retainedObservation.gitDir,
-                },
-                baseline: retainedObservation,
-                correctionBudget: { limit: 1, spent: false },
-              },
-            ]),
-      ],
-      logicalOperations: [],
-    });
-  const completedRetainedLedger = () => {
-    const incomplete = incompleteRetainedLedger();
-    const boundary = incomplete.boundaries[0]!;
-    return assertPlaybookEffectLedger({
-      ...incomplete,
-      revision: 2,
-      boundaries: [
-        {
-          ...boundary,
-          after: retainedObservation,
-          physicalReceipt: {
-            classification: 'unchanged',
-            baseline: retainedObservation,
-            after: retainedObservation,
-          },
-        },
-      ],
-    });
-  };
-
   const retainedRootGeneration = (
     playbookId: string,
     sessionId: string,
     stateId: string,
     rootStateDescription?: string,
   ): PlaybookCaptainRetainedGeneration => ({
-    effectLedger: emptyPlaybookEffectLedger(),
     frames: [
       {
         playbookId,
@@ -14105,827 +10212,10 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
       },
     ];
     return {
-      effectLedger: emptyPlaybookEffectLedger(),
       frames,
       rootStateDescription: 'Review of the retained edit is still pending.',
     };
   };
-
-  it.each([
-    ['incomplete', 'a model reply', 1],
-    ['incomplete', 'the fallback', 1],
-    ['incomplete', 'a model reply', 2],
-    ['incomplete', 'the fallback', 2],
-    ['unchanged', 'a model reply', 1],
-  ] as const)('gives up a retained nested generation with %s effects after %s over %i boundaries', async (effect, closingReply, boundaries) => {
-    let authoritativeLedger = incompleteRetainedLedger(boundaries);
-    const code = fakeCodeEntry();
-    const review = fakePlaybookEntry('review', 'review');
-    enableGenerationRetention(code, [], async (runtime, _session, snapshot, context) => {
-      runtime.snapshot = {
-        ...runtime.snapshot!,
-        effectLedger: authoritativeLedger,
-        retainedEffectSourceSessionId: context.sourceSessionId,
-        retainedEffectReconciliation: {
-          sourceSessionId: context.sourceSessionId,
-          checkpoint: snapshot.effectLedger,
-        },
-      };
-      runtime.unresolvedEffectEnvelopes = () =>
-        authoritativeLedger.boundaries.map(({ boundaryId }) => ({
-          kind: 'boundary' as const,
-          boundaryId,
-        }));
-    });
-    enableGenerationRetention(
-      review,
-      [],
-      async (runtime, _session, snapshot, context) => {
-        runtime.snapshot = {
-          ...runtime.snapshot!,
-          effectLedger: authoritativeLedger,
-          retainedEffectSourceSessionId: context.sourceSessionId,
-          retainedEffectReconciliation: {
-            sourceSessionId: context.sourceSessionId,
-            checkpoint: snapshot.effectLedger,
-          },
-        };
-      },
-    );
-    const capabilityBase = fakeHostCapabilities(
-      code.entry,
-      'retained-effect-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
-      ...capabilityBase,
-      effectLedger: Object.freeze({
-        snapshot: vi.fn(() => authoritativeLedger),
-        writeAhead: vi.fn(async () => authoritativeLedger),
-      }),
-    });
-    const reviewCapabilityBase = fakeHostCapabilities(
-      review.entry,
-      'retained-review-effect-lease',
-    );
-    const reviewCapabilities: PlaybookHostConstructionCapabilities =
-      Object.freeze({
-        ...reviewCapabilityBase,
-        effectLedger: Object.freeze({
-          snapshot: vi.fn(() => authoritativeLedger),
-          writeAhead: vi.fn(async () => authoritativeLedger),
-        }),
-      });
-    const begin = vi.fn(async () => {});
-    const complete = vi.fn(async () => {});
-    const shell = makeShell([code, review], {
-      unresolvedEffectSettlement: { begin, complete },
-      sessionIds: [TARGET_ROOT_ID, TARGET_CHILD_ID],
-      hostCapabilities: {
-        code: capabilities,
-        review: reviewCapabilities,
-      },
-    });
-    const host = stubSession(roster);
-    await shell.init!(host.session);
-    const generation = retainedNestedGeneration();
-    const generationBytes = JSON.stringify(generation);
-    await shell.installRetainedGenerations({ code: generation });
-
-    const fallback = closingReply === 'the fallback';
-    const resumed = stubContext([
-      captainJson({ action: 'resume', playbookId: 'code' }),
-      // The fallback: the closing reply stays unusable after its re-ask.
-      ...(fallback
-        ? [1, 2].map(() => ({
-            status: 'ok' as const,
-            turnId: 1,
-            finalText: 'Pick one: {"action": "dismiss"}',
-          }))
-        : [
-            {
-              status: 'ok' as const,
-              turnId: 1,
-              finalText: 'The retained edit remains parked for reconciliation.',
-            },
-          ]),
-    ]);
-    await shell.handleBossTurn(turn('continue safely'), resumed.context);
-
-    expect(JSON.stringify(generation)).toBe(generationBytes);
-    expect(code.runtimes[0]?.adoptions[0]?.snapshot.effectLedger).toEqual(
-      emptyPlaybookEffectLedger(),
-    );
-    expect(resumed.visiblePlayers).toEqual([['code-coder', 'code-reviewer']]);
-    expect(resumed.replies[0]).toContain(
-      'remains parked until its repository-effect evidence is reconciled',
-    );
-    const incompleteLine =
-      "Possible repository effect, which could not be excluded: the step's effect on the repository was not fully recorded; " +
-      `the repository stood at ${retainedObservation.head} before it; no HEAD was available after it.`;
-    // CAPTAIN-69: every entry is a boundary's own record, so two that read
-    // alike apart from their number are both listed, numbered as the
-    // result-phase prompt numbers them.
-    for (let n = 1; n <= boundaries; n += 1) {
-      expect(resumed.replies[0]).toContain(`\n- ${n}. ${incompleteLine}`);
-      expect(turnSummaryCalls(resumed)[0]?.prompt).toContain(
-        `\n- ${n}. ${incompleteLine}`,
-      );
-    }
-    expect(resumed.replies[0]).not.toContain(`- ${boundaries + 1}. `);
-    // The fenced failure's `Failure:` line — and, in the fallback, the
-    // listed fact of that failure — would say what an entry already says, so
-    // the reply names the reason and the baseline once per entry and keeps
-    // only the controls.
-    expect(resumed.replies[0]).not.toContain('Failure:');
-    expect(resumed.replies[0]!.split(retainedObservation.head)).toHaveLength(
-      boundaries + 1,
-    );
-    expect(
-      resumed.replies[0]!.split(
-        "the step's effect on the repository was not fully recorded",
-      ),
-    ).toHaveLength(boundaries + 1);
-    if (fallback) {
-      expect(resumed.replies[0]).toContain('Here is what happened:');
-      expect(resumed.replies[0]).not.toContain('/review failed');
-      // The result-phase prompt still reads the failure as one fact.
-      expect(turnSummaryCalls(resumed)[0]?.prompt).toContain(
-        `- /review failed: the step's effect on the repository was not fully recorded; the repository stood at ${retainedObservation.head} before it.`,
-      );
-    }
-    expect(resumed.replies[0]).toMatch(/\n\n▸ Stop \/code$/);
-    expect(resumed.replies[0]).not.toContain('may duplicate external effects');
-    expect(shell.exportSettlement()).toMatchObject({
-      unresolvedEffects: Array.from(
-        { length: boundaries },
-        () => incompleteUnresolvedEffectTestProjection()[0],
-      ),
-      snapshot: {
-        mode: 'engaged.parked',
-        effectLedger: authoritativeLedger,
-        retainedEffectReconciliation: {
-          sourceGenerationId: SOURCE_ROOT_ID,
-          checkpoint: emptyPlaybookEffectLedger(),
-        },
-        frames: [
-          {
-            runtime: {
-              effectLedger: authoritativeLedger,
-              retainedEffectSourceSessionId: SOURCE_ROOT_ID,
-              retainedEffectReconciliation: {
-                sourceSessionId: SOURCE_ROOT_ID,
-                checkpoint: emptyPlaybookEffectLedger(),
-              },
-            },
-          },
-          {
-            runtime: {
-              effectLedger: authoritativeLedger,
-              retainedEffectSourceSessionId: SOURCE_CHILD_ID,
-              retainedEffectReconciliation: {
-                sourceSessionId: SOURCE_CHILD_ID,
-                checkpoint: emptyPlaybookEffectLedger(),
-              },
-            },
-          },
-        ],
-      },
-      retentionUpdates: [
-        {
-          kind: 'retain',
-          rootPlaybookId: 'code',
-          generation: {
-            effectLedger: emptyPlaybookEffectLedger(),
-            retainedEffectReconciliation: {
-              sourceGenerationId: SOURCE_ROOT_ID,
-            },
-          },
-        },
-      ],
-    });
-    expect(shell.exportSettlement()?.snapshot).not.toHaveProperty(
-      'pendingBossQuestions',
-    );
-
-    const refused = stubContext([
-      captainJson({ action: 'deliver' }),
-      {
-        status: 'ok',
-        turnId: 2,
-        finalText: 'No ordinary action was resumed.',
-      },
-    ]);
-    await shell.handleBossTurn(turn('continue the edit', 2), refused.context);
-    expect(code.runtimes[0]?.inputs).toEqual([]);
-    expect(review.runtimes[0]?.inputs).toEqual([]);
-    expect(
-      refused.captainCalls.find((call) => isDecisionPrompt(call.prompt))
-        ?.prompt,
-    ).toContain('Advertised actions: none.');
-
-    if (effect === 'unchanged') {
-      authoritativeLedger = completedRetainedLedger();
-      code.runtimes[0]!.snapshot = {
-        ...code.runtimes[0]!.snapshot!,
-        effectLedger: authoritativeLedger,
-      };
-      review.runtimes[0]!.snapshot = {
-        ...review.runtimes[0]!.snapshot!,
-        effectLedger: authoritativeLedger,
-      };
-      const stillFenced = stubContext([
-        captainJson({ action: 'deliver' }),
-        {
-          status: 'ok',
-          turnId: 3,
-          finalText: 'The retained frame still needs reconciliation.',
-        },
-      ]);
-      await shell.handleBossTurn(
-        turn('try the retained child', 3),
-        stillFenced.context,
-      );
-      expect(code.runtimes[0]?.inputs).toEqual([]);
-      expect(review.runtimes[0]?.inputs).toEqual([]);
-      expect(
-        stillFenced.captainCalls.find((call) =>
-          isDecisionPrompt(call.prompt),
-        )?.prompt,
-      ).toContain('Advertised actions: none.');
-
-    }
-
-    const effects = shell.exportSettlement()!.unresolvedEffects;
-    const stopped = stubContext();
-    await shell.handleBossTurn(turn(shell.submitShellAction!('give-up'), 4), stopped.context);
-    expect(stopped.captainCalls).toEqual([]);
-    expect(stopped.replies[0]).toContain('Stopped that workflow');
-    expect(code.runtimes[0]?.disposeCount).toBe(1);
-    expect(review.runtimes[0]?.disposeCount).toBe(1);
-    expect(code.runtimes[0]?.inputs).toEqual([]);
-    expect(review.runtimes[0]?.inputs).toEqual([]);
-    if (effect === 'incomplete') {
-      expect(begin).toHaveBeenCalledWith({ rootPlaybookId: 'code', unresolvedEffects: effects });
-      expect(complete).toHaveBeenCalledWith({ rootPlaybookId: 'code', unresolvedEffects: effects });
-    } else {
-      expect(begin).not.toHaveBeenCalled();
-      expect(complete).not.toHaveBeenCalled();
-    }
-    expect(shell.exportSettlement()).toMatchObject({
-      snapshot: { mode: 'chat' },
-      unresolvedEffects: effects,
-      retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }],
-    });
-    await shell.dispose?.();
-  });
-
-  it('preserves original lineage when a safely adopted generation later fences', async () => {
-    const authoritativeLedger = incompleteRetainedLedger();
-    const code = fakeCodeEntry();
-    enableGenerationRetention(
-      code,
-      [],
-      async (runtime, _session, snapshot, context) => {
-        const sourceSessionId =
-          snapshot.retainedEffectSourceSessionId ?? context.sourceSessionId;
-        runtime.snapshot = {
-          ...runtime.snapshot!,
-          effectLedger: authoritativeLedger,
-          retainedEffectSourceSessionId: sourceSessionId,
-          retainedEffectReconciliation: {
-            sourceSessionId,
-            checkpoint: snapshot.effectLedger,
-          },
-        };
-      },
-    );
-    const capabilityBase = fakeHostCapabilities(
-      code.entry,
-      'multi-hop-retained-effect-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
-      ...capabilityBase,
-      effectLedger: Object.freeze({
-        snapshot: vi.fn(() => authoritativeLedger),
-        writeAhead: vi.fn(async () => authoritativeLedger),
-      }),
-    });
-    const shell = makeShell(code, {
-      sessionIds: [TARGET_ROOT_ID],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession(roster).session);
-    const generation: any = retainedRootGeneration(
-      'code',
-      SOURCE_ROOT_ID,
-      'retainedCode',
-      'A safely readopted edit is retained.',
-    );
-    generation.frames[0].runtime.retainedEffectSourceSessionId =
-      ORIGINAL_SOURCE_ID;
-    const generationBytes = JSON.stringify(generation);
-
-    await shell.installRetainedGenerations({ code: generation });
-    await shell.handleBossTurn(
-      turn('resume the retained edit'),
-      stubContext([
-        captainJson({ action: 'resume', playbookId: 'code' }),
-        {
-          status: 'ok',
-          turnId: 1,
-          finalText: 'The retained edit remains fenced.',
-        },
-      ]).context,
-    );
-
-    expect(JSON.stringify(generation)).toBe(generationBytes);
-    expect(shell.exportSettlement()).toMatchObject({
-      snapshot: {
-        retainedEffectReconciliation: {
-          sourceGenerationId: ORIGINAL_SOURCE_ID,
-          checkpoint: emptyPlaybookEffectLedger(),
-        },
-        frames: [
-          {
-            runtime: {
-              retainedEffectSourceSessionId: ORIGINAL_SOURCE_ID,
-              retainedEffectReconciliation: {
-                sourceSessionId: ORIGINAL_SOURCE_ID,
-                checkpoint: emptyPlaybookEffectLedger(),
-              },
-            },
-          },
-        ],
-      },
-      retentionUpdates: [
-        {
-          kind: 'retain',
-          generation: {
-            retainedEffectReconciliation: {
-              sourceGenerationId: ORIGINAL_SOURCE_ID,
-            },
-          },
-        },
-      ],
-    });
-    await shell.dispose?.();
-  });
-
-  it('rejects an incomplete generation checkpoint before runtime construction', async () => {
-    const authoritativeLedger = incompleteRetainedLedger();
-    const code = fakeCodeEntry();
-    enableGenerationRetention(code);
-    const capabilityBase = fakeHostCapabilities(
-      code.entry,
-      'incomplete-retained-checkpoint-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
-      ...capabilityBase,
-      effectLedger: Object.freeze({
-        snapshot: vi.fn(() => authoritativeLedger),
-        writeAhead: vi.fn(async () => authoritativeLedger),
-      }),
-    });
-    const shell = makeShell(code, {
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession(roster).session);
-    const generation: any = retainedRootGeneration(
-      'code',
-      SOURCE_ROOT_ID,
-      'retainedCode',
-    );
-    generation.effectLedger = authoritativeLedger;
-    generation.frames[0].runtime.effectLedger = authoritativeLedger;
-
-    await expect(
-      shell.installRetainedGenerations({ code: generation }),
-    ).rejects.toThrow('contains an incomplete physical boundary');
-    expect(code.runtimes).toHaveLength(0);
-    await shell.dispose?.();
-  });
-
-  it('accepts a marked capture mirror that later host authority extends', async () => {
-    const captureLedger = incompleteRetainedLedger();
-    const authoritativeLedger = completedRetainedLedger();
-    const code = fakeCodeEntry();
-    enableGenerationRetention(
-      code,
-      [],
-      async (runtime, _session, snapshot, context) => {
-        expect(snapshot.effectLedger).toEqual(captureLedger);
-        expect(snapshot.retainedEffectReconciliation).toEqual({
-          sourceSessionId: SOURCE_ROOT_ID,
-          checkpoint: emptyPlaybookEffectLedger(),
-        });
-        runtime.snapshot = {
-          ...runtime.snapshot!,
-          effectLedger: authoritativeLedger,
-          retainedEffectSourceSessionId: context.sourceSessionId,
-          retainedEffectReconciliation: {
-            sourceSessionId: context.sourceSessionId,
-            checkpoint: snapshot.retainedEffectReconciliation!.checkpoint,
-          },
-        };
-      },
-    );
-    const capabilityBase = fakeHostCapabilities(
-      code.entry,
-      'later-retained-effect-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
-      ...capabilityBase,
-      effectLedger: Object.freeze({
-        snapshot: vi.fn(() => authoritativeLedger),
-        writeAhead: vi.fn(async () => authoritativeLedger),
-      }),
-    });
-    const shell = makeShell(code, {
-      sessionIds: [TARGET_ROOT_ID],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession(roster).session);
-    const generation: any = retainedRootGeneration(
-      'code',
-      SOURCE_ROOT_ID,
-      'retainedCode',
-      'A fenced edit is retained.',
-    );
-    generation.retainedEffectReconciliation = {
-      sourceGenerationId: SOURCE_ROOT_ID,
-    };
-    generation.frames[0].runtime.effectLedger = captureLedger;
-    generation.frames[0].runtime.retainedEffectSourceSessionId =
-      SOURCE_ROOT_ID;
-    generation.frames[0].runtime.retainedEffectReconciliation = {
-      sourceSessionId: SOURCE_ROOT_ID,
-      checkpoint: emptyPlaybookEffectLedger(),
-    };
-    const generationBytes = JSON.stringify(generation);
-
-    await shell.installRetainedGenerations({ code: generation });
-    const resumed = stubContext([
-      captainJson({ action: 'resume', playbookId: 'code' }),
-      {
-        status: 'ok',
-        turnId: 1,
-        finalText: 'The retained edit remains parked for reconciliation.',
-      },
-    ]);
-    await shell.handleBossTurn(turn('resume the fenced edit'), resumed.context);
-
-    expect(JSON.stringify(generation)).toBe(generationBytes);
-    expect(code.runtimes[0]?.adoptions[0]?.snapshot.effectLedger).toEqual(
-      captureLedger,
-    );
-    expect(resumed.visiblePlayers).toEqual([['code-coder', 'code-reviewer']]);
-    expect(shell.exportSettlement()?.snapshot).toMatchObject({
-      effectLedger: authoritativeLedger,
-      retainedEffectReconciliation: {
-        sourceGenerationId: SOURCE_ROOT_ID,
-        checkpoint: emptyPlaybookEffectLedger(),
-      },
-      frames: [
-        {
-          runtime: {
-            effectLedger: authoritativeLedger,
-            retainedEffectReconciliation: {
-              sourceSessionId: SOURCE_ROOT_ID,
-              checkpoint: emptyPlaybookEffectLedger(),
-            },
-          },
-        },
-      ],
-    });
-    await shell.dispose?.();
-  });
-
-  it('rejects divergent marked schema-3 capture mirrors before construction', async () => {
-    const captureLedger = incompleteRetainedLedger();
-    const authoritativeLedger = completedRetainedLedger();
-    const code = fakeCodeEntry();
-    const review = fakePlaybookEntry('review', 'review');
-    enableGenerationRetention(code);
-    enableGenerationRetention(review);
-    const codeCapabilities = fakeHostCapabilities(
-      code.entry,
-      'divergent-code-effect-lease',
-    );
-    const reviewCapabilities = fakeHostCapabilities(
-      review.entry,
-      'divergent-review-effect-lease',
-    );
-    const withAuthoritativeLedger = (
-      capabilities: PlaybookHostConstructionCapabilities,
-    ): PlaybookHostConstructionCapabilities =>
-      Object.freeze({
-        ...capabilities,
-        effectLedger: Object.freeze({
-          snapshot: vi.fn(() => authoritativeLedger),
-          writeAhead: vi.fn(async () => authoritativeLedger),
-        }),
-      });
-    const shell = makeShell([code, review], {
-      hostCapabilities: {
-        code: withAuthoritativeLedger(codeCapabilities),
-        review: withAuthoritativeLedger(reviewCapabilities),
-      },
-    });
-    await shell.init!(stubSession(roster).session);
-    const generation: any = retainedNestedGeneration();
-    generation.retainedEffectReconciliation = {
-      sourceGenerationId: SOURCE_ROOT_ID,
-    };
-    generation.frames[0].runtime.effectLedger = captureLedger;
-    generation.frames[0].runtime.retainedEffectSourceSessionId =
-      SOURCE_ROOT_ID;
-    generation.frames[0].runtime.retainedEffectReconciliation = {
-      sourceSessionId: SOURCE_ROOT_ID,
-      checkpoint: emptyPlaybookEffectLedger(),
-    };
-    generation.frames[1].runtime.effectLedger = authoritativeLedger;
-    generation.frames[1].runtime.retainedEffectSourceSessionId =
-      SOURCE_CHILD_ID;
-    generation.frames[1].runtime.retainedEffectReconciliation = {
-      sourceSessionId: SOURCE_CHILD_ID,
-      checkpoint: emptyPlaybookEffectLedger(),
-    };
-
-    await expect(
-      shell.installRetainedGenerations({ code: generation }),
-    ).rejects.toThrow(/marked generation capture mirror/);
-    expect(code.runtimes).toHaveLength(0);
-    expect(review.runtimes).toHaveLength(0);
-    await shell.dispose?.();
-  });
-
-  // CAPTAIN-67: behind the fence, where the leaf publishes no cause and no
-  // entry is incomplete, the report holds no failure line and still lists
-  // every control; the unresolved-effect entry states what was observed.
-  it('lists every control and no failure line for a fenced run whose effects are all complete', async () => {
-    const committed = 'b'.repeat(40);
-    const incomplete = incompleteRetainedLedger();
-    const after = { ...retainedObservation, head: committed };
-    const authoritativeLedger = assertPlaybookEffectLedger({
-      ...incomplete,
-      boundaries: [
-        {
-          ...incomplete.boundaries[0]!,
-          after,
-          physicalReceipt: {
-            classification: 'one-descendant-commit',
-            baseline: retainedObservation,
-            after,
-            commitOid: committed,
-          },
-        },
-      ],
-    });
-    const code = fakeCodeEntry();
-    enableGenerationRetention(
-      code,
-      [],
-      async (runtime, _session, snapshot, context) => {
-        runtime.snapshot = {
-          ...runtime.snapshot!,
-          effectLedger: authoritativeLedger,
-          retainedEffectSourceSessionId: context.sourceSessionId,
-          retainedEffectReconciliation: {
-            sourceSessionId: context.sourceSessionId,
-            checkpoint: snapshot.effectLedger,
-          },
-        };
-        runtime.describe = () => ({
-          state: runtime.snapshot!.state,
-          pendingQuestions: [],
-          actions: [
-            {
-              id: 'reconcile:unresolved-effect',
-              label: 'Retry unresolved effect reconciliation',
-              standing: 'ready',
-            },
-            {
-              id: 'abandon:unresolved-effect',
-              label: 'Abandon unresolved workflow attempt',
-              standing: 'ready',
-            },
-          ],
-        });
-        runtime.unresolvedEffectEnvelopes = () => [
-          {
-            kind: 'boundary',
-            boundaryId: authoritativeLedger.boundaries[0]!.boundaryId,
-          },
-        ];
-      },
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
-      ...fakeHostCapabilities(code.entry, 'retained-complete-effect-lease'),
-      effectLedger: Object.freeze({
-        snapshot: vi.fn(() => authoritativeLedger),
-        writeAhead: vi.fn(async () => authoritativeLedger),
-      }),
-    });
-    const shell = makeShell(code, {
-      sessionIds: [TARGET_ROOT_ID],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession(roster).session);
-    await shell.installRetainedGenerations({
-      code: retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedCode'),
-    });
-    const resumed = stubContext([
-      captainJson({ action: 'resume', playbookId: 'code' }),
-      {
-        status: 'ok',
-        turnId: 1,
-        finalText: 'The retained edit remains parked for reconciliation.',
-      },
-    ]);
-    await shell.handleBossTurn(turn('continue safely'), resumed.context);
-
-    const reply = resumed.replies[0]!;
-    expect(reply).toContain(
-      `- 1. Observed repository change: the repository gained one new commit; HEAD moved from ${retainedObservation.head} to the proven commit ${committed}.`,
-    );
-    expect(reply).not.toMatch(/^✕ /m);
-    expect(reply).toMatch(
-      /\n\n▸ Retry unresolved effect reconciliation\n▸ Abandon unresolved workflow attempt\n▸ Stop \/code$/,
-    );
-    // No cause is made up for the settlement facts either.
-    expect(turnSummaryCalls(resumed)[0]?.prompt).not.toContain('/code failed');
-    await shell.dispose?.();
-  });
-
-  it('routes retained reconciliation and opens the root fence only after safe proof', async () => {
-    let authoritativeLedger = incompleteRetainedLedger();
-    let applyCalls = 0;
-    const code = fakeCodeEntry();
-    enableGenerationRetention(
-      code,
-      [],
-      async (runtime, _session, snapshot, context) => {
-        runtime.snapshot = {
-          ...runtime.snapshot!,
-          effectLedger: authoritativeLedger,
-          retainedEffectSourceSessionId: context.sourceSessionId,
-          retainedEffectReconciliation: {
-            sourceSessionId: context.sourceSessionId,
-            checkpoint: snapshot.effectLedger,
-          },
-        };
-        runtime.describe = () => ({
-          state: runtime.snapshot!.state,
-          pendingQuestions: [],
-          actions:
-            runtime.snapshot!.retainedEffectReconciliation === undefined
-              ? []
-              : [
-                  {
-                    id: 'reconcile:unresolved-effect',
-                    label: 'Retry unresolved effect reconciliation',
-                    standing: 'ready',
-                  },
-                  {
-                    id: 'abandon:unresolved-effect',
-                    label: 'Abandon unresolved workflow attempt',
-                    standing: 'ready',
-                  },
-                ],
-        });
-        runtime.unresolvedEffectEnvelopes = () => [
-          {
-            kind: 'boundary',
-            boundaryId: authoritativeLedger.boundaries[0]!.boundaryId,
-          },
-        ];
-        runtime.apply = async ({ actionId }) => {
-          expect(actionId).toBe('reconcile:unresolved-effect');
-          applyCalls += 1;
-          authoritativeLedger = completedRetainedLedger();
-          const {
-            retainedEffectReconciliation: _reconciled,
-            ...reconciledSnapshot
-          } = runtime.snapshot!;
-          runtime.snapshot = {
-            ...reconciledSnapshot,
-            effectLedger: authoritativeLedger,
-          };
-          return {
-            disposition: 'executed',
-            run: quiescentResult('retainedCode'),
-          };
-        };
-      },
-    );
-    const capabilityBase = fakeHostCapabilities(
-      code.entry,
-      'retained-effect-reconciliation-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
-      ...capabilityBase,
-      effectLedger: Object.freeze({
-        snapshot: vi.fn(() => authoritativeLedger),
-        writeAhead: vi.fn(async () => authoritativeLedger),
-      }),
-    });
-    const shell = makeShell(code, {
-      sessionIds: [TARGET_ROOT_ID],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession(roster).session);
-    await shell.installRetainedGenerations({
-      code: retainedRootGeneration(
-        'code',
-        SOURCE_ROOT_ID,
-        'retainedCode',
-        'A pre-effect edit is retained.',
-      ),
-    });
-
-    await shell.handleBossTurn(
-      turn('continue safely'),
-      stubContext([
-        captainJson({ action: 'resume', playbookId: 'code' }),
-        {
-          status: 'ok',
-          turnId: 1,
-          finalText: 'The retained edit remains parked for reconciliation.',
-        },
-      ]).context,
-    );
-
-    const reconciled = stubContext([
-      captainJson({
-        action: 'runtime',
-        actionId: 'reconcile:unresolved-effect',
-      }),
-      {
-        status: 'ok',
-        turnId: 2,
-        finalText: 'The retained evidence is reconciled.',
-      },
-    ]);
-    await shell.handleBossTurn(turn('reconcile it', 2), reconciled.context);
-
-    expect(
-      reconciled.captainCalls.find((call) => isDecisionPrompt(call.prompt))
-        ?.prompt,
-    ).toContain(
-      '- reconcile:unresolved-effect: Retry unresolved effect reconciliation',
-    );
-    expect(
-      reconciled.captainCalls.find((call) => isDecisionPrompt(call.prompt))
-        ?.prompt,
-    ).toContain(
-      '- abandon:unresolved-effect: Abandon unresolved workflow attempt',
-    );
-    expect(
-      reconciled.captainCalls.find((call) => isDecisionPrompt(call.prompt))
-        ?.prompt,
-    ).toContain('Only the advertised unresolved-effect controls may run.');
-    expect(
-      reconciled.captainCalls.find((call) => isDecisionPrompt(call.prompt))
-        ?.prompt,
-    ).not.toContain(
-      'Only an advertised repository-effect reconciliation action may run.',
-    );
-    expect(applyCalls).toBe(1);
-    expect(code.runtimes[0]?.inputs).toEqual([]);
-    const settlement = shell.exportSettlement();
-    expect(settlement?.snapshot).toMatchObject({
-      effectLedger: authoritativeLedger,
-      frames: [
-        {
-          runtime: {
-            effectLedger: authoritativeLedger,
-            retainedEffectSourceSessionId: SOURCE_ROOT_ID,
-          },
-        },
-      ],
-    });
-    expect(settlement?.snapshot).not.toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-    expect(settlement?.snapshot.frames[0]?.runtime).not.toHaveProperty(
-      'retainedEffectReconciliation',
-    );
-
-    await shell.handleBossTurn(
-      turn('continue the edit', 3),
-      stubContext([
-        captainJson({ action: 'deliver' }),
-        {
-          status: 'ok',
-          turnId: 3,
-          finalText: 'The retained edit continued.',
-        },
-      ]).context,
-    );
-    expect(code.runtimes[0]?.inputs).toHaveLength(1);
-
-    await shell.dispose?.();
-  });
 
   it('advertises only adoptable retained generations with safe deterministic labels', async () => {
     const hostileDescription =
@@ -14940,22 +10230,22 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     enableGenerationRetention(notes);
     enableGenerationRetention(drafts);
     const createNotesRuntime = notes.entry.createRuntime;
-    notes.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createNotesRuntime(options, hostCapabilities) as FakeRuntime;
+    notes.entry.createRuntime = (options) => {
+      const runtime = createNotesRuntime(options) as FakeRuntime;
       delete runtime.retainedGenerationMetadata;
       return runtime;
     };
     const createReviewRuntime = review.entry.createRuntime;
-    review.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createReviewRuntime(options, hostCapabilities) as FakeRuntime;
+    review.entry.createRuntime = (options) => {
+      const runtime = createReviewRuntime(options) as FakeRuntime;
       runtime.retainedGenerationMetadata = Object.freeze({
         unfinishedFinalStateIds: Object.freeze([]),
       });
       return runtime;
     };
     const createDraftsRuntime = drafts.entry.createRuntime;
-    drafts.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createDraftsRuntime(options, hostCapabilities) as FakeRuntime;
+    drafts.entry.createRuntime = (options) => {
+      const runtime = createDraftsRuntime(options) as FakeRuntime;
       (runtime as unknown as { restore?: PlaybookRuntime['restore'] }).restore =
         undefined;
       return runtime;
@@ -15062,8 +10352,8 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     enableGenerationRetention(code);
     let supportsRetention = false;
     const createCode = code.entry.createRuntime;
-    code.entry.createRuntime = (options, capabilities) => {
-      const runtime = createCode(options, capabilities) as FakeRuntime;
+    code.entry.createRuntime = (options) => {
+      const runtime = createCode(options) as FakeRuntime;
       if (!supportsRetention) delete runtime.retainedGenerationMetadata;
       return runtime;
     };
@@ -15149,8 +10439,8 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     const review = fakePlaybookEntry('review', 'review');
     enableGenerationRetention(code);
     const createReviewRuntime = review.entry.createRuntime;
-    review.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createReviewRuntime(options, hostCapabilities) as FakeRuntime;
+    review.entry.createRuntime = (options) => {
+      const runtime = createReviewRuntime(options) as FakeRuntime;
       runtime.retainedGenerationMetadata = Object.freeze({
         unfinishedFinalStateIds: Object.freeze([]),
       });
@@ -15299,7 +10589,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
         (generation.frames[0]!.runtime as { schemaVersion: number })
           .schemaVersion = 2;
       },
-      /schemaVersion 2 is not supported \(expected 4\)/,
+      /schemaVersion 2 is not supported \(expected 5\)/,
     ],
     [
       'broken suspended edge',
@@ -15357,21 +10647,9 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
       sourceVariant: 'legacy',
     };
     const currentReviewOptions = { targetVariant: 'current' };
-    const codeCapabilities = fakeHostCapabilities(
-      code.entry,
-      'descendant-code-lease',
-    );
-    const reviewCapabilities = fakeHostCapabilities(
-      review.entry,
-      'descendant-review-lease',
-    );
     const shell = makeShell([code, review], {
       playbookOptions: { code: {}, review: currentReviewOptions },
       sessionIds: [TARGET_ROOT_ID, TARGET_CHILD_ID],
-      hostCapabilities: {
-        code: codeCapabilities,
-        review: reviewCapabilities,
-      },
     });
     await shell.init!(stubSession(roster).session);
 
@@ -15382,10 +10660,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     ]);
     await shell.handleBossTurn(turn('resume the review'), context.context);
 
-    expect(review.createRuntime).toHaveBeenCalledWith(
-      currentReviewOptions,
-      reviewCapabilities,
-    );
+    expect(review.createRuntime).toHaveBeenCalledWith(currentReviewOptions);
     expect(review.runtimes[0]?.session?.roleBindings).toMatchObject({
       coder: { playerId: 'code-coder' },
       reviewer: { playerId: 'code-reviewer' },
@@ -15428,47 +10703,6 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     await source.dispose?.();
   });
 
-  it('binds the current captured entry map when constructing a retained frame', async () => {
-    const code = fakeCodeEntry(async (runtime, { signal }) => {
-      const capability: PlaybookHostConstructionCapabilities = code.createRuntime.mock.calls[0]![1];
-      await capability.preparePlayerEntry!({ sourceStateId: 'retainedCode', signal });
-      const result = quiescentResult('retainedCode');
-      runtime.snapshot = runtimeSnapshot('code', result.state, { turn: 2 });
-      return result;
-    });
-    enableGenerationRetention(code);
-    const entry: Record<string, 'new-work' | 'existing-work'> = { retainedCode: 'existing-work' };
-    code.entry.repositoryEntry = entry;
-    const prepareEntry = vi.fn(async (): Promise<RepositoryEntryResult> => ({
-      status: 'ready',
-      effects: { initialized: false },
-      identity: { worktree: '/current/worktree', gitDir: '/current/worktree/.git' },
-      head: 'a'.repeat(40),
-    }));
-    const capability = fakeHostCapabilities(code.entry, 'retained-entry', prepareEntry);
-    const shell = makeShell(code, {
-      sessionIds: [TARGET_ROOT_ID],
-      hostCapabilities: { code: capability },
-    });
-    await shell.init!(stubSession(roster).session);
-    entry.retainedCode = 'new-work';
-    await shell.installRetainedGenerations({
-      code: retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedCode'),
-    });
-    await shell.handleBossTurn(turn('resume this work'), stubContext([
-      captainJson({ action: 'resume', playbookId: 'code' }),
-    ]).context);
-    expect(code.runtimes[0]?.adoptCount).toBe(1);
-    expect(prepareEntry).not.toHaveBeenCalled();
-
-    await shell.handleBossTurn(turn('finish this step', 2), stubContext([
-      captainJson({ action: 'deliver' }),
-    ]).context);
-    expect(code.createRuntime).toHaveBeenCalledTimes(1);
-    expect(code.createRuntime.mock.calls[0]?.[1].repository).toBe(capability.repository);
-    expect(prepareEntry).toHaveBeenCalledExactlyOnceWith('existing-work', expect.any(AbortSignal));
-    await shell.dispose?.();
-  });
 
   it('supplies each retained frame\'s capture point as the adoption sourceSequence (troubleshooting-2)', async () => {
     const code = fakeCodeEntry();
@@ -15721,12 +10955,12 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     enableGenerationRetention(review);
     const createReviewRuntime = review.entry.createRuntime;
     let reviewConstructionAttempts = 0;
-    review.entry.createRuntime = (options, hostCapabilities) => {
+    review.entry.createRuntime = (options) => {
       reviewConstructionAttempts += 1;
       if (reviewConstructionAttempts === 1) {
         throw new Error('transient probe construction failure');
       }
-      return createReviewRuntime(options, hostCapabilities);
+      return createReviewRuntime(options);
     };
     const entries = [code, drafts, review];
     const shell = makeShell(entries);
@@ -15951,7 +11185,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     const reset = vi.fn(async () => {});
     const code = fakeCodeEntry(undefined, undefined, undefined, async (runtime, input) => {
       const store = runtime.session!.playerSessions!;
-      const result = await runtime.ports!.callPlayer('coder', 'compact next step', input.signal, { resume: store.select('coder'), freshPrompt: fullPrompt });
+      const result = await runtime.ports!.callPlayer('coder', fullPrompt, input.signal, { resume: store.select('coder') });
       store.update('coder', result.resumeToken);
       runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1, roleResumeTokens: store.snapshot() });
       return quiescentResult();
@@ -15963,21 +11197,9 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     enableGenerationRetention(review, [], async () => {
       adoptionOrder.push('review');
     });
-    const codeCapabilities = fakeHostCapabilities(
-      code.entry,
-      'current-code-lease-authority',
-    );
-    const reviewCapabilities = fakeHostCapabilities(
-      review.entry,
-      'current-review-lease-authority',
-    );
     const shell = makeShell([code, review], {
       sessionIds: [SOURCE_ROOT_ID, TARGET_ROOT_ID, TARGET_CHILD_ID],
       continuity: { beforeCall: async () => {}, acknowledged: () => {}, reset },
-      hostCapabilities: {
-        code: codeCapabilities,
-        review: reviewCapabilities,
-      },
     });
     const host = stubSession(roster);
     await shell.init!(host.session);
@@ -16003,11 +11225,9 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     const reviewRuntime = review.runtimes[0]!;
     expect(codeRuntime.adoptCount).toBe(1);
     expect(reviewRuntime.adoptCount).toBe(1);
-    expect(code.createRuntime).toHaveBeenCalledWith({}, codeCapabilities);
-    expect(review.createRuntime).toHaveBeenCalledWith(
-      {},
-      reviewCapabilities,
-    );
+    expect([codeRuntime, reviewRuntime].map(({ session }) => session?.cwd)).toEqual([SESSION_CWD, SESSION_CWD]);
+    expect(code.createRuntime).toHaveBeenCalledWith({});
+    expect(review.createRuntime).toHaveBeenCalledWith({});
     expect(adoptionOrder).toEqual(['code', 'review']);
     expect(
       [codeRuntime, reviewRuntime].map((runtime) => ({
@@ -16075,9 +11295,6 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
         },
       ],
     });
-    expect(JSON.stringify(shell.exportSnapshot())).not.toMatch(
-      /current-code-lease-authority|current-review-lease-authority/,
-    );
     expect(turnSummaryCalls(context)[0]?.prompt).toContain(
       'may duplicate external effects',
     );
@@ -16439,13 +11656,13 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     });
     enableGenerationRetention(code, ['unfinishedFresh']);
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+    code.entry.createRuntime = (options) => {
+      const runtime = createRuntime(options) as FakeRuntime;
       runtime.describe = () => ({
         state: runtime.snapshot?.state ?? playbookState('retainedEditing'),
         stateDescription: 'Editing is live.',
         pendingQuestions: [],
-        actions: [{ id: 'continue-live', label: 'Continue live editing', standing: 'ready' }],
+        actions: [{ id: 'continue-live', label: 'Continue live editing' }],
       });
       runtime.apply = async (input) => {
         applyInputs.push(input);
@@ -16539,8 +11756,8 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     const code = fakeCodeEntry();
     delete code.entry.summaryPolicy;
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+    code.entry.createRuntime = (options) => {
+      const runtime = createRuntime(options) as FakeRuntime;
       control(runtime);
       return runtime;
     };
@@ -16550,15 +11767,10 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   const RETRY = Object.freeze({
     id: 'retry:step',
     label: 'Retry: run the failing step again',
-    standing: 'ready',
   });
 
   const FLAG_MISSING =
     'The verify step failed: the flag file is missing, so the step cannot continue.';
-  // Evidence punctuation inside a message is the message's, not a doubled
-  // terminal mark: only the statement's own end is normalized (CAPTAIN-69).
-  const RANGE_MISSING =
-    'The verify step failed: git log main..HEAD lists no commit, and ../config.yaml is missing.';
 
   function advertising(
     actions: readonly { id: string; label: string }[],
@@ -16599,7 +11811,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       { label: 'empty', cause: { code: 'no-outcome', evidence: { reply: 'empty' } }, line: 'The player returned no answer.', reason: 'the player returned nothing.' },
       { label: 'not-yet', cause: { code: 'no-outcome', evidence: { reply: 'not-yet', account: 'The coder only described a plan.' } }, line: 'The reply did not establish a final result for this step.', reason: "the player's reply is not yet a result of the step.", account: 'The coder only described a plan.' },
       { label: 'none-can-fit', cause: { code: 'no-outcome', evidence: { reply: 'none-can-fit', account: REPORTED } }, line: 'None of the outcomes for this step fit the reply.', reason: "no result the step allows fits the player's reply.", account: REPORTED },
-      ...['judge transport failed', 'corrective semantic candidate is invalid', 'semantic correction budget is unavailable', 'saved semantic candidate is invalid'].map((reason) => ({
+      ...['judge transport failed', 'corrective judge failed', 'corrective semantic candidate is invalid'].map((reason) => ({
         label: reason,
         cause: { code: 'judge-failed' as const, evidence: { reason, error: { name: 'Error', message: REJECTED } } },
         line: "The step's result could not be verified.",
@@ -16616,8 +11828,8 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       });
       delete code.entry.summaryPolicy;
       const createRuntime = code.entry.createRuntime;
-      code.entry.createRuntime = (options, capabilities) => {
-        const runtime = createRuntime(options, capabilities) as FakeRuntime;
+      code.entry.createRuntime = (options) => {
+        const runtime = createRuntime(options) as FakeRuntime;
         runtime.describe = () => ({ state: playbookState('failed'), pendingQuestions: [], actions: [RETRY], lastError: error });
         runtime.apply = async ({ actionId }) => {
           applied.push(actionId);
@@ -16679,7 +11891,9 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
           expect(reply.indexOf(MODEL)).toBeGreaterThan(reply.indexOf(next));
           expect(reply.split(MODEL)).toHaveLength(2);
         }
-        if (account !== undefined) expect(reply.split(account)).toHaveLength(2);
+        // The explanation of a model reply and the failure line or listed
+        // fact each say the account once.
+        if (account !== undefined) expect(reply.split(account)).toHaveLength(fallback ? 2 : 3);
         else expect(reply).not.toContain('The assessment reported');
         expect(shellReply).not.toContain(REJECTED);
         expect(shellReply).not.toContain('Delivery is confirmed.');
@@ -16690,16 +11904,20 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
           expect(shellReply).not.toMatch(/^✓ |^PR #42|^Published|^Merged/gm);
         }
         const marks = reply.split('\n').filter((text) => /^[✕▸▹] /.test(text));
+        const why = `${reason}${account === undefined ? '' : ` ${account === REPORTED ? `\`${account}\`.` : account}`}`;
+        const mark = nested
+          ? `child-failed · /code · ${rows.find((row) => row.label === label)!.cause.code}: the nested /code run failed`
+          : cause.code;
         expect(marks).toEqual([
-          ...(!fallback ? [expect.stringMatching(new RegExp(`^✕ ${cause.code}(?: · .*)?$`))] : []),
+          ...(!fallback ? [`✕ ${mark}: ${why}`] : []),
           `▸ ${RETRY.label}`, '▸ Stop /code', ...(investigation ? ['▸ Investigate /code'] : []),
         ]);
         expect(reply.indexOf(`▸ ${RETRY.label}`)).toBeGreaterThan(reply.indexOf(next));
         const closing = started.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
         expect(closing).toMatch(/ask Boss for specific missing input only (?:when|where) the settlement facts identify it/i);
-        expect(closing).toMatch(/attribute reported identifiers, states and commits to their source/i);
+        expect(closing).toMatch(/attribute reported identifiers and states to their source/i);
         expect(closing).toMatch(/do not quote the assessment account again/i);
-        expect(closing).toContain('A local commit does not prove publication.');
+        expect(closing).toContain('A local result does not prove publication.');
         expect(closing).toContain('Use no identifier from a refused candidate');
         expect(closing).toContain('invent no account for a failed assessment.');
         expect(started.captainCalls.every(({ prompt }) => isSessionCaptainPrompt(prompt))).toBe(true);
@@ -16723,7 +11941,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       const { shell, applied, started } = await stopped({ code: 'no-outcome', evidence: { reply: 'not-yet', account } }, fallback, false);
       try {
         const reply = started.replies.at(-1)!;
-        expect(reply.split(visible)).toHaveLength(2);
+        expect(reply.split(visible)).toHaveLength(fallback ? 2 : 3);
         if (absent) expect(reply).not.toContain(absent);
         if (truncated) {
           expect(reply).toContain('(truncated)');
@@ -16741,7 +11959,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         const reply = started.replies.at(-1)!;
         expect(reply).toContain(MODEL);
         for (const sentence of [DELIVERY, CHECK, INVESTIGATE, ...rows.map(({ line }) => line)]) expect(reply).not.toContain(sentence);
-        expect(reply).toContain('✕ aborted');
+        expect(reply).toContain('\n✕ aborted: the turn was aborted before the work settled.\n');
         expect(applied).toEqual([]);
       } finally { await shell.dispose?.(); }
     });
@@ -16775,7 +11993,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         });
         // An unreadable view is fail-closed evidence of unresolved effects,
         // so the shell asks this runtime for its envelope identities.
-        runtime.unresolvedEffectEnvelopes = () => [];
       }),
     );
     await unreadable.init!(stubSession().session);
@@ -16791,354 +12008,26 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   });
 
   it('publishes the leaf’s advertised pairs as a detached frozen reading', async () => {
-    const code = advertising([RETRY, { id: 'abandon:step', label: 'Give up', standing: 'ready' }]);
+    const code = advertising([RETRY, { id: 'abandon:step', label: 'Give up' }]);
     const shell = makeShell(code);
     await shell.init!(stubSession().session);
     await shell.handleBossTurn(turn('/code first task'), stubContext().context);
 
     const published = shell.describeRuntimeActions!();
     expect(published).toEqual([
-      { id: 'retry:step', label: 'Retry: run the failing step again', standing: 'ready' },
-      { id: 'abandon:step', label: 'Give up', standing: 'ready' },
+      { id: 'retry:step', label: 'Retry: run the failing step again' },
+      { id: 'abandon:step', label: 'Give up' },
     ]);
     expect(Object.isFrozen(published)).toBe(true);
     expect(Object.isFrozen(published[0])).toBe(true);
     await shell.dispose?.();
   });
 
-  // DR-063 §3/§4: the standing the leaf publishes reaches the host, the
-  // Captain's decision digest, and the Boss-visible report, so no surface
-  // offers a control without saying what running it would do.
-  it('carries each advertised standing to the host, the digest, and the Boss', async () => {
-    const code = advertising([
-      {
-        id: 'reconcile:unresolved-effect',
-        label: 'Retry unresolved effect reconciliation',
-        standing: 'no-op',
-        reason: 'receipt-complete',
-      },
-      {
-        id: 'abandon:unresolved-effect',
-        label: 'Abandon unresolved workflow attempt',
-        standing: 'ready',
-      },
-    ]);
-    const createUnresolved = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createUnresolved(options, hostCapabilities) as FakeRuntime;
-      // A leaf advertising the unresolved-effect controls owes the shell its
-      // envelope identities.
-      runtime.unresolvedEffectEnvelopes = () => [];
-      return runtime;
-    };
-    const shell = makeShell(code);
-    await shell.init!(stubSession().session);
-    await shell.handleBossTurn(turn('/code first task'), stubContext().context);
-
-    expect(shell.describeRuntimeActions!()).toEqual([
-      {
-        id: 'reconcile:unresolved-effect',
-        label: 'Retry unresolved effect reconciliation',
-        standing: 'no-op',
-        reason: 'receipt-complete',
-      },
-      {
-        id: 'abandon:unresolved-effect',
-        label: 'Abandon unresolved workflow attempt',
-        standing: 'ready',
-      },
-    ]);
-    // The shell's own control is `ready` whatever the leaf offers.
-    expect(shell.describeShellActions!()).toEqual([
-      { id: 'give-up', label: 'Stop /code', standing: 'ready' },
-    ]);
-
-    const asked = stubContext([
-      captainJson({ action: 'respond' }),
-      { status: 'ok', turnId: 2, finalText: 'Here is where it stands.' },
-    ]);
-    await shell.handleBossTurn(turn('what went wrong?', 2), asked.context);
-    const digest =
-      asked.captainCalls.find((call) => isDecisionPrompt(call.prompt))?.prompt ??
-      '';
-    expect(digest).toContain(
-      '- reconcile:unresolved-effect: Retry unresolved effect reconciliation (no-op: receipt-complete)',
-    );
-    expect(digest).toContain(
-      '- abandon:unresolved-effect: Abandon unresolved workflow attempt',
-    );
-    expect(digest).not.toContain(
-      '- abandon:unresolved-effect: Abandon unresolved workflow attempt (',
-    );
-    expect(digest).toContain(
-      'An action marked no-op runs and changes nothing; a blocked action cannot run at all.',
-    );
-    await shell.dispose?.();
-  });
-
-  // DR-063 §3: a leaf that publishes no standing advertises what it always
-  // did, so an older bespoke runtime keeps working and every surface reads it
-  // as `ready`.
-  it('reads an action that publishes no standing as ready', async () => {
-    const code = advertising([
-      { id: 'retry:step', label: 'Retry: run the failing step again' } as never,
-    ]);
-    const shell = makeShell(code);
-    await shell.init!(stubSession().session);
-    await shell.handleBossTurn(turn('/code first task'), stubContext().context);
-
-    expect(shell.describeRuntimeActions!()).toEqual([
-      {
-        id: 'retry:step',
-        label: 'Retry: run the failing step again',
-        standing: 'ready',
-      },
-    ]);
-
-    const asked = stubContext([
-      captainJson({ action: 'respond' }),
-      { status: 'ok', turnId: 2, finalText: 'Here is where it stands.' },
-    ]);
-    await shell.handleBossTurn(turn('what went wrong?', 2), asked.context);
-    const digest =
-      asked.captainCalls.find((call) => isDecisionPrompt(call.prompt))?.prompt ??
-      '';
-    expect(digest).toContain(
-      '- retry:step: Retry: run the failing step again',
-    );
-    expect(digest).not.toContain('no-op');
-    await shell.dispose?.();
-  });
-
-  it.each([
-    ['one commit', undefined, false],
-    [
-      'two commits, listed oldest first (DR-088)',
-      [COMMITTED_BEFORE_FAILURE_FIRST_OID, COMMITTED_BEFORE_FAILURE_OID],
-      false,
-    ],
-    [
-      'two commits an unresolved entry also names (DR-088)',
-      [COMMITTED_BEFORE_FAILURE_FIRST_OID, COMMITTED_BEFORE_FAILURE_OID],
-      true,
-    ],
-  ] as const)('states as fact the commits a turn proved before its leaf parked: %s (DR-089)', async (
-    _label,
-    commits,
-    unresolved,
-  ) => {
-    // W-23: the step committed, the run then failed, and the closing reply
-    // told the Boss nothing was written. The receipt's commits now join the
-    // settlement facts and the Boss-visible report beside the failure.
-    const rootSessionId = '21000000-0000-4000-8000-0000000000a8';
-    const committed = committedBeforeFailureTestLedger(
-      'code',
-      rootSessionId,
-      commits,
-    );
-    let current = emptyPlaybookEffectLedger();
-    let parked = false;
-    const malformed = {
-      name: 'MalformedActorOutput',
-      message: 'The acting player returned an unrecognized or incomplete result.',
-    };
-    const code = fakeCodeEntry(async (runtime) => {
-      current = committed;
-      parked = true;
-      runtime.snapshot = runtimeSnapshot('code', playbookState('failed'), {
-        turn: 1,
-        effectLedger: committed,
-      });
-      return { outcome: 'failed', state: playbookState('failed'), error: malformed };
-    });
-    delete code.entry.summaryPolicy;
-    const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.describe = () =>
-        parked
-          ? {
-              state: playbookState('failed'),
-              stateDescription: 'The step failed and is waiting for Boss.',
-              pendingQuestions: [],
-              actions: [RETRY],
-              lastError: malformed,
-            }
-          : {
-              state: playbookState('ready'),
-              stateDescription: 'The step is waiting for Boss.',
-              pendingQuestions: [],
-              actions: [],
-            };
-      if (unresolved) {
-        runtime.unresolvedEffectEnvelopes = () =>
-          parked
-            ? [{ kind: 'boundary', boundaryId: committed.boundaries[0]!.boundaryId }]
-            : [];
-      }
-      return runtime;
-    };
-    const capabilityBase = fakeHostCapabilities(
-      code.entry,
-      'committed-before-failure-lease',
-    );
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...capabilityBase,
-      effectLedger: {
-        snapshot: vi.fn(() => current),
-        writeAhead: vi.fn(async () => current),
-      },
-    };
-    const shell = makeShell(code, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(
-      turn('/code commit the intent records'),
-      context.context,
-    );
-
-    const reply = context.replies.at(-1)!;
-    // CAPTAIN-85: one marked line per receipt, before every unresolved
-    // entry and the failure line, whether or not an entry names its commit.
-    const report = `✓ ${(commits ?? [COMMITTED_BEFORE_FAILURE_OID]).join(' · ')} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`;
-    expect(reply).toContain(report);
-    expect(reply.split(report)).toHaveLength(2);
-    expect(reply.indexOf(report)).toBeLessThan(reply.indexOf('✕ '));
-    if (unresolved) {
-      expect(reply).toContain(
-        `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
-      );
-      expect(reply.indexOf(report)).toBeLessThan(
-        reply.indexOf('Repository-effect evidence:'),
-      );
-    }
-    // The closing-reply prompt reads the commits as one settlement fact.
-    const fact =
-      commits === undefined
-        ? `The step made one new commit, ${COMMITTED_BEFORE_FAILURE_OID}, on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}.`
-        : `The step made 2 new commits on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}, oldest first: ${commits.join(', ')}.`;
-    const closing = context.captainCalls.filter(({ prompt }) => prompt.includes(fact));
-    expect(closing.length).toBeGreaterThan(0);
-    for (const { prompt } of closing) expect(prompt.split(fact)).toHaveLength(2);
-    // The commits are reported beside the failure, never as an unresolved
-    // effect of their own.
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual(
-      unresolved
-        ? [
-            {
-              classification: 'multiple-commits',
-              baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-              afterHead: COMMITTED_BEFORE_FAILURE_OID,
-            },
-          ]
-        : [],
-    );
-    // CAPTAIN-98: a later reply states the failure line and any entry naming
-    // the reported commits again as state, and none carries their line.
-    for (const id of [2, 3]) {
-      const later = stubContext([
-        captainJson({ action: 'respond', text: 'It is still parked.' }),
-      ]);
-      await shell.handleBossTurn(turn('where does it stand?', id), later.context);
-      const again = later.replies.at(-1)!;
-      expect(again.split('✕ ')).toHaveLength(2);
-      if (unresolved) {
-        expect(again).toContain(
-          `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
-        );
-      }
-      expect(again).not.toContain(report);
-      shell.exportSettlement();
-    }
-    await shell.dispose?.();
-  });
-
-  it.each(['malformed', 'refused'])('orders two boundaries\' facts before the unresolved-effect entries on a %s result (CAPTAIN-98, -103)', async (result) => {
-    const rootSessionId = '21000000-0000-4000-8000-0000000000a9';
-    const carried = carriedPreExistingTestLedger('code', rootSessionId);
-    const committed = committedBeforeFailureTestLedger('code', rootSessionId);
-    const ledger = assertPlaybookEffectLedger({
-      ...committed,
-      boundaries: [
-        { ...carried.boundaries[0]!, sequence: 1 },
-        { ...committed.boundaries[0]!, sequence: 2 },
-      ],
-    });
-    let current = emptyPlaybookEffectLedger();
-    let parked = false;
-    const failure = result === 'refused'
-      ? { name: 'Error', message: 'The judgment failed.', cause: {
-          code: 'judge-failed' as const, evidence: { reason: 'corrective semantic candidate is invalid' },
-        } }
-      : { name: 'MalformedActorOutput', message: 'The acting player returned an unrecognized or incomplete result.' };
-    const code = fakeCodeEntry(async (runtime) => {
-      current = ledger;
-      parked = true;
-      runtime.snapshot = runtimeSnapshot('code', playbookState('failed'), {
-        turn: 1,
-        effectLedger: ledger,
-      });
-      return { outcome: 'failed', state: playbookState('failed'), error: failure };
-    });
-    delete code.entry.summaryPolicy;
-    const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
-      runtime.describe = () => ({
-        state: playbookState(parked ? 'failed' : 'ready'),
-        stateDescription: 'The step is waiting for Boss.',
-        pendingQuestions: [],
-        actions: parked ? [RETRY] : [],
-        ...(parked ? { lastError: failure } : {}),
-      });
-      runtime.unresolvedEffectEnvelopes = () =>
-        parked ? [{ kind: 'boundary', boundaryId: committed.boundaries[0]!.boundaryId }] : [];
-      return runtime;
-    };
-    const capabilities: PlaybookHostConstructionCapabilities = {
-      ...fakeHostCapabilities(code.entry, 'two-boundaries-lease'),
-      effectLedger: {
-        snapshot: vi.fn(() => current),
-        writeAhead: vi.fn(async () => current),
-      },
-    };
-    const shell = makeShell(code, {
-      sessionIds: [rootSessionId],
-      hostCapabilities: { code: capabilities },
-    });
-    await shell.init!(stubSession().session);
-    const context = stubContext();
-    await shell.handleBossTurn(turn('/code commit both'), context.context);
-
-    const reply = context.replies.at(-1)!;
-    const lines = [
-      ...(result === 'refused' ? [
-        "The step's result could not be verified.",
-        'The run has no proof of delivery.',
-        'Check what has already been done before trying again.',
-      ] : []),
-      `✓ ${CARRIED_COMMIT_OID}\n`,
-      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make`,
-      `✓ ${COMMITTED_BEFORE_FAILURE_OID} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`,
-      'Repository-effect evidence:',
-      ...(result === 'refused' ? ['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code'] : []),
-    ];
-    const at = lines.map((line) => {
-      expect(reply.split(line)).toHaveLength(2);
-      return reply.indexOf(line);
-    });
-    expect(at).toEqual([...at].sort((a, b) => a - b));
-    await shell.dispose?.();
-  });
-
   it('reports the parked failure and its controls to the Boss exactly once', async () => {
     const code = advertising([RETRY]);
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+    code.entry.createRuntime = (options) => {
+      const runtime = createRuntime(options) as FakeRuntime;
       const describe = runtime.describe!;
       runtime.describe = () => ({
         ...describe(),
@@ -17161,10 +12050,10 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     const started = stubContext();
     await shell.handleBossTurn(turn('/code first task'), started.context);
 
-    // DR-090 §5: the failure line and the controls carry marks and
-    // identifiers, no English sentence or standing word.
+    // CAPTAIN-67: the failure line is the mark and why, each control its
+    // label.
     const report = [
-      '✕ player-failed · coder',
+      '✕ player-failed · coder: the coder call failed: The coder is down.',
       '▸ Retry: run the failing step again',
       '▸ Stop /code',
     ].join('\n');
@@ -17191,178 +12080,17 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   // prose — no error-class name first, a space, a capital letter first, a
   // terminal mark last, and no machine-shaped word — and is otherwise shown
   // once, whole, as recorded, in a code span, never replaced.
-  const HEAD_BEFORE = 'a'.repeat(40);
-  const HEAD_AFTER = 'b'.repeat(40);
-  const REPOSITORY_EVIDENCE =
-    "the repository evidence for the step is missing or inconsistent, so the step's outcome was not accepted.";
-  const RESULT_EVIDENCE =
-    "the step's reported result is incomplete or inconsistent, so its outcome was not accepted.";
   const defect = (reason: string): PlaybookFailureCause => ({
     code: 'runtime-defect',
     evidence: { reason },
   });
   const CAUSE_SENTENCES: readonly {
     readonly cause: PlaybookFailureCause;
-    /** The `Failure:` line's sentence. */
+    /** Why it failed, as the failure line says it after its mark. */
     readonly sentence: string;
     /** The leaf's fact, where it is not `/code failed: <sentence>`. */
     readonly fact?: string;
   }[] = [
-    {
-      cause: {
-        code: 'commit-missing',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'worktree-only-change',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_BEFORE,
-          paths: { uncommitted: ['src/a.ts'] },
-        },
-      },
-      sentence:
-        'the step had to commit its work and committed nothing; these changes are uncommitted: src/a.ts.',
-    },
-    {
-      cause: {
-        code: 'commit-residual',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'one-descendant-commit',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_AFTER,
-          commitOid: HEAD_AFTER,
-          paths: { uncommitted: ['stray.txt'], altered: [] },
-        },
-      },
-      sentence: `the commit ${HEAD_AFTER} left changes uncommitted: stray.txt.`,
-    },
-    {
-      cause: {
-        code: 'pre-existing-lost',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'one-descendant-commit',
-          baselineHead: HEAD_BEFORE,
-          paths: { lost: ['notes.md'] },
-        },
-      },
-      sentence: 'uncommitted changes you had were lost: notes.md.',
-    },
-    {
-      cause: {
-        code: 'commits-more-than-one',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'multiple-commits',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_AFTER,
-        },
-      },
-      sentence: `the step made more than one commit; HEAD moved from ${HEAD_BEFORE} to ${HEAD_AFTER}.`,
-    },
-    {
-      cause: {
-        code: 'history-rewritten',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'rewritten-or-non-descendant',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_AFTER,
-        },
-      },
-      sentence: `the repository history was rewritten; HEAD moved from ${HEAD_BEFORE} to ${HEAD_AFTER}.`,
-    },
-    {
-      cause: {
-        code: 'foreign-change',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_AFTER,
-          paths: { changed: ['README.md'] },
-        },
-      },
-      sentence: 'the repository changed during a step that required no changes: README.md.',
-    },
-    {
-      // call-continuation-3: a kept call found its repository changed
-      // before its next exchange.
-      cause: {
-        code: 'foreign-change',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_BEFORE,
-          paths: { changed: ['README.md'] },
-        },
-      },
-      sentence: "the repository was changed while the step's call was stopped: README.md.",
-    },
-    {
-      // A branch switched at the same commit names no path.
-      cause: {
-        code: 'foreign-change',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_BEFORE,
-          paths: { changed: [] },
-        },
-      },
-      sentence: "the repository was changed while the step's call was stopped.",
-    },
-    {
-      cause: {
-        code: 'observation-unstable',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'observation-ambiguous',
-          baselineHead: HEAD_BEFORE,
-        },
-      },
-      sentence: `the repository could not be observed after the step; the repository stood at ${HEAD_BEFORE} before it.`,
-    },
-    {
-      cause: {
-        code: 'attribution-ambiguous',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'observation-ambiguous',
-          baselineHead: HEAD_BEFORE,
-        },
-      },
-      sentence:
-        'the repository change could not be attributed to this step: it should have left one new commit but left a state that could not be read.',
-    },
-    {
-      cause: {
-        code: 'attribution-ambiguous',
-        evidence: {
-          required: 'one-descendant-commit',
-          observed: 'observation-ambiguous',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_AFTER,
-        },
-      },
-      sentence:
-        'the repository change could not be attributed to this step: it should have left one new commit but left a change that could not be attributed.',
-    },
-    {
-      cause: {
-        code: 'attribution-ambiguous',
-        evidence: {
-          required: 'unchanged',
-          observed: 'concurrent-or-foreign-change',
-          baselineHead: HEAD_BEFORE,
-          afterHead: HEAD_AFTER,
-        },
-      },
-      sentence:
-        'the repository change could not be attributed to this step: it should have left no change but left a change where the step required none.',
-    },
     // A `no-outcome` cause says what the reply was, then the reading's
     // account quoted as prose or shown once as recorded (CAPTAIN-71).
     ...(
@@ -17389,26 +12117,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
           evidence: { reply, account: 'plan_only' },
         },
         sentence: `${phrase} \`plan_only\`.`,
-      },
-    ]),
-    {
-      cause: { code: 'receipt-missing', evidence: { baselineHead: HEAD_BEFORE } },
-      sentence: `the step's effect on the repository was not fully recorded; the repository stood at ${HEAD_BEFORE} before it.`,
-    },
-    ...(['resolve', 'claim', 'init', 'root', 'target'] as const).flatMap((phase) => [
-      {
-        cause: {
-          code: 'repository-entry-failed' as const,
-          evidence: { phase, reason: 'The repository is unavailable.' },
-        },
-        sentence: 'the repository could not be prepared for this step. The repository is unavailable.',
-      },
-      {
-        cause: {
-          code: 'repository-entry-failed' as const,
-          evidence: { phase, reason: 'fatal: could not read .git/config' },
-        },
-        sentence: 'the repository could not be prepared for this step. `fatal: could not read .git/config`.',
       },
     ]),
     // The judge's closed reasons and its transport error stay in the
@@ -17488,23 +12196,9 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     ].map((reason) => ({ cause: defect(reason), sentence: reason })),
     // A reason the runtime mints from a closed set is said by its phrase.
     ...[
-      'missing-repository-receipt',
-      'invalid-repository-receipt',
-      'repository-disposition-mismatch',
-      'missing-effect-evidence',
-    ].map((reason) => ({ cause: defect(reason), sentence: REPOSITORY_EVIDENCE })),
-    ...[
-      'missing-presentation-evidence',
-      'missing-runtime-evidence',
-      'inconsistent-runtime-evidence',
-      'deferred player result has no semantic evidence',
-    ].map((reason) => ({ cause: defect(reason), sentence: RESULT_EVIDENCE })),
-    ...[
       'judge transport failed',
       'corrective judge failed',
       'corrective semantic candidate is invalid',
-      'saved semantic candidate is invalid',
-      'semantic correction budget is unavailable',
     ].map((reason) => ({
       cause: defect(reason),
       sentence: "the step's outcome could not be decided.",
@@ -17513,14 +12207,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       {
         reason: 'No declared outcome matches: The request needs a choice Boss has not made.',
         sentence: 'No declared outcome matches: The request needs a choice Boss has not made.',
-      },
-      {
-        reason: 'host omitted governed semantic settlement',
-        sentence: "the host did not settle the step's outcome.",
-      },
-      {
-        reason: 'deferred question did not receive an eligible durable binding',
-        sentence: "the step's question could not be kept for a later reply.",
       },
       {
         reason: 'callPlayer status "error"',
@@ -17554,38 +12240,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         reason: 'captainActor: callCaptain returned status=ok with no finalText',
         sentence: 'the Captain call returned nothing.',
       },
-      // Reasons the runtime mints behind its diagnostic label, whatever the
-      // label is.
-      {
-        reason: 'playbook retained governed semantic envelope is no longer exact',
-        sentence: "the step's retained result no longer matches.",
-      },
-      {
-        reason: 'CODE parallel state reviewing cohort failed',
-        sentence: 'a parallel step failed.',
-      },
-      {
-        reason: 'playbook governed semantic reconciliation remains unresolved',
-        sentence: "the step's outcome could not be reconciled.",
-      },
-      {
-        reason:
-          'CAPTAIN reconstructed governed output changed before FSM acceptance',
-        sentence: "the step's result changed before it was accepted.",
-      },
-      {
-        reason: 'playbook deferred continuation remains unresolved',
-        sentence: 'the deferred step is still unresolved.',
-      },
-      {
-        reason: 'CODE deferred player returned no result',
-        sentence: 'the deferred player returned nothing.',
-      },
-      {
-        reason:
-          'playbook governed outcome remains unresolved: host omitted governed semantic settlement',
-        sentence: "the step's outcome could not be settled.",
-      },
       {
         reason: 'unknown runtime defect',
         sentence: 'the runtime failed without saying why.',
@@ -17609,10 +12263,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         reason: '  judge transport failed \n',
         sentence: "the step's outcome could not be decided.",
       },
-      {
-        reason: 'playbook parallel state reviewing\u0007cohort failed',
-        sentence: 'a parallel step failed.',
-      },
     ].map(({ reason, sentence }) => ({ cause: defect(reason), sentence })),
     // Anything else is shown once, whole, as recorded, in a code span sized
     // to the backticks it holds: an error-class name first, which marks
@@ -17630,10 +12280,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       {
         reason: 'Retry failed: action "x" is not currently advertised',
         span: '`Retry failed: action "x" is not currently advertised`',
-      },
-      {
-        reason: 'CODE deferred player returned no result twice',
-        span: '`CODE deferred player returned no result twice`',
       },
       { reason: 'Connection to localhost:8080 was refused.', span: '`Connection to localhost:8080 was refused.`' },
       { reason: 'The macOS keychain is locked.', span: '`The macOS keychain is locked.`' },
@@ -17657,6 +12303,18 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         span: "`ENOENT: no such file or directory, open '/x/config.yaml'`",
       },
       { reason: 'the `verify` step exploded', span: '``the `verify` step exploded``' },
+      // A refused check's report: its several lines are said on one, each
+      // path after its own label.
+      {
+        reason: "The check refused it again. Where the reason below is cut, this step's record holds more of it.\nLeft uncommitted: notes.md\nLeft uncommitted: src/a b.ts\nCommit the work on top of 1a2b.\n",
+        span: "`The check refused it again. Where the reason below is cut, this step's record holds more of it. Left uncommitted: notes.md Left uncommitted: src/a b.ts Commit the work on top of 1a2b.`",
+      },
+      // A long one keeps its beginning, so the first paths, and says that it
+      // was cut.
+      {
+        reason: `The check refused it again.\n${'Left uncommitted: src/a.ts\n'.repeat(40)}`,
+        span: `\`${`The check refused it again. ${'Left uncommitted: src/a.ts '.repeat(40)}`.slice(0, 400)}… (truncated)\``,
+      },
     ].map(({ reason, span }) => ({
       cause: defect(reason),
       sentence: `the step failed with the error ${span}.`,
@@ -17671,7 +12329,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   });
 
   it('covers every reason the runtime mints with a Boss sentence', () => {
-    const { RUNTIME_REASON_PHRASES, LABELLED_RUNTIME_REASONS } = _internal;
+    const { RUNTIME_REASON_PHRASES } = _internal;
     const minted = CAUSE_SENTENCES.flatMap(({ cause, sentence }) =>
       cause.code === 'runtime-defect'
         ? [{ reason: cause.evidence.reason!, sentence }]
@@ -17680,13 +12338,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     for (const [reason, phrase] of Object.entries(RUNTIME_REASON_PHRASES)) {
       expect(minted).toContainEqual({ reason, sentence: phrase });
     }
-    for (const [pattern, phrase] of LABELLED_RUNTIME_REASONS) {
-      expect(
-        minted.some(
-          ({ reason, sentence }) => pattern.test(reason) && sentence === phrase,
-        ),
-      ).toBe(true);
-    }
   });
 
   it.each(CAUSE_SENTENCES.map((row) => ({ ...row, code: row.cause.code })))(
@@ -17694,8 +12345,8 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     async ({ cause, sentence, fact }) => {
       const code = advertising([RETRY]);
       const createRuntime = code.entry.createRuntime;
-      code.entry.createRuntime = (options, hostCapabilities) => {
-        const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+      code.entry.createRuntime = (options) => {
+        const runtime = createRuntime(options) as FakeRuntime;
         const describe = runtime.describe!;
         runtime.describe = () => ({
           ...describe(),
@@ -17708,18 +12359,17 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       const started = stubContext();
       await shell.handleBossTurn(turn('/code first task'), started.context);
 
-      // After a model-composed reply the marked failure line stays, once,
-      // naming the cause by its code, before the controls (DR-090 §5); the
-      // words stay with the facts the closing reply reads.
+      // After a model-composed reply the failure line stays, once, before
+      // the controls: the cause's mark and why it failed (CAPTAIN-67).
       const reply = started.replies.at(-1)!;
-      expect(reply).toMatch(
-        new RegExp(`\\n\\n✕ ${cause.code}(?: · [^\\n]*)?\\n▸ `),
-      );
+      const lines = reply.split('\n');
+      const at = lines.findIndex((line) => line.startsWith('✕ '));
+      expect(lines[at]).toMatch(new RegExp(`^✕ ${cause.code}(?: · [^:]*)?: `));
+      expect(lines[at]!.endsWith(`: ${sentence}`)).toBe(true);
+      expect(lines[at - 1]).toBe('');
+      expect(lines[at + 1]).toMatch(/^▸ /);
       expect(reply.match(/^✕ /gm)).toHaveLength(1);
-      expect(reply).not.toContain(sentence);
-      if (cause.code === 'repository-entry-failed') {
-        expect(reply.split('\n')).toContain('✕ repository-entry-failed');
-      }
+      expect(reply.split(sentence)).toHaveLength(2);
       // The result-phase prompt reads the same failure as the leaf's fact.
       const closing = started.captainCalls.find((call) =>
         isClosingReplyPrompt(call.prompt),
@@ -17775,11 +12425,11 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   const RECORDED_REASONS: readonly RecordedReasonCase[] = [
     {
       kind: 'a mapped cause',
-      message: 'ChildFailure: missing-repository-receipt',
-      cause: defect('missing-repository-receipt'),
-      phrase: REPOSITORY_EVIDENCE,
-      evidence: 'repository evidence for the step',
-      hidden: 'missing-repository-receipt',
+      message: 'ChildFailure: corrective judge failed',
+      cause: { code: 'judge-failed', evidence: { reason: 'corrective judge failed' } },
+      phrase: "the step's outcome could not be decided.",
+      evidence: 'outcome could not be decided',
+      hidden: 'corrective judge',
     },
     {
       kind: 'a sentence behind a class name',
@@ -17881,8 +12531,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       : `${subject} failed with the error ${reason.span}.`;
   const UNCONFIRMED =
     'Its complete outcome could not be confirmed, and it may have changed the session. It was not repeated automatically.';
-  const CLASSIFICATION_CODE =
-    /\((?:one-descendant-commit|multiple-commits|rewritten-or-non-descendant|worktree-only-change|concurrent-or-foreign-change|observation-ambiguous|incomplete)\)/;
   const FAILURE_PATHS = [
     'a returned failed run',
     'a thrown first turn',
@@ -17892,7 +12540,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     'a failed receipt with another error',
     'a give-up whose disposal fails',
     'a nested cleanup that fails',
-    'a failed run beside unresolved repository effects',
   ] as const;
   /** The matrix's paths, and the probe rows' paths beside them. */
   type FailurePath =
@@ -17900,17 +12547,14 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     | 'a thrown runtime action on a ready leaf'
     | 'a refused runtime action on a ready leaf'
     | 'a failed receipt on a ready leaf'
-    | 'a nested cleanup that fails, its caller failing with the same error'
-    | 'a thrown delivery beside unresolved repository effects'
-    | 'a thrown delivery beside unresolved repository effects on a ready leaf';
+    | 'a nested cleanup that fails, its caller failing with the same error';
   /** The failure statements the Boss reads, and the prompt's form of each. */
   const statementsFor = (
     path: (typeof FAILURE_PATHS)[number],
     reason: RecordedReasonCase,
   ): { readonly boss: readonly string[]; readonly prompt?: readonly string[] } => {
     switch (path) {
-      case 'a returned failed run':
-      case 'a failed run beside unresolved repository effects': {
+      case 'a returned failed run': {
         const fact = stated(reason, '/code');
         return { boss: [fact], prompt: [fact] };
       }
@@ -17942,7 +12586,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   };
   const NESTED_ROOT_ID = '31000000-0000-4000-8000-000000000001';
   const NESTED_CHILD_ID = '31000000-0000-4000-8000-000000000002';
-  const EFFECTS_ROOT_ID = '21000000-0000-4000-8000-000000000039';
   const unusableClosing = (turnId: number) => ({
     status: 'ok' as const,
     turnId,
@@ -18056,36 +12699,24 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     const leafError = other
       ? { name: 'TypeError', message: FLAG_MISSING }
       : { ...recorded, ...(reason.cause === undefined ? {} : { cause: reason.cause }) };
-    const effects = path.includes('beside unresolved repository effects');
     const delivery = path.startsWith('a thrown delivery');
     const action =
       path.startsWith('a thrown runtime action') ||
       path.startsWith('a failed receipt') ||
       path.startsWith('a refused runtime action');
-    const { ledger, references } = orderedLogicalUnresolvedEffectTestLedger(
-      'code',
-      EFFECTS_ROOT_ID,
-    );
     let parked = false;
     const code = fakeCodeEntry(async (runtime) => {
       if ((delivery || ready) && runtime.inputs.length === 1) {
         return quiescentResult();
       }
       if (!ready) parked = true;
-      if (effects) {
-        runtime.snapshot = runtimeSnapshot(
-          'code',
-          playbookState(parked ? 'failed' : 'ready'),
-          { turn: 1, effectLedger: ledger },
-        );
-      }
       if (path === 'a thrown first turn' || delivery) throw thrown();
       return { outcome: 'failed', state: playbookState('failed'), error: leafError };
     });
     delete code.entry.summaryPolicy;
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+    code.entry.createRuntime = (options) => {
+      const runtime = createRuntime(options) as FakeRuntime;
       runtime.describe = () =>
         parked
           ? {
@@ -18119,29 +12750,9 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
           },
         });
       }
-      if (effects) runtime.unresolvedEffectEnvelopes = () => references;
       return runtime;
     };
-    const shell = makeShell(
-      code,
-      effects
-        ? {
-            ...(command === 'code' ? {} : { commands: { code: command } }),
-            sessionIds: [EFFECTS_ROOT_ID],
-            hostCapabilities: {
-              code: {
-                ...fakeHostCapabilities(code.entry, 'failure-effects-lease'),
-                effectLedger: {
-                  snapshot: vi.fn(() => ledger),
-                  writeAhead: vi.fn(async () => ledger),
-                },
-              },
-            },
-          }
-        : command === 'code'
-          ? {}
-          : { commands: { code: command } },
-    );
+    const shell = makeShell(code, command === 'code' ? {} : { commands: { code: command } });
     await shell.init!(stubSession().session);
     const started = turn(`/${command} first task`);
     let failing: StubContext;
@@ -18178,7 +12789,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     const words = outsideSpans(text);
     expect(words).not.toMatch(/(?:Error|Exception|Failure|Defect): /);
     expect(words).not.toMatch(/\b[A-Z]{4,}: /);
-    expect(text).not.toMatch(CLASSIFICATION_CODE);
     for (const recorded of raw) expect(words).not.toContain(recorded);
   };
 
@@ -18207,7 +12817,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         ),
       );
     }
-    // No error-class name, error code, classification code, or mapped code
+    // No error-class name, error code, or mapped code
     // reaches the Boss outside a code span, and no `Failure:` line repeats a
     // listed statement's reason.
     for (const text of [reply, ...(facts ?? [])]) {
@@ -18216,11 +12826,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         reason.span === undefined ? [] : [reason.evidence],
       );
       if (reason.hidden !== undefined) expect(text).not.toContain(reason.hidden);
-    }
-    if (path === 'a failed run beside unresolved repository effects') {
-      expect(reply).toContain(
-        `- 1. Observed repository change: the repository gained more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`,
-      );
     }
     // A parked leaf's controls stay whatever the statements said.
     if (!path.startsWith('a give-up') && !path.startsWith('a nested')) {
@@ -18231,30 +12836,12 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   });
 
   // CAPTAIN-69/76: probe rows beside the matrix — a reason whose words
-  // CAPTAIN-9 withholds, a runtime's refusal, a label or subject CAPTAIN-9
-  // refuses, and a repository failure beside an unresolved-effect entry —
-  // each stated exactly once, nothing raw outside a code
+  // CAPTAIN-9 withholds, a runtime's refusal, and a label or subject
+  // CAPTAIN-9 refuses — each stated exactly once, nothing raw outside a code
   // span, and never zero times.
-  const MORE_THAN_ONE_COMMIT: PlaybookFailureCause = {
-    code: 'commits-more-than-one',
-    evidence: {
-      required: 'one-descendant-commit',
-      observed: 'multiple-commits',
-      baselineHead: HEAD_BEFORE,
-      afterHead: 'c'.repeat(40),
-    },
-  };
-  const MORE_THAN_ONE_COMMIT_REASON = `the step made more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}`;
-  const MORE_THAN_ONE_COMMIT_ENTRY = `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`;
-  const ADJUDICATOR_PATH_CAUSE: PlaybookFailureCause = {
-    code: 'commit-missing',
-    evidence: {
-      required: 'one-descendant-commit',
-      observed: 'worktree-only-change',
-      baselineHead: HEAD_BEFORE,
-      afterHead: HEAD_BEFORE,
-      paths: { uncommitted: ['src/adjudicator.ts'] },
-    },
+  const ADJUDICATOR_ROLE_CAUSE: PlaybookFailureCause = {
+    code: 'player-failed',
+    evidence: { roleId: 'adjudicator', error: { name: 'Error', message: 'The call is down.' } },
   };
   const NOT_ADVERTISED = 'action "retry:step" is not currently advertised';
   const PROBE_ROWS: readonly {
@@ -18436,48 +13023,18 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       ],
     },
     {
-      // Shell words that fail CAPTAIN-9 — a path in a cause's phrase — are
+      // Shell words that fail CAPTAIN-9 — a role in a cause's phrase — are
       // withheld with the reason they stand in, never the statement.
-      row: 'a repository cause whose path names control vocabulary',
+      row: 'a player failure whose role names control vocabulary',
       path: 'a returned failed run',
-      message: 'the step committed nothing',
-      cause: ADJUDICATOR_PATH_CAUSE,
+      message: 'the player failed',
+      cause: ADJUDICATOR_ROLE_CAUSE,
       marks: '/code failed',
       boss: ['/code failed with an internal error.'],
       prompt: [
-        '/code failed: the step had to commit its work and committed nothing; these changes are uncommitted: src/adjudicator.ts.',
+        '/code failed: the adjudicator call failed: The call is down.',
       ],
       withheld: ['adjudicator'],
-    },
-    {
-      // The entry names what was observed, never who made it (CAPTAIN-58),
-      // so it carries no failure's reason: the failure's fact stays beside
-      // it, and the entry is never dropped or merged.
-      row: 'a repository failure beside the unresolved-effect entry',
-      path: 'a failed run beside unresolved repository effects',
-      message: 'the step made more than one commit',
-      cause: MORE_THAN_ONE_COMMIT,
-      marks: 'more than one commit',
-      boss: [`/code failed: ${MORE_THAN_ONE_COMMIT_REASON}.`, MORE_THAN_ONE_COMMIT_ENTRY],
-      prompt: [`/code failed: ${MORE_THAN_ONE_COMMIT_REASON}.`],
-    },
-    {
-      row: 'a thrown delivery beside the unresolved-effect entry',
-      path: 'a thrown delivery beside unresolved repository effects',
-      message: 'the step made more than one commit',
-      cause: MORE_THAN_ONE_COMMIT,
-      marks: 'more than one commit',
-      boss: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`, MORE_THAN_ONE_COMMIT_ENTRY],
-      prompt: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`],
-    },
-    {
-      row: 'a thrown delivery beside the unresolved-effect entry on a ready leaf',
-      path: 'a thrown delivery beside unresolved repository effects on a ready leaf',
-      message: 'the step made more than one commit',
-      cause: MORE_THAN_ONE_COMMIT,
-      marks: 'more than one commit',
-      boss: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`, MORE_THAN_ONE_COMMIT_ENTRY],
-      prompt: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`],
     },
   ];
 
@@ -18499,40 +13056,31 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     }
     // A reply the guard shortened still lists what happened, and no
     // `Failure:` line repeats a reason a listed statement carries.
-    if (row.boss.some((line) => !/^\d+\. /.test(line))) {
-      expect(reply).toContain('Here is what happened:');
-    }
+    expect(reply).toContain('Here is what happened:');
     expect(reply).not.toContain('Failure:');
-    if (row.path.includes('beside unresolved repository effects')) {
-      expect(reply.split(MORE_THAN_ONE_COMMIT_REASON)).toHaveLength(2);
-      expect(reply).toContain(
-        `- 2. Observed repository change: the repository gained one new commit; HEAD moved from ${HEAD_BEFORE} to the proven commit ${'b'.repeat(40)}.`,
-      );
-      expect(reply).toContain(
-        'This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.',
-      );
-    }
   });
 
-  // CAPTAIN-69: after a model's reply the marked failure line names no
-  // recorded text, and a mark whose words fail CAPTAIN-9 reads its code
-  // alone (DR-090 §5).
+  // CAPTAIN-69: after a model's reply the failure line says neither words
+  // CAPTAIN-9 withholds nor the shell's control vocabulary, and a mark whose
+  // words fail reads its code alone.
   it.each([
     {
       row: 'a recorded reason repeating the supplied id',
       cause: defect('apply retry:step settled with outcome aborted'),
+      line: 'runtime-defect: the step failed with an internal error.',
       withheld: 'retry:step',
     },
     {
-      row: 'a phrased reason whose path names control vocabulary',
-      cause: ADJUDICATOR_PATH_CAUSE,
+      row: 'a phrased reason whose role names control vocabulary',
+      cause: ADJUDICATOR_ROLE_CAUSE,
+      line: `${ADJUDICATOR_ROLE_CAUSE.code} with an internal error.`,
       withheld: 'adjudicator',
     },
-  ])('says a marked failure line after a model reply without withheld words: $row', async ({ cause, withheld }) => {
+  ])('says a marked failure line after a model reply without withheld words: $row', async ({ cause, line, withheld }) => {
     const code = advertising([RETRY]);
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+    code.entry.createRuntime = (options) => {
+      const runtime = createRuntime(options) as FakeRuntime;
       const describe = runtime.describe!;
       runtime.describe = () => ({
         ...describe(),
@@ -18545,8 +13093,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     const started = stubContext();
     await shell.handleBossTurn(turn('/code first task'), started.context);
     const reply = started.replies.at(-1)!;
-    // DR-090 §5: the marked line reads the cause's code alone.
-    expect(reply).toContain(`\n\n✕ ${cause.code}\n▸ `);
+    expect(reply).toContain(`\n\n✕ ${line}\n▸ `);
     expect(reply).not.toContain(withheld);
     await shell.dispose?.();
   });
@@ -18567,8 +13114,8 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     });
     delete code.entry.summaryPolicy;
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (options, hostCapabilities) => {
-      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+    code.entry.createRuntime = (options) => {
+      const runtime = createRuntime(options) as FakeRuntime;
       runtime.describe = () => ({
         state: playbookState('failed'),
         stateDescription: 'The step failed and is waiting for Boss.',
@@ -18668,7 +13215,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   // CAPTAIN-62: the shell's own control, which is not the leaf's and does not
   // depend on anything the leaf publishes — a leaf offering nothing, or one
   // whose control view throws, still leaves the Boss a way out of the run.
-  const GIVE_UP = Object.freeze({ id: 'give-up', label: 'Stop /code', standing: 'ready' });
+  const GIVE_UP = Object.freeze({ id: 'give-up', label: 'Stop /code' });
 
   it('publishes one give-up while a root is engaged, whatever its leaf offers', async () => {
     const idle = makeShell(fakeCodeEntry());
@@ -18701,7 +13248,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
           disposition: 'rejected',
           reason: 'unreachable',
         });
-        runtime.unresolvedEffectEnvelopes = () => [];
       }),
     );
     await unreadable.init!(stubSession().session);
@@ -18847,49 +13393,17 @@ describe('Boss-facing failure words (CAPTAIN-69, CAPTAIN-71, CAPTAIN-74)', () =>
       ),
     ).toEqual([`/code failed: ${nested}`]);
     // Only a fact that stays weighs a later one: what a dropped fact held
-    // and no entry carries is still said.
+    // is still said.
     expect(
       bossReport(
         [
+          'The step stalled.',
           '/code failed: the step stalled. It was not repeated automatically.',
           'It was not repeated automatically.',
-          {
-            kind: 'entry',
-            text: '1. Possible repository effect, which could not be excluded: the step stalled; no HEAD was available after it.',
-          },
         ],
         ['the step stalled.'],
       ),
-    ).toEqual([
-      'It was not repeated automatically.',
-      '1. Possible repository effect, which could not be excluded: the step stalled; no HEAD was available after it.',
-    ]);
-  });
-
-  it('never drops an unresolved-effect entry, and drops a fact one carries', () => {
-    const reason = 'the step stalled; the repository stood at X before it.';
-    const fact = `/review failed: ${reason}`;
-    const entry = (n: number) => ({
-      kind: 'entry' as const,
-      text: `${n}. Possible repository effect, which could not be excluded: the step stalled; the repository stood at X before it; no HEAD was available after it.`,
-    });
-    // Wherever each stands, and whatever else the fact says.
-    expect(bossReport([fact, entry(1)], [reason])).toEqual([entry(1).text]);
-    expect(bossReport([entry(1), fact], [reason])).toEqual([entry(1).text]);
-    const longer = `The deliver action failed: ${reason} Its complete outcome could not be confirmed, and it may have changed the session. It was not repeated automatically.`;
-    expect(bossReport([longer, entry(1)], [reason])).toEqual([entry(1).text]);
-    // Two entries that read alike record two boundaries, and both stay.
-    expect(bossReport([entry(1), entry(2), fact], [reason])).toEqual([
-      entry(1).text,
-      entry(2).text,
-    ]);
-    // A fact never drops an entry, even one whose words it holds whole.
-    expect(bossReport([`Seen: ${entry(1).text}`, entry(1)])).toEqual([
-      `Seen: ${entry(1).text}`,
-      entry(1).text,
-    ]);
-    // A reason nobody rendered is no reason: the fact is weighed as itself.
-    expect(bossReport([fact, entry(1)])).toEqual([fact, entry(1).text]);
+    ).toEqual(['The step stalled.', 'It was not repeated automatically.']);
   });
 
   it('keeps words standing inside a longer word or command', () => {
@@ -18942,20 +13456,7 @@ describe('Boss-facing failure words (CAPTAIN-69, CAPTAIN-71, CAPTAIN-74)', () =>
       '/code failed with the error `xy`.',
       failure.text,
     ]);
-    expect(
-      bossReport([
-        {
-          kind: 'entry',
-          text: '1. Possible repository effect, which could not be excluded: the flag file is missing; no HEAD was available after it.',
-        },
-        {
-          text: 'Failure: the flag file is missing.',
-          kind: 'failure',
-          reason: 'the flag file is missing.',
-        },
-      ]),
-    ).toHaveLength(1);
-    // Neither a fact nor an entry is ever dropped for a `Failure:` line.
+    // No fact is ever dropped for a `Failure:` line.
     expect(
       bossReport([
         { text: 'Failure: the step failed.', kind: 'failure', reason: 'the step failed.' },
@@ -19024,18 +13525,12 @@ describe('Boss-facing failure words (CAPTAIN-69, CAPTAIN-71, CAPTAIN-74)', () =>
       // A reason the runtime mints from a closed set is said by its phrase.
       ['/code', { message: 'callPlayer status "error"' }, '/code failed: the player reported an error without a message.'],
       ['/code', { message: 'unknown runtime defect' }, '/code failed: the runtime failed without saying why.'],
-      ['/code', { message: 'host omitted governed semantic settlement' }, "/code failed: the host did not settle the step's outcome."],
       ['/code', { message: 'captainActor: callCaptain status "aborted"' }, '/code failed: the Captain call did not complete.'],
       ['/code', { message: 'captainActor: callCaptain returned status=ok with no finalText' }, '/code failed: the Captain call returned nothing.'],
       ['the coder call', { message: 'Unknown error' }, 'The coder call failed: an unknown error.'],
-      ['/code', { message: 'playbook parallel state reviewing cohort failed' }, '/code failed: a parallel step failed.'],
-      ['/code', { message: 'My Playbook deferred player returned no result' }, '/code failed: the deferred player returned nothing.'],
       ['the coder call', { message: 'captainBridge: callPlayer returned status=ok with no finalText' }, 'The coder call failed: the player call returned nothing.'],
-      ['/code', { message: 'CODE governed outcome remains unresolved: judge transport failed' }, "/code failed: the step's outcome could not be settled."],
       ['/code', { message: '\tunknown runtime defect \n' }, '/code failed: the runtime failed without saying why.'],
-      // Only a whole minted reason is phrased: one inside a longer text, or
-      // one missing its label, is not.
-      ['/code', { message: 'deferred player returned no result' }, '/code failed with the error `deferred player returned no result`.'],
+      // Only a whole minted reason is phrased: one inside a longer text is not.
       ['/code', { message: 'Retry failed: action "x" is not currently advertised' }, '/code failed with the error `Retry failed: action "x" is not currently advertised`.'],
       ['/code', { message: 'unknown runtime defect occurred' }, '/code failed with the error `unknown runtime defect occurred`.'],
       [
@@ -19052,10 +13547,10 @@ describe('Boss-facing failure words (CAPTAIN-69, CAPTAIN-71, CAPTAIN-74)', () =>
       [
         '/code',
         {
-          message: 'missing-repository-receipt',
-          cause: { code: 'runtime-defect', evidence: { reason: 'missing-repository-receipt' } },
+          message: 'coder exploded',
+          cause: { code: 'runtime-defect', evidence: { reason: 'unknown runtime defect' } },
         },
-        "/code failed: the repository evidence for the step is missing or inconsistent, so the step's outcome was not accepted.",
+        '/code failed: the runtime failed without saying why.',
       ],
       [
         '/code',
@@ -19122,14 +13617,7 @@ describe('Playbook Captain public module surface (CAPTAIN-18)', () => {
         },
         captainAdapter: 'claude',
       },
-      {
-        hostCapabilities: {
-          code: fakeHostCapabilities(
-            codePlaybookRegistryEntry,
-            'public-module-surface',
-          ),
-        },
-      },
+      { cwd: SESSION_CWD },
     );
     const session = stubSession([
       { id: 'code-coder', adapter: 'claude' },
@@ -19290,14 +13778,12 @@ describe('portable provider continuity (session-storage-8)', () => {
     await shell.dispose?.();
   });
 
-  it.each(['success', 'error with token', 'ordinary error', 'throw', 'second rejection', 'aborted rejection'])(
-    'handles player %s within one logical runtime call', async (kind) => {
+  it.each(['rejection', 'error with token', 'ordinary error', 'throw', 'aborted rejection'])(
+    'ends a player call at its %s without another attempt', async (kind) => {
       const runtimeResults: unknown[] = [];
-      const compact = 'Boss reply: choose tier 3.\n\nOriginal request: expose accurate model capabilities.';
-      const complete = 'Your previous question: Which tier?\n\n' + compact;
       const registry = fakeCodeEntry(async (runtime, runtimeTurn) => {
         const store = runtime.session!.playerSessions!;
-        const result = await runtime.ports!.callPlayer('coder', compact, runtimeTurn.signal, { resume: store.select('coder'), freshPrompt: complete });
+        const result = await runtime.ports!.callPlayer('coder', 'Original request', runtimeTurn.signal, { resume: store.select('coder') });
         runtimeResults.push(result);
         if (result.status === 'ok' || result.resumeToken !== undefined) store.update('coder', result.resumeToken);
       });
@@ -19309,8 +13795,7 @@ describe('portable provider continuity (session-storage-8)', () => {
       shell.setTurnAttachments([attachment]);
       const seed = stubContext();
       let participantId = '';
-      seed.context.callPlayer = async (playerId, prompt) => {
-        expect(prompt).toBe(complete);
+      seed.context.callPlayer = async (playerId) => {
         participantId = playerId;
         return { status: 'ok', playerId, turnId: 1, finalText: 'seed', resumeToken: 'old-player' };
       };
@@ -19324,32 +13809,24 @@ describe('portable provider continuity (session-storage-8)', () => {
         if (kind === 'error with token') return { status: 'error', playerId, turnId: 1, error: 'provider stopped after checkpoint', resumeToken: 'checkpoint-player' };
         if (kind === 'ordinary error') return { status: 'error', playerId, turnId: 1, error: 'SESSION_RESUME_REJECTED diagnostic' };
         if (kind === 'aborted rejection') context.controller.abort(new Error('cancelled'));
-        if (calls.length === 1 || kind === 'second rejection') return { ...rejected, playerId };
-        return { status: 'ok', playerId, turnId: 1, finalText: 'completed', resumeToken: 'new-player' };
+        return { ...rejected, playerId };
       };
       await shell.handleBossTurn(turn('/code continue', 2), context.context).catch((error: unknown) => {
         if (kind !== 'aborted rejection') throw error;
       });
-      const retry = kind === 'success' || kind === 'second rejection';
-      expect(calls.map((call) => call.options?.resume)).toEqual(retry ? ['old-player', false] : ['old-player']);
-      if (retry) {
-        expect(calls[0]?.prompt).toBe(compact);
-        expect(calls[1]?.prompt).toBe(complete);
-        expect(calls[1]?.options?.settings).toEqual(calls[0]?.options?.settings);
-        expect(calls[1]?.options?.attachments).toEqual(calls[0]?.options?.attachments);
-        expect(calls[0]?.options?.attachments).toEqual([{path:`/owned/${attachment.assetId.slice(7)}`,mimeType:'image/png'}]);
-      }
+      expect(calls.map((call) => call.options?.resume)).toEqual(['old-player']);
+      expect(calls[0]?.options?.attachments).toEqual([{path:`/owned/${attachment.assetId.slice(7)}`,mimeType:'image/png'}]);
       expect(registry.runtimes[0]?.inputs.map(({ text }) => text)).toEqual(['seed', 'continue']);
       const participantEvents = log.events.filter((event) => event[1] === participantId);
       expect(participantEvents).toEqual([
         ['before', participantId],
-        ...(retry ? [['reset', participantId, 'rejected_hint'], ['before', participantId]] : []),
-        ...(kind === 'success' || kind === 'error with token' ? [['ack', participantId, kind === 'success' ? 'new-player' : 'checkpoint-player', registry.runtimes[0]!.session!.rootSessionId]] : []),
+        ...(kind === 'rejection' ? [['reset', participantId, 'rejected_hint']] : []),
+        ...(kind === 'error with token' ? [['ack', participantId, 'checkpoint-player', registry.runtimes[0]!.session!.rootSessionId]] : []),
       ]);
       for (const result of runtimeResults) expect(result).not.toHaveProperty('errorCode');
       if (kind !== 'aborted rejection') {
         expect(registry.runtimes[0]?.session?.playerSessions?.select('coder')).toBe(
-          kind === 'success' ? 'new-player' : kind === 'error with token' ? 'checkpoint-player' : kind === 'second rejection' ? false : 'old-player',
+          kind === 'error with token' ? 'checkpoint-player' : kind === 'rejection' ? false : 'old-player',
         );
       }
       await shell.dispose?.();
@@ -19555,9 +14032,9 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     code: 'judge-failed',
     evidence: { reason: 'the judge reply named no outcome' },
   } as PlaybookFailureCause;
-  const RETRY = Object.freeze({ id: 'retry:step', label: 'Retry: run the failing step again', standing: 'ready' as const });
-  const GIVE_UP = Object.freeze({ id: 'give-up', label: 'Stop /code', standing: 'ready' as const });
-  const INVESTIGATE = Object.freeze({ id: 'investigate:1', label: 'Investigate /code', standing: 'ready' as const });
+  const RETRY = Object.freeze({ id: 'retry:step', label: 'Retry: run the failing step again' });
+  const GIVE_UP = Object.freeze({ id: 'give-up', label: 'Stop /code' });
+  const INVESTIGATE = Object.freeze({ id: 'investigate:1', label: 'Investigate /code' });
   const DIAGNOSIS = `The check stopped because the lint tool is missing: the coder said "${FINAL}" and the script printed "${OUTPUT}". Install the tool, then retry.`;
 
   class Rec {
@@ -19584,19 +14061,11 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     // `secondCall` names the second player call: `player-1` again records a
     // second exchange of the first call. `calls` gives each player start, and
     // its finish, the call identity the runtime traces (troubleshooting-5);
-    // where it names none, the record carries none. `links` gives each player
-    // start, and its finish, the effect boundary the runtime traces it ran
-    // under (troubleshooting-2); where it names none, the record carries none.
-    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object, judgeReply = true, secondCall = 'player-2', calls: { readonly first?: string; readonly second?: string } = {}, links: { readonly first?: string; readonly second?: string } = {}): void {
+    // where it names none, the record carries none.
+    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object, judgeReply = true, secondCall = 'player-2', calls: { readonly first?: string; readonly second?: string } = {}): void {
       const t = (type: string, payload: object, callId?: string) => this.trace(sessionId, 'code', type, payload, callId);
-      const first = {
-        ...(calls.first === undefined ? {} : { call: calls.first }),
-        ...(links.first === undefined ? {} : { boundary: links.first }),
-      };
-      const second = {
-        ...(calls.second === undefined ? {} : { call: calls.second }),
-        ...(links.second === undefined ? {} : { boundary: links.second }),
-      };
+      const first = calls.first === undefined ? {} : { call: calls.first };
+      const second = calls.second === undefined ? {} : { call: calls.second };
       t('session.started', {
         state: { stateId: 'ready' },
         stateDescriptions: { stImplement: 'Implement the intent', stCheck: 'Check the change' },
@@ -19643,8 +14112,8 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     const code = fakeCodeEntry();
     delete code.entry.summaryPolicy;
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (o, h) => {
-      const runtime = createRuntime(o, h) as FakeRuntime;
+    code.entry.createRuntime = (o) => {
+      const runtime = createRuntime(o) as FakeRuntime;
       runtime.describe = () => ({
         state: playbookState('failed'),
         stateDescription: 'The step failed and is waiting for Boss.',
@@ -19693,20 +14162,10 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     record.captain();
     record.run(RUN, undefined, undefined, options.judgeReply ?? true);
     const { code, applied } = stoppedCode({ pending: options.pending, recovery: options.recovery, ...(options.cause === undefined ? {} : { cause: options.cause }) });
-    // A preparation holds the worktree's claim (recovery-7).
-    const caps = fakeHostCapabilities(code.entry, 'default-code-lease');
-    const hostCapabilities = options.recovery
-      ? {
-          hostCapabilities: {
-            code: { ...caps, repository: { ...caps.repository, acquire: vi.fn(async () => ({ assertOwner: async () => undefined, release: async () => undefined })) } },
-          } as PlaybookCaptainDeps['hostCapabilities'],
-        }
-      : {};
     const aborts: (string | undefined)[] = [];
     const shell = makeShell(code, {
       sessionIds: [RUN],
       ...(options.readRunRecord === false ? {} : { readRunRecord: typeof options.readRunRecord === 'function' ? options.readRunRecord : record.read }),
-      ...hostCapabilities,
       ...(options.abortPreparation === false
         ? {}
         : { abortPreparation: options.abortPreparation ?? ((reason) => { aborts.push(reason); }) }),
@@ -19785,7 +14244,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     // The authored instructions first, then each block in order.
     expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
     const labels = [...prompt.matchAll(/^\[([A-Z][a-z]+(?: [a-z]+)*)\]$/gm)].map(([, label]) => label);
-    expect(labels).toEqual(['Run outline', 'Run record', 'Failure', 'Receipts', 'Pending questions', 'Boss', 'Attachments', 'Earlier diagnoses']);
+    expect(labels).toEqual(['Run outline', 'Run record', 'Failure', 'Pending questions', 'Boss', 'Attachments', 'Earlier diagnoses']);
     expect(prompt).toContain(`Script output: ${JSON.stringify(OUTPUT)}`);
     expect(prompt).toContain('✕ judge-failed'.slice(2));
     expect(prompt).toContain('▸ Retry: run the failing step again\n▸ Stop /code');
@@ -19815,7 +14274,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     expect(closing).not.toContain('Runtime action receipt');
     expect(closing.replaceAll(JSON.stringify(DIAGNOSIS), '')).not.toContain('planted script output');
     expect(markedLines(asked.replies.at(-1)!)).toEqual(markedLines(chat.replies.at(-1)!));
-    expect(markedLines(asked.replies.at(-1)!)).toEqual(['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+    expect(markedLines(asked.replies.at(-1)!)).toEqual(["✕ judge-failed: the step's outcome could not be decided.", `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
     // The next turn's advertised actions are still selectable.
     expect(shell.describeRuntimeActions!()).toEqual([RETRY]);
     expect(shell.describeShellActions!()).toEqual([GIVE_UP, INVESTIGATE]);
@@ -19891,7 +14350,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
         expect(closing).not.toContain('[Investigation diagnosis]');
         expect(closing).toContain('Settlement status: failed');
         expect(closing).toContain(`The investigation of the /code run failed: ${outcome.failure}. Nothing of the run changed.`);
-        expect(markedLines(asked.replies.at(-1)!)).toEqual(['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+        expect(markedLines(asked.replies.at(-1)!)).toEqual(["✕ judge-failed: the step's outcome could not be decided.", `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
       } else {
         expect((outcome.diagnosis as string).length).toBeLessThanOrEqual(8192);
         expect(closing).toContain(JSON.stringify(outcome.diagnosis));
@@ -19906,8 +14365,8 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     const code = fakeCodeEntry();
     delete code.entry.summaryPolicy;
     const createRuntime = code.entry.createRuntime;
-    code.entry.createRuntime = (o, h) => {
-      const runtime = createRuntime(o, h) as FakeRuntime;
+    code.entry.createRuntime = (o) => {
+      const runtime = createRuntime(o) as FakeRuntime;
       runtime.describe = () => ({
         state: playbookState('failed'),
         pendingQuestions: [],
@@ -20057,7 +14516,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     const shell = makeShell(fakeCodeEntry(), { readRunRecord: record.read, abortPreparation: () => undefined });
     await shell.init!(stubSession().session);
     // The success is not short of success: the earlier failure is the one within reach.
-    const ended = { id: 'investigate:1', label: 'Investigate the ended /code run', standing: 'ready' };
+    const ended = { id: 'investigate:1', label: 'Investigate the ended /code run' };
     expect(shell.describeShellActions!()).toEqual([ended]);
     const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:1' }));
     await shell.handleBossTurn(turn('why did the earlier run end?', 1), asked.context);
@@ -20085,933 +14544,10 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     expect(late.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
     expect(late.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
     // The adoption's source went on under its adopter: the adopter is within reach.
-    expect(shell.describeShellActions!()).toEqual([{ id: 'investigate:3', label: 'Investigate the ended /code run', standing: 'ready' }]);
+    expect(shell.describeShellActions!()).toEqual([{ id: 'investigate:3', label: 'Investigate the ended /code run' }]);
     await shell.dispose?.();
   });
 
-  // troubleshooting-2 / troubleshooting-17: an adopted run's receipts are its
-  // own boundaries' — the source's up to the capture point and the adopter's —
-  // never the commit the source made after that point; under the session the
-  // two runs share, a receipt no call start names is placed with neither, and
-  // the shell says how many receipts it leaves out.
-  it('leaves out of an adopted run\'s receipts the commit its source made after the capture point', async () => {
-    const record = new Rec();
-    record.captain();
-    const id = (n: number) => `9${n}000000-0000-4000-8000-00000000000${n}`;
-    // EARLIER: player-1 starts at sequence 3, its outcome is accepted at 6, player-2 starts at 9.
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: id(1), second: id(2) });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: id(3) });
-    const baseline = {
-      worktree: '/current/worktree', gitDir: '/current/worktree/.git', head: 'a'.repeat(40), projection: {},
-      projectionDigest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-    };
-    const committed = (n: number, callId: string, head: string) => ({
-      sequence: n,
-      boundaryId: `9${n}000000-0000-4000-8000-00000000000${n}`,
-      attemptId: `8${n}000000-0000-4000-8000-00000000000${n}`,
-      attemptNumber: 1,
-      playbookId: 'code',
-      runtimeSessionId: EARLIER, // an adopted runtime's boundaries keep the source as effect owner
-      turnId: 1,
-      callId,
-      roleId: 'coder',
-      sourceStateId: 'stImplement',
-      sourceOutcomeSchema: { committed: {} },
-      dispositions: ['one-descendant-commit'],
-      canonicalWorktree: { worktree: baseline.worktree, gitDir: baseline.gitDir },
-      baseline,
-      after: { ...baseline, head, branch: 'main' },
-      physicalReceipt: { classification: 'one-descendant-commit', baseline, after: { ...baseline, head, branch: 'main' }, commitOid: head },
-      check: 'passed',
-      correctionBudget: { limit: 1, spent: false },
-    });
-    const PRE = '1'.repeat(40);
-    const POST = '2'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const UNSTARTED = '4'.repeat(40);
-    const ledger = assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        committed(1, 'player-1', PRE), // the source's, started before the capture point
-        committed(2, 'player-2', POST), // the source's, started after the capture point
-        committed(3, 'player-1', OWN), // the adopter's own first call
-        committed(4, 'player-7', UNSTARTED), // a receipt no start names, under the shared owner
-      ],
-      logicalOperations: [],
-    });
-    const code = fakeCodeEntry();
-    const caps = fakeHostCapabilities(code.entry, 'tok');
-    const shell = makeShell(code, {
-      readRunRecord: record.read,
-      abortPreparation: () => undefined,
-      hostCapabilities: { code: { ...caps, effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger } } } as PlaybookCaptainDeps['hostCapabilities'],
-    });
-    await shell.init!(stubSession().session);
-    const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:2' }));
-    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
-    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
-    const receipts = prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]'));
-    expect(receipts).not.toContain(POST);
-    expect(receipts).toContain(PRE);
-    expect(receipts).toContain(OWN);
-    expect(receipts).not.toContain(UNSTARTED);
-    // The source's start after the capture point is another run's, not unplaced.
-    expect(receipts).toContain(
-      "- 1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-    );
-    await shell.dispose?.();
-  });
-
-  // troubleshooting-2 / troubleshooting-17: shared builders for the receipt
-  // scoping below — a hand-built ledger whose boundaries name `owner` as their
-  // effect owner, and the investigation prompt's `[Receipts]` block.
-  const scopeBaseline = {
-    worktree: '/current/worktree', gitDir: '/current/worktree/.git', head: 'a'.repeat(40), projection: {},
-    projectionDigest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
-  };
-  const scopeId = (n: number) => `9${n}000000-0000-4000-8000-00000000000${n}`;
-  const scopeCommitted = (n: number, owner: string, callId: string, head: string) => ({
-    sequence: n,
-    boundaryId: scopeId(n),
-    attemptId: `8${n}000000-0000-4000-8000-00000000000${n}`,
-    attemptNumber: 1,
-    playbookId: 'code',
-    runtimeSessionId: owner,
-    turnId: 1,
-    callId,
-    roleId: 'coder',
-    sourceStateId: 'stImplement',
-    sourceOutcomeSchema: { committed: {} },
-    dispositions: ['one-descendant-commit'],
-    canonicalWorktree: { worktree: scopeBaseline.worktree, gitDir: scopeBaseline.gitDir },
-    baseline: scopeBaseline,
-    after: { ...scopeBaseline, head, branch: 'main' },
-    physicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: { ...scopeBaseline, head, branch: 'main' }, commitOid: head },
-    check: 'passed',
-    correctionBudget: { limit: 1, spent: false },
-  });
-  const UNPLACED_LINE = /^- \d+ receipts? on the ledger may be this run's/m;
-  async function receiptsOf(record: Rec, ledgerValue: object): Promise<string> {
-    const ledger = assertPlaybookEffectLedger(ledgerValue);
-    const code = fakeCodeEntry();
-    const caps = fakeHostCapabilities(code.entry, 'tok');
-    const shell = makeShell(code, {
-      readRunRecord: record.read,
-      abortPreparation: () => undefined,
-      hostCapabilities: { code: { ...caps, effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger } } } as PlaybookCaptainDeps['hostCapabilities'],
-    });
-    await shell.init!(stubSession().session);
-    const [action] = shell.describeShellActions!();
-    expect(action).toBeDefined();
-    const asked = routed(() => ({ action: 'runtime', actionId: action!.id }));
-    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
-    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
-    await shell.dispose?.();
-    return prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]'));
-  }
-  // The run outline and the `[Receipts]` block of one investigation prompt,
-  // so a test asserts the two surfaces agree [troubleshooting-2]; `others`
-  // registers further playbooks beside CODE, so their runs are within reach.
-  async function evidenceOf(record: Rec, ledgerValue: object, others: ReturnType<typeof fakeCodeEntry>[] = []): Promise<{ outline: string; receipts: string }> {
-    const ledger = assertPlaybookEffectLedger(ledgerValue);
-    const code = fakeCodeEntry();
-    const caps = fakeHostCapabilities(code.entry, 'tok');
-    const effectLedger = { snapshot: () => ledger, writeAhead: async () => ledger };
-    const shell = makeShell(others.length === 0 ? code : [code, ...others], {
-      readRunRecord: record.read,
-      abortPreparation: () => undefined,
-      hostCapabilities: Object.fromEntries([
-        ['code', { ...caps, effectLedger }],
-        ...others.map((other) => [other.entry.id, { ...fakeHostCapabilities(other.entry, 'tok'), effectLedger }]),
-      ]) as PlaybookCaptainDeps['hostCapabilities'],
-    });
-    await shell.init!(stubSession().session);
-    const [action] = shell.describeShellActions!();
-    expect(action).toBeDefined();
-    const asked = routed(() => ({ action: 'runtime', actionId: action!.id }));
-    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
-    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
-    await shell.dispose?.();
-    return {
-      outline: prompt.slice(prompt.indexOf('[Run outline]'), prompt.indexOf('[Run record]')),
-      receipts: prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]')),
-    };
-  }
-  const unplacedStatement = (count: number) =>
-    `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
-
-  // troubleshooting-2: a fact a call's exchanges prove together counts by the
-  // start of its last exchange — so an adopted run does not inherit the
-  // commit an operation of its source proved after the capture point, and
-  // does where that last exchange started within its bounds.
-  it.each([
-    ['after the capture point, is not the adopter\'s', 6, false],
-    ['within the capture point, is the adopter\'s', 10, true],
-  ] as const)('counts a logical operation\'s fact by its last exchange, which, %s', async (_name, sourceSequence, listed) => {
-    const record = new Rec();
-    record.captain();
-    // EARLIER: one call, `player-1`, with exchanges starting at sequences 3 and
-    // 9 — the logical operation below — which the trace names as one call. The
-    // adopter's two calls are calls of their own [troubleshooting-5].
-    const SOURCE_CALL = '60000000-0000-4000-8000-000000000001';
-    // Each start names the boundary it ran under: the operation's exchanges
-    // the source's two, the adopter's own call its first.
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-1', { first: SOURCE_CALL, second: SOURCE_CALL }, { first: scopeId(1), second: scopeId(2) });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence }, true, 'player-2', {
-      first: '60000000-0000-4000-8000-000000000002',
-      second: '60000000-0000-4000-8000-000000000003',
-    }, { first: scopeId(3) });
-    const OPERATION = '70000000-0000-4000-8000-000000000001';
-    const OP_COMMIT = '5'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const opAfter = { ...scopeBaseline, head: OP_COMMIT, branch: 'main' };
-    const exchange = (n: number) => {
-      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, 'player-1', OP_COMMIT);
-      return { ...rest, logicalOperationId: OPERATION };
-    };
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 3,
-      boundaries: [
-        // The operation's first exchange changed nothing it can prove.
-        { ...exchange(1), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
-        // Its last exchange's own receipt proves no commit; the operation's does.
-        { ...exchange(2), after: opAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: opAfter } },
-        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's own first call
-      ],
-      logicalOperations: [{
-        sequence: 1,
-        operationId: OPERATION,
-        playbookId: 'code',
-        runtimeSessionId: EARLIER,
-        boundaryIds: [scopeId(1), scopeId(2)],
-        originalBaseline: scopeBaseline,
-        checkpointRestorationEligible: false,
-        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: opAfter, commitOid: OP_COMMIT },
-      }],
-    });
-    // In ledger order: the operation's fact follows its last boundary, before the adopter's own.
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      ...(listed
-        ? [`- The repository gained one new commit, ${OP_COMMIT} on branch main, after the step started; its record does not show who made it.`]
-        : []),
-      `- The step made one new commit, ${OWN}, on branch main.`,
-    ].join('\n'));
-    expect(receipts).not.toMatch(UNPLACED_LINE);
-    // The outline agrees: the operation's commit stands on the step of its
-    // call, whose last exchange (the source's start at 9) is within the run's
-    // bounds, only where that exchange is. Both of the source's exchanges are
-    // that one step; the adopter's calls are steps of their own.
-    const implement = '- Implement the intent — role coder, player code-coder';
-    const check = '- Check the change — script `npm run lint` exited 1';
-    expect(outline.trimEnd()).toBe((listed
-      ? [
-          '[Run outline]',
-          `${implement}, 2 exchanges; no result recorded; commits ~ ${OP_COMMIT} ⎇ main`,
-          check,
-          `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
-          check,
-          `${implement}; failed: judge-failed`,
-        ]
-      : [
-          '[Run outline]',
-          `${implement}; result committed`,
-          `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
-          check,
-          `${implement}; failed: judge-failed`,
-        ]).join('\n'));
-    expect(outline.split(OP_COMMIT)).toHaveLength(listed ? 2 : 1);
-  });
-
-  // troubleshooting-2: in a session no adoption shares, a call id started
-  // twice names two steps; each receipt is that of the start naming its
-  // boundary, so a commit only the second exchange proves — alone or as the
-  // logical operation both exchanges make — stands on the second step only.
-  it.each([
-    ['its own receipt', false],
-    ['a logical operation spanning both exchanges', true],
-  ] as const)('lists a commit a call id\'s second start proves, by %s, on that step alone in a run that adopted nothing', async (_name, operation) => {
-    const record = new Rec();
-    record.captain();
-    // RUN: `player-1` starts at 3 (a step), the script runs, then `player-1` starts again at 9.
-    record.run(RUN, { kind: 'failure' }, undefined, true, 'player-1', {}, { first: scopeId(1), second: scopeId(2) });
-    const OPERATION = '70000000-0000-4000-8000-000000000001';
-    const SECOND = '5'.repeat(40);
-    const secondAfter = { ...scopeBaseline, head: SECOND, branch: 'main' };
-    const exchange = (n: number) => {
-      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, RUN, 'player-1', SECOND);
-      return operation ? { ...rest, logicalOperationId: OPERATION } : rest;
-    };
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: operation ? 3 : 2,
-      boundaries: [
-        // The first start's exchange proved nothing new.
-        { ...exchange(1), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
-        // The second start's exchange proved the commit (or, in an operation, saw it).
-        operation
-          ? { ...exchange(2), after: secondAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: secondAfter } }
-          : scopeCommitted(2, RUN, 'player-1', SECOND),
-      ],
-      logicalOperations: operation
-        ? [{
-            sequence: 1,
-            operationId: OPERATION,
-            playbookId: 'code',
-            runtimeSessionId: RUN,
-            boundaryIds: [scopeId(1), scopeId(2)],
-            originalBaseline: scopeBaseline,
-            checkpointRestorationEligible: false,
-            logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: secondAfter, commitOid: SECOND },
-          }]
-        : [],
-    });
-    const implement = '- Implement the intent — role coder, player code-coder';
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      `${implement}; result committed`,
-      '- Check the change — script `npm run lint` exited 1',
-      `${implement}; failed: judge-failed; commits ${operation ? '~' : '✓'} ${SECOND} ⎇ main`,
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      operation
-        ? `- The repository gained one new commit, ${SECOND} on branch main, after the step started; its record does not show who made it.`
-        : `- The step made one new commit, ${SECOND}, on branch main.`,
-    ].join('\n'));
-  });
-
-  // troubleshooting-2: what the exchanges of one logical operation prove
-  // together is no run's while any of its receipts cannot be placed — even
-  // where its last exchange, under a fresh call id, is placed in the adopter —
-  // and the outline and `[Receipts]` say so alike. The operation's first
-  // exchange cannot be placed where no start names its boundary, which the
-  // source and its adopter share as effect owner.
-  it.each([
-    ['one of its receipts cannot be placed, is listed on neither surface', true],
-    ['every receipt is placed, is listed on both', false],
-  ] as const)('treats an operation continued under a fresh call id whose first exchange, where %s', async (_name, unlinked) => {
-    const record = new Rec();
-    record.captain();
-    // Each run starts `player-1` at 3 and `player-2` at 9; the adopter captures the source at 6.
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, {
-      ...(unlinked ? {} : { first: scopeId(1) }),
-      second: scopeId(2),
-    });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
-    const OPERATION = '70000000-0000-4000-8000-000000000001';
-    const OP_COMMIT = '5'.repeat(40);
-    const POST = '2'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const opAfter = { ...scopeBaseline, head: OP_COMMIT, branch: 'main' };
-    const exchange = (n: number, callId: string) => {
-      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, OP_COMMIT);
-      return { ...rest, logicalOperationId: OPERATION };
-    };
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        // The operation's first exchange: the source's `player-1`, which changed nothing it can prove.
-        { ...exchange(1, 'player-1'), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
-        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
-        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
-        // The operation's last exchange: the adopter's `player-2`.
-        { ...exchange(4, 'player-2'), after: opAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: opAfter } },
-      ],
-      logicalOperations: [{
-        sequence: 1,
-        operationId: OPERATION,
-        playbookId: 'code',
-        runtimeSessionId: EARLIER,
-        boundaryIds: [scopeId(1), scopeId(4)],
-        originalBaseline: scopeBaseline,
-        checkpointRestorationEligible: false,
-        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: opAfter, commitOid: OP_COMMIT },
-      }],
-    });
-    const implement = '- Implement the intent — role coder, player code-coder';
-    if (unlinked) {
-      // The first exchange's receipt is counted; the operation's commit is nowhere.
-      expect(outline.trimEnd()).toBe([
-        '[Run outline]',
-        `${implement}; result committed`,
-        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
-        '- Check the change — script `npm run lint` exited 1',
-        `${implement}; failed: judge-failed`,
-        unplacedStatement(1),
-      ].join('\n'));
-      expect(receipts.trimEnd()).toBe([
-        '[Receipts]',
-        `- The step made one new commit, ${OWN}, on branch main.`,
-        `- ${unplacedStatement(1)}`,
-      ].join('\n'));
-      for (const surface of [outline, receipts]) expect(surface).not.toContain(OP_COMMIT);
-    } else {
-      expect(outline.trimEnd()).toBe([
-        '[Run outline]',
-        `${implement}; result committed`,
-        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
-        '- Check the change — script `npm run lint` exited 1',
-        `${implement}; failed: judge-failed; commits ~ ${OP_COMMIT} ⎇ main`,
-      ].join('\n'));
-      expect(receipts.trimEnd()).toBe([
-        '[Receipts]',
-        `- The step made one new commit, ${OWN}, on branch main.`,
-        `- The repository gained one new commit, ${OP_COMMIT} on branch main, after the step started; its record does not show who made it.`,
-      ].join('\n'));
-    }
-    for (const surface of [outline, receipts]) expect(surface).not.toContain(POST);
-  });
-
-  // troubleshooting-2: a later exchange's receipt carries what its call proved
-  // from the operation's original baseline, so that cumulative fact rests on
-  // every earlier exchange of the call: where the first cannot be placed, the
-  // cumulative commit is listed on neither surface though the last exchange is
-  // placed. The first cannot be placed where no start names its boundary,
-  // which the source and its adopter share as effect owner. What the later exchange's own receipt proves — here the movement
-  // of HEAD between its own observations — is its own fact, listed wherever
-  // that receipt is placed; where its own observations show no change, nothing
-  // of it is listed.
-  it.each([
-    ['its first exchange cannot be placed, lists on both surfaces only the later exchange\'s own HEAD movement', true, true],
-    ['its first exchange cannot be placed and the later exchange\'s own observations show no change, is listed on neither surface', true, false],
-    ['every receipt is placed, is listed on both, on the last exchange\'s step', false, true],
-    ['every receipt is placed and the later exchange\'s own observations show no change, is listed on both, on the last exchange\'s step', false, false],
-  ] as const)('treats the cumulative commit a later exchange\'s own receipt carries, where %s', async (_name, unlinked, moved) => {
-    const record = new Rec();
-    record.captain();
-    // Each run starts `player-1` at 3 and `player-2` at 9; the adopter captures the source at 6.
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, {
-      ...(unlinked ? {} : { first: scopeId(1) }),
-      second: scopeId(2),
-    });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
-    const OPERATION = '70000000-0000-4000-8000-000000000001';
-    const CALL_COMMIT = '5'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const POST = '2'.repeat(40);
-    const callAfter = { ...scopeBaseline, head: CALL_COMMIT, branch: 'main' };
-    // Where the later exchange moved nothing itself, the first exchange moved
-    // HEAD (its own receipt proving no commit), so the later exchange's own
-    // observations both stand at the commit, which only its call's receipt
-    // proves from the original baseline.
-    const firstAfter = moved ? scopeBaseline : callAfter;
-    const laterBaseline = moved ? scopeBaseline : callAfter;
-    const exchange = (n: number, callId: string) => {
-      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, CALL_COMMIT);
-      return { ...rest, logicalOperationId: OPERATION };
-    };
-    const ledgerValue = {
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        // The call's first exchange: the source's `player-1`, no commit of its own.
-        {
-          ...exchange(1, 'player-1'),
-          after: firstAfter,
-          physicalReceipt: moved
-            ? { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline }
-            : { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter },
-          check: 'passed',
-        },
-        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
-        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
-        // The call's last exchange: the adopter's `player-2`, checked, its call
-        // receipt proving the commit from the original baseline.
-        {
-          ...exchange(4, 'player-2'),
-          baseline: laterBaseline,
-          after: callAfter,
-          physicalReceipt: moved
-            ? { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter }
-            : { classification: 'unchanged', baseline: laterBaseline, after: callAfter },
-          check: 'passed',
-          callReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
-        },
-      ],
-      logicalOperations: [{
-        sequence: 1,
-        operationId: OPERATION,
-        playbookId: 'code',
-        runtimeSessionId: EARLIER,
-        boundaryIds: [scopeId(1), scopeId(4)],
-        originalBaseline: scopeBaseline,
-        checkpointRestorationEligible: false,
-        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
-      }],
-    };
-    // The commit is the last boundary's own fact, not only the operation's.
-    const { readLedgerFacts } = await import('./ledger-facts.js');
-    const carrying = readLedgerFacts(assertPlaybookEffectLedger(ledgerValue)).filter(({ commits }) => commits?.includes(CALL_COMMIT));
-    expect(carrying.map(({ evidence }) => evidence)).toEqual([{ kind: 'boundaries', id: scopeId(4) }]);
-    const { outline, receipts } = await evidenceOf(record, ledgerValue);
-    const implement = '- Implement the intent — role coder, player code-coder';
-    const firstMoved = `✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main`;
-    if (unlinked) {
-      // The cumulative commit line (`✓ 5555… ⎇ main`, "The step made one new
-      // commit") is withheld; the own HEAD movement is not. The clean after
-      // observation leaves nothing uncommitted to state.
-      expect(outline.trimEnd()).toBe([
-        '[Run outline]',
-        `${implement}; result committed`,
-        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
-        '- Check the change — script `npm run lint` exited 1',
-        `${implement}; failed: judge-failed${moved ? `; commits ✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main` : ''}`,
-        unplacedStatement(1),
-      ].join('\n'));
-      expect(receipts.trimEnd()).toBe([
-        '[Receipts]',
-        `- The step made one new commit, ${OWN}, on branch main.`,
-        ...(moved
-          ? [`- The step moved HEAD from ${scopeBaseline.head} to ${CALL_COMMIT} on branch main.`]
-          : []),
-        `- ${unplacedStatement(1)}`,
-      ].join('\n'));
-      for (const surface of [outline, receipts]) {
-        expect(surface).not.toContain(`✓ ${CALL_COMMIT} ⎇ main`);
-        expect(surface).not.toContain(`The step made one new commit, ${CALL_COMMIT}`);
-        if (!moved) expect(surface).not.toContain(CALL_COMMIT);
-      }
-    } else {
-      // Where the first exchange moved HEAD, that movement is its own fact, on its own step.
-      expect(outline.trimEnd()).toBe([
-        '[Run outline]',
-        `${implement}; result committed${moved ? '' : `; commits ${firstMoved}`}`,
-        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
-        '- Check the change — script `npm run lint` exited 1',
-        `${implement}; failed: judge-failed; commits ✓ ${CALL_COMMIT} ⎇ main`,
-      ].join('\n'));
-      expect(receipts.trimEnd()).toBe([
-        '[Receipts]',
-        ...(moved
-          ? []
-          : [`- The step moved HEAD from ${scopeBaseline.head} to ${CALL_COMMIT} on branch main.`]),
-        `- The step made one new commit, ${OWN}, on branch main.`,
-        `- The step made one new commit, ${CALL_COMMIT}, on branch main.`,
-      ].join('\n'));
-    }
-    for (const surface of [outline, receipts]) expect(surface).not.toContain(POST);
-  });
-
-  // troubleshooting-2: a run that adopted nothing gives it every receipt under
-  // its session; a commit whose receipt no start names is stated in the
-  // outline's closing words, and listed in `[Receipts]` beside the others.
-  it('states in the outline\'s closing words a commit of the run whose call the record does not hold, and lists it in its receipts', async () => {
-    const record = new Rec();
-    record.captain();
-    record.run(RUN, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1) });
-    // A script record no run event places, so the closing words' order shows.
-    record.push({ type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'orphan', sourceItem: 'code-9', command: 'make orphan', exitStatus: 2, durationMs: 3, output: OUTPUT, outputTruncated: false } });
-    const FIRST = '1'.repeat(40);
-    const UNSTARTED = '4'.repeat(40);
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [
-        scopeCommitted(1, RUN, 'player-1', FIRST),
-        scopeCommitted(2, RUN, 'player-7', UNSTARTED), // a call whose start the record does not hold
-      ],
-      logicalOperations: [],
-    });
-    const implement = '- Implement the intent — role coder, player code-coder';
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      `${implement}; result committed; commits ✓ ${FIRST} ⎇ main`,
-      '- Check the change — script `npm run lint` exited 1',
-      `${implement}; failed: judge-failed`,
-      `Commits of this run whose calls the record does not hold: ✓ ${UNSTARTED} ⎇ main`,
-      '1 record entry could not be attributed to a run.',
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      `- The step made one new commit, ${FIRST}, on branch main.`,
-      `- The step made one new commit, ${UNSTARTED}, on branch main.`,
-    ].join('\n'));
-  });
-
-  // troubleshooting-2: a named commit and the movement of HEAD between the
-  // exchange's own observations are its boundary's own facts, so they stand
-  // where that boundary is placed even while an earlier exchange of its call
-  // cannot be (no start names its boundary, under the owner the source and
-  // its adopter share); the commit the call proved cumulatively is listed
-  // nowhere. The movement states work left uncommitted only where the
-  // boundary's after observation holds any.
-  it.each([
-    ['a clean', false],
-    ['a dirty', true],
-  ] as const)('lists the named commit and own HEAD movement of a placed later exchange whose earlier exchange cannot be placed, and not the call\'s cumulative commit, after %s worktree', async (_name, dirty) => {
-    const record = new Rec();
-    record.captain();
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { second: scopeId(2) });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
-    const OPERATION = '70000000-0000-4000-8000-000000000001';
-    const CALL_COMMIT = '5'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const POST = '2'.repeat(40);
-    const projection = dirty ? { 'src/left.ts': 'modified' } : {};
-    const callAfter = {
-      ...scopeBaseline,
-      head: CALL_COMMIT,
-      branch: 'main',
-      projection,
-      projectionDigest: `sha256:${createHash('sha256').update(JSON.stringify(projection)).digest('hex')}`,
-    };
-    // A commit beside work left uncommitted proves no single commit by itself.
-    const cumulative = dirty
-      ? { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter }
-      : { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT };
-    const exchange = (n: number, callId: string) => {
-      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, CALL_COMMIT);
-      return { ...rest, logicalOperationId: OPERATION };
-    };
-    const ledgerValue = {
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        // The call's first exchange: the source's `player-1`, no commit of its own, its start naming no boundary.
-        { ...exchange(1, 'player-1'), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline }, check: 'passed' },
-        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
-        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
-        // The call's last exchange: the adopter's `player-2`, naming the commit at HEAD.
-        {
-          ...exchange(4, 'player-2'),
-          after: callAfter,
-          physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter },
-          check: 'passed',
-          callReceipt: cumulative,
-          namedCommit: CALL_COMMIT,
-        },
-      ],
-      logicalOperations: [{
-        sequence: 1,
-        operationId: OPERATION,
-        playbookId: 'code',
-        runtimeSessionId: EARLIER,
-        boundaryIds: [scopeId(1), scopeId(4)],
-        originalBaseline: scopeBaseline,
-        checkpointRestorationEligible: false,
-        logicalReceipt: cumulative,
-      }],
-    };
-    // Read with every receipt placed, the last boundary states the named
-    // commit, which names its commit, beside a cumulative commit where the
-    // call proves one, and the movement of HEAD where it proves none.
-    const { readLedgerFacts } = await import('./ledger-facts.js');
-    expect(readLedgerFacts(assertPlaybookEffectLedger(ledgerValue)).filter(({ line }) => line.includes(CALL_COMMIT)).map(({ evidence, line, commits }) => [evidence, line, commits])).toEqual([
-      dirty
-        ? [{ kind: 'boundaries', id: scopeId(4) }, `✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main`, undefined]
-        : [{ kind: 'boundaries', id: scopeId(4) }, `✓ ${CALL_COMMIT} ⎇ main`, [CALL_COMMIT]],
-      [{ kind: 'named', id: scopeId(4) }, `✓ = ${CALL_COMMIT} ⎇ main`, [CALL_COMMIT]],
-    ]);
-    const { outline, receipts } = await evidenceOf(record, ledgerValue);
-    const implement = '- Implement the intent — role coder, player code-coder';
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      `${implement}; result committed`,
-      `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
-      '- Check the change — script `npm run lint` exited 1',
-      `${implement}; failed: judge-failed; commits ✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main; ✓ = ${CALL_COMMIT} ⎇ main`,
-      unplacedStatement(1),
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      `- The step made one new commit, ${OWN}, on branch main.`,
-      `- The step moved HEAD from ${scopeBaseline.head} to ${CALL_COMMIT} on branch main${dirty ? ' and left changes uncommitted' : ''}.`,
-      `- The step made no new commit; it named ${CALL_COMMIT}, already at HEAD on branch main, as its work.`,
-      `- ${unplacedStatement(1)}`,
-    ].join('\n'));
-    for (const surface of [outline, receipts]) {
-      expect(surface).not.toContain(POST);
-      // The call's cumulative commit fact is withheld.
-      expect(surface).not.toContain(`✓ ${CALL_COMMIT} ⎇ main`);
-      expect(surface).not.toContain(`The step made one new commit, ${CALL_COMMIT}`);
-    }
-  });
-
-  // troubleshooting-2: under a session one run alone records calls under, a
-  // receipt is on the step whose start names its boundary, and on no step by
-  // its call id: a second receipt of a call id that a start names no boundary
-  // of has no call the record holds, though that id's start is on record.
-  it('gives a receipt no start names no step though its call id was started, and states its commit in the closing words', async () => {
-    const record = new Rec();
-    record.captain();
-    record.run(RUN, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1) });
-    const FIRST = '1'.repeat(40);
-    const SECOND = '2'.repeat(40);
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [
-        scopeCommitted(1, RUN, 'player-1', FIRST),
-        scopeCommitted(2, RUN, 'player-1', SECOND), // the `player-1` start names the first boundary only
-      ],
-      logicalOperations: [],
-    });
-    const implement = '- Implement the intent — role coder, player code-coder';
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      `${implement}; result committed; commits ✓ ${FIRST} ⎇ main`,
-      '- Check the change — script `npm run lint` exited 1',
-      `${implement}; failed: judge-failed`,
-      `Commits of this run whose calls the record does not hold: ✓ ${SECOND} ⎇ main`,
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      `- The step made one new commit, ${FIRST}, on branch main.`,
-      `- The step made one new commit, ${SECOND}, on branch main.`,
-    ].join('\n'));
-  });
-
-  // troubleshooting-2: the closing words state at most the latest eight
-  // commits whose calls the record does not hold, and how many they leave out.
-  it.each([
-    [10, 2],
-    [8, 0],
-  ] as const)('states at most the latest eight of %i commits whose calls the record does not hold, leaving out %i', async (total, leftOut) => {
-    const record = new Rec();
-    record.captain();
-    record.run(RUN, { kind: 'failure' });
-    const oid = (n: number) => `${'c'.repeat(38)}${n.toString(16).padStart(2, '0')}`;
-    const unstarted = Array.from({ length: total }, (_, at) => {
-      const n = at + 1;
-      return {
-        ...scopeCommitted(1, RUN, `player-${20 + n}`, oid(n)),
-        sequence: n,
-        boundaryId: `b${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`,
-        attemptId: `a${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`,
-      };
-    });
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: total,
-      boundaries: unstarted,
-      logicalOperations: [],
-    });
-    const implement = '- Implement the intent — role coder, player code-coder';
-    const shown = Array.from({ length: total }, (_, at) => `✓ ${oid(at + 1)} ⎇ main`).slice(-8);
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      `${implement}; result committed`,
-      '- Check the change — script `npm run lint` exited 1',
-      `${implement}; failed: judge-failed`,
-      `Commits of this run whose calls the record does not hold: ${shown.join('; ')}${leftOut === 0 ? '' : `; ${leftOut} earlier left out`}`,
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      ...Array.from({ length: total }, (_, at) => `- The step made one new commit, ${oid(at + 1)}, on branch main.`),
-    ].join('\n'));
-  });
-
-  // troubleshooting-2: an adopted run whose source the record does not hold
-  // places a receipt under the source's session only where one of its own
-  // starts names its boundary; the rest, under the owner the source and the
-  // adopter share, are counted on both surfaces.
-  it('counts on both surfaces the receipts an adopted run cannot place where its source is missing from the record', async () => {
-    const record = new Rec();
-    record.captain();
-    // Only the adopter: `player-1` at 3 and `player-2` at 9; no entry of EARLIER.
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { second: scopeId(3) });
-    const FIRST = '1'.repeat(40);
-    const SECOND = '2'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 3,
-      boundaries: [
-        scopeCommitted(1, EARLIER, 'player-1', FIRST), // no start in the record names these two
-        scopeCommitted(2, EARLIER, 'player-1', SECOND),
-        scopeCommitted(3, EARLIER, 'player-2', OWN), // named by the adopter's `player-2` start
-      ],
-      logicalOperations: [],
-    });
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      '- Implement the intent — role coder, player code-coder; result committed',
-      '- Check the change — script `npm run lint` exited 1',
-      `- Implement the intent — role coder, player code-coder; failed: judge-failed; commits ✓ ${OWN} ⎇ main`,
-      'The steps before this run was resumed or adopted are missing from the record.',
-      unplacedStatement(2),
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      `- The step made one new commit, ${OWN}, on branch main.`,
-      `- ${unplacedStatement(2)}`,
-    ].join('\n'));
-    for (const surface of [outline, receipts]) {
-      expect(surface).not.toContain(FIRST);
-      expect(surface).not.toContain(SECOND);
-    }
-  });
-
-  // troubleshooting-2: an adoption with no capture point leaves the receipts
-  // its source's call starts name unplaced, on both surfaces; the adopter's
-  // own calls keep theirs.
-  it('counts on both surfaces the receipts of a source adopted with no capture point', async () => {
-    const record = new Rec();
-    record.captain();
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1), second: scopeId(2) });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
-    const PRE = '1'.repeat(40);
-    const POST = '2'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const OWN_SECOND = '6'.repeat(40);
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        scopeCommitted(1, EARLIER, 'player-1', PRE), // the source's `player-1`
-        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`
-        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
-        scopeCommitted(4, EARLIER, 'player-2', OWN_SECOND), // the adopter's `player-2`
-      ],
-      logicalOperations: [],
-    });
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      `- Implement the intent — role coder, player code-coder; result committed; commits ✓ ${OWN} ⎇ main`,
-      '- Check the change — script `npm run lint` exited 1',
-      `- Implement the intent — role coder, player code-coder; failed: judge-failed; commits ✓ ${OWN_SECOND} ⎇ main`,
-      'The steps before this run was resumed or adopted are not attributable: its adoption recorded no capture point.',
-      unplacedStatement(2),
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      `- The step made one new commit, ${OWN}, on branch main.`,
-      `- The step made one new commit, ${OWN_SECOND}, on branch main.`,
-      `- ${unplacedStatement(2)}`,
-    ].join('\n'));
-    for (const surface of [outline, receipts]) {
-      expect(surface).not.toContain(PRE);
-      expect(surface).not.toContain(POST);
-    }
-  });
-
-  it('states one receipt it cannot place in an adopted run in the singular', async () => {
-    const record = new Rec();
-    record.captain();
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1) });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(2) });
-    const PRE = '1'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const UNSTARTED = '4'.repeat(40);
-    const receipts = await receiptsOf(record, {
-      schemaVersion: 1,
-      revision: 3,
-      boundaries: [
-        scopeCommitted(1, EARLIER, 'player-1', PRE),
-        scopeCommitted(2, EARLIER, 'player-1', OWN),
-        scopeCommitted(3, EARLIER, 'player-7', UNSTARTED), // a receipt no start names, under the shared owner
-      ],
-      logicalOperations: [],
-    });
-    expect(receipts).toContain(PRE);
-    expect(receipts).toContain(OWN);
-    expect(receipts).not.toContain(UNSTARTED);
-    expect(receipts).toContain(
-      "- 1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
-    );
-    expect(receipts.match(new RegExp(UNPLACED_LINE.source, 'gm'))).toHaveLength(1);
-  });
-
-  it('states nothing unplaced where a start names each of an adopted run\'s boundaries', async () => {
-    const record = new Rec();
-    record.captain();
-    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1), second: scopeId(2) });
-    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
-    const PRE = '1'.repeat(40);
-    const POST = '2'.repeat(40);
-    const OWN = '3'.repeat(40);
-    const OWN_SECOND = '6'.repeat(40);
-    const receipts = await receiptsOf(record, {
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        scopeCommitted(1, EARLIER, 'player-1', PRE), // the source's, before the capture point
-        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's, after it
-        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's first call
-        scopeCommitted(4, EARLIER, 'player-2', OWN_SECOND), // the adopter's second call
-      ],
-      logicalOperations: [],
-    });
-    expect(receipts).toContain(PRE);
-    expect(receipts).not.toContain(POST);
-    expect(receipts).toContain(OWN);
-    expect(receipts).toContain(OWN_SECOND);
-    expect(receipts).not.toMatch(UNPLACED_LINE);
-  });
-
-  it('lists, for a run whose session no adoption shares, a receipt whose call start the record does not hold, and states nothing unplaced', async () => {
-    const record = new Rec();
-    record.captain();
-    record.run(RUN, { kind: 'failure' });
-    const FIRST = '1'.repeat(40);
-    const UNSTARTED = '4'.repeat(40);
-    const receipts = await receiptsOf(record, {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [
-        scopeCommitted(1, RUN, 'player-1', FIRST),
-        scopeCommitted(2, RUN, 'player-7', UNSTARTED), // a call whose start the record does not hold
-      ],
-      logicalOperations: [],
-    });
-    expect(receipts).toContain(FIRST);
-    expect(receipts).toContain(UNSTARTED);
-    expect(receipts).not.toMatch(UNPLACED_LINE);
-  });
-
-  // troubleshooting-2 / troubleshooting-17: B adopted A, which adopted S, and
-  // the record holds no trace of A. The ledger names S, the first source of
-  // the adoptions, as the owner of every receipt; the record cannot tell that
-  // owner from B's side, so any session the ledger names may be it and every
-  // start under it — B's included — counts toward the one-to-one pairing.
-  // No owner is inferred: none of B's commits is silently dropped from B's
-  // investigation, and S is not credited with them.
-  it.each(['the latest adopter', 'the first source'] as const)('neither drops nor credits elsewhere a commit made after the newest of two adoptions whose middle trace is missing, from %s', async (view) => {
-    const MIDDLE = '30000000-0000-4000-8000-000000000004';
-    const record = new Rec();
-    record.captain();
-    // S (EARLIER): `player-1` at 3, `player-2` at 9. B (ADOPTER) adopted
-    // MIDDLE, of which the record holds nothing, and starts the same two
-    // call ids. The run investigated is the one that ended short of success.
-    record.run(EARLIER, { kind: 'failure' });
-    record.run(ADOPTER, { kind: view === 'the latest adopter' ? 'failure' : 'success' }, { sourceSessionId: MIDDLE, sourceSequence: 4 });
-    const PRE = '1'.repeat(40);
-    const MID = '7'.repeat(40);
-    const B_FIRST = '3'.repeat(40);
-    const B_SECOND = '6'.repeat(40);
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 4,
-      boundaries: [
-        scopeCommitted(1, EARLIER, 'player-1', PRE), // S's `player-1`
-        scopeCommitted(2, EARLIER, 'player-1', MID), // MIDDLE's `player-1`, whose start the record lacks
-        scopeCommitted(3, EARLIER, 'player-1', B_FIRST), // B's `player-1`
-        // B's `player-2`, after the newest adoption; S's `player-2` left no receipt,
-        // so S's start alone would seem to pair with it one to one.
-        scopeCommitted(4, EARLIER, 'player-2', B_SECOND),
-      ],
-      logicalOperations: [],
-    });
-    // Three `player-1` receipts against two starts, one `player-2` receipt
-    // against two: none can be placed one to one, so all four are counted.
-    const implement = '- Implement the intent — role coder, player code-coder';
-    expect(outline.trimEnd()).toBe([
-      '[Run outline]',
-      `${implement}; result committed`,
-      '- Check the change — script `npm run lint` exited 1',
-      `${implement}; failed: judge-failed`,
-      ...(view === 'the latest adopter' ? ['The steps before this run was resumed or adopted are missing from the record.'] : []),
-      unplacedStatement(4),
-    ].join('\n'));
-    expect(receipts.trimEnd()).toBe(['[Receipts]', `- ${unplacedStatement(4)}`].join('\n'));
-    for (const surface of [outline, receipts]) {
-      for (const commit of [PRE, MID, B_FIRST, B_SECOND]) expect(surface).not.toContain(commit);
-    }
-  });
 
   // The investigation prompt of the run within reach while idle, read from the
   // record alone.
@@ -21066,7 +14602,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       });
     }
     const prompt = await investigationPromptOf(record);
-    const failure = blockOf(prompt, 'Failure', 'Receipts');
+    const failure = blockOf(prompt, 'Failure', 'Pending questions');
     if (recovered) {
       expect(failure).toBe([
         '[Failure]',
@@ -21170,73 +14706,6 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     ].join('\n'));
   });
 
-  // troubleshooting-2: a receipt no start names concerns a run only by its
-  // owner and playbook. Two playbooks in one record each call `player-1` in
-  // the same state and role: the first run's owner cannot be named (it
-  // adopted a source the record does not hold, under which the ledger holds
-  // no receipt), so its unlinked receipt of that playbook is counted, for it
-  // alone; the second run's receipt, named by its start, is its own on its
-  // step, and nothing of the first's is counted or listed for it.
-  it.each(['the first', 'the second'] as const)('keeps apart two playbooks\' receipts of one call id, state and role, where only the second\'s are linked, investigating %s', async (view) => {
-    const MIDDLE = '30000000-0000-4000-8000-000000000004';
-    const OWNER = '30000000-0000-4000-8000-000000000005';
-    const UNLINKED = '1'.repeat(40);
-    const LINKED = '3'.repeat(40);
-    const record = new Rec();
-    record.captain();
-    // The run investigated is the one that ended short of success.
-    const runOf = (sessionId: string, playbookId: string, failed: boolean, adoption?: object, boundary?: string) => {
-      const t = (type: string, payload: object, callId?: string) => record.trace(sessionId, playbookId, type, payload, callId);
-      t('session.started', {
-        state: { stateId: 'ready' },
-        stateDescriptions: { stImplement: 'Implement the intent' },
-        ...(adoption === undefined ? {} : { adoption }),
-      });
-      t('boss.input.received', { text: 'first task' });
-      const link = boundary === undefined ? {} : { boundary };
-      t('player.call.started', { ...IMPLEMENT_PLAYER, ...link, resume: false, prompt: PROMPT }, 'player-1');
-      t('player.call.finished', { ...IMPLEMENT_PLAYER, ...link, status: 'ok', finalText: FINAL }, 'player-1');
-      if (failed) t('fsm.transition', failedTransition);
-      else t('boss.input.settled', { outcome: 'terminal', state: { stateId: 'done', status: 'done' }, terminal: { stateId: 'done', kind: 'success' }, stateId: 'done' });
-    };
-    // The first: `code`, adopted from MIDDLE, which the record does not hold.
-    runOf(ADOPTER, 'code', view === 'the first', { sourceSessionId: MIDDLE, sourceSequence: 4 });
-    // The second: `review`, its start naming its receipt's boundary.
-    runOf(RUN, 'review', view === 'the second', undefined, scopeId(2));
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: 2,
-      boundaries: [
-        // The first playbook's receipt under the first source, which no start names.
-        scopeCommitted(1, OWNER, 'player-1', UNLINKED),
-        { ...scopeCommitted(2, RUN, 'player-1', LINKED), playbookId: 'review' },
-      ],
-      logicalOperations: [],
-    }, [fakePlaybookEntry('review', 'review')]);
-    const implement = '- Implement the intent — role coder, player code-coder';
-    if (view === 'the first') {
-      expect(outline.trimEnd()).toBe([
-        '[Run outline]',
-        `${implement}; failed: judge-failed`,
-        'The steps before this run was resumed or adopted are missing from the record.',
-        unplacedStatement(1),
-      ].join('\n'));
-      expect(receipts.trimEnd()).toBe(['[Receipts]', `- ${unplacedStatement(1)}`].join('\n'));
-    } else {
-      expect(outline.trimEnd()).toBe([
-        '[Run outline]',
-        `${implement}; failed: judge-failed; commits ✓ ${LINKED} ⎇ main`,
-      ].join('\n'));
-      expect(receipts.trimEnd()).toBe([
-        '[Receipts]',
-        `- The step made one new commit, ${LINKED}, on branch main.`,
-      ].join('\n'));
-    }
-    for (const surface of [outline, receipts]) {
-      expect(surface).not.toContain(UNLINKED);
-      if (view === 'the first') expect(surface).not.toContain(LINKED);
-    }
-  });
 
   // troubleshooting-5 / troubleshooting-8: a call goes on after adoption under
   // the same call identity with the role bound to a replacement player; it is
@@ -21308,53 +14777,6 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     ].join('\n'));
   });
 
-  // troubleshooting-2: a movement of HEAD a clean worktree followed states
-  // only the movement; in the closing words it counts as one of the latest
-  // eight, so it is shown beside seven later commits and left out past them.
-  it.each([
-    [7, 0],
-    [8, 1],
-    [9, 2],
-  ] as const)('states a clean movement of HEAD alone and counts it as one of the latest eight beside %i commits whose calls the record does not hold, leaving out %i', async (total, leftOut) => {
-    const record = new Rec();
-    record.captain();
-    record.run(RUN, { kind: 'failure' });
-    const oid = (n: number) => `${'c'.repeat(38)}${n.toString(16).padStart(2, '0')}`;
-    const MOVED = 'd'.repeat(40);
-    const idOf = (prefix: string, n: number) => `${prefix}${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`;
-    const movedAfter = { ...scopeBaseline, head: MOVED, branch: 'main' };
-    const { after: _after, physicalReceipt: _receipt, ...base } = scopeCommitted(1, RUN, 'player-20', MOVED);
-    // The earliest receipt: HEAD moved, its receipt proving no commit, the worktree clean.
-    const movement = {
-      ...base,
-      after: movedAfter,
-      physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: movedAfter },
-    };
-    const commits = Array.from({ length: total }, (_, at) => {
-      const n = at + 2;
-      return {
-        ...scopeCommitted(1, RUN, `player-${20 + n}`, oid(n)),
-        sequence: n,
-        boundaryId: idOf('b', n),
-        attemptId: idOf('a', n),
-      };
-    });
-    const { outline, receipts } = await evidenceOf(record, {
-      schemaVersion: 1,
-      revision: total + 1,
-      boundaries: [{ ...movement, boundaryId: idOf('b', 1), attemptId: idOf('a', 1) }, ...commits],
-      logicalOperations: [],
-    });
-    const shown = Array.from({ length: total }, (_, at) => `✓ ${oid(at + 2)} ⎇ main`).slice(-8);
-    expect(outline.trimEnd().split('\n').at(-1)).toBe(
-      `Commits of this run whose calls the record does not hold: ${leftOut === 0 ? `✓ ${scopeBaseline.head} ⟶ ${MOVED} ⎇ main; ` : ''}${shown.join('; ')}${leftOut === 0 ? '' : `; ${leftOut} earlier left out`}`,
-    );
-    expect(receipts.trimEnd()).toBe([
-      '[Receipts]',
-      `- The step moved HEAD from ${scopeBaseline.head} to ${MOVED} on branch main.`,
-      ...Array.from({ length: total }, (_, at) => `- The step made one new commit, ${oid(at + 2)}, on branch main.`),
-    ].join('\n'));
-  });
 
   it('is advertised for no run while idle where every run succeeded, and none starts by itself', async () => {
     const record = new Rec();
@@ -21380,7 +14802,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       const { prompt } = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!;
       expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
       expect(INVESTIGATION_INSTRUCTION[1]).toBe(
-        'Change nothing: write, create, move, or delete no file; run no command that changes the repository, the machine, or any service; start no work and delegate to no subagent; use only tools that read. The run stays exactly as it stands, and a pending question stays pending.',
+        'Change nothing: write, create, move, or delete no file; run no command that changes the project, the machine, or any service; start no work and delegate to no subagent; use only tools that read. The run stays exactly as it stands, and a pending question stays pending.',
       );
       await shell.dispose?.();
     }
@@ -21390,16 +14812,16 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
   // adjudication, and a run with no correct transition each reach Boss beside
   // the unchanged failure line and controls, and the next investigation.
   it.each([
-    ['a failed script step', { code: 'runtime-defect', evidence: { reason: 'The script for the check could not be started: spawn npm ENOENT' } }],
-    ['a failed adjudication', { code: 'judge-failed', evidence: { reason: 'the judge reply named no outcome' } }],
-    ['a run with no correct transition', { code: 'runtime-defect', evidence: { reason: 'No transition of the check accepts exit status 1.' } }],
-  ] as const)('relays the diagnosis of %s beside the unchanged failure line and controls, into the next investigation', async (_name, value) => {
+    ['a failed script step', { code: 'runtime-defect', evidence: { reason: 'The script for the check could not be started: spawn npm ENOENT' } }, '✕ runtime-defect: the step failed with the error `The script for the check could not be started: spawn npm ENOENT`.'],
+    ['a failed adjudication', { code: 'judge-failed', evidence: { reason: 'the judge reply named no outcome' } }, "✕ judge-failed: the step's outcome could not be decided."],
+    ['a run with no correct transition', { code: 'runtime-defect', evidence: { reason: 'No transition of the check accepts exit status 1.' } }, '✕ runtime-defect: the step failed with the error `No transition of the check accepts exit status 1.`.'],
+  ] as const)('relays the diagnosis of %s beside the unchanged failure line and controls, into the next investigation', async (_name, value, line) => {
     const cause = value as unknown as PlaybookFailureCause;
     const { shell, applied, code } = await engaged({ cause });
     const chat = routed(() => ({ action: 'respond', text: 'It stopped.' }));
     await shell.handleBossTurn(turn('how is it going?', 2), chat.context);
     const parked = markedLines(chat.replies.at(-1)!);
-    expect(parked[0]).toBe(`✕ ${cause.code}`);
+    expect(parked[0]).toBe(line);
 
     const first = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
     await shell.handleBossTurn(turn('why did it stop?', 3), first.context);
@@ -21509,7 +14931,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     expect(prompt).toContain(`[Attachments]\nAttachment references (metadata only; their bytes are not supplied): ${JSON.stringify([reference])}`);
     expect(prompt).toContain('Identify the work and its last known state before recommending an action.');
     expect(prompt).toContain('A rejected reply alone proves neither a defect in the playbook nor a failure of the reported work.');
-    expect(prompt).toContain('Ending leaves uncommitted work in place. A fresh run may build on it or commit it but may not discard it.');
+    expect(prompt).toContain('Ending leaves the files as they are. A fresh run may build on them but may not discard existing work.');
     expect(prompt).toContain('leave removal to Boss before the fresh run');
     expect(prompt).toContain('attachments do not carry over if the run held any or the shell no longer knows what it held');
     await shell.dispose?.();
@@ -21585,4 +15007,84 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       for (const call of [...others, ...asked.playerCalls]) expect(call.prompt).not.toContain('planted script output');
     });
   });
+});
+
+// playbook-captain-96: a closing reply may quote a worker report only as the
+// call supplied it; a report the collection's bound left out of the closing
+// prompt is no supplied evidence (playbook-captain-9, playbook-captain-79).
+describe('a quote of a worker report the bound left out (playbook-captain-96)', () => {
+  const QUOTED = 'The old judge printed {"guard": "ok"} for this step.';
+  const filler = (tag: string) => `${tag} ${'The worker checked the file and it holds. '.repeat(185)}`;
+  it.each([
+    ['refuses a quote of the first report, omitted from the prompt', 0],
+    ['surfaces a quote of the latest report, supplied in the prompt', 3],
+  ] as const)('%s', async (_label, holder) => {
+    const code = fakeCodeEntry(async (runtime) => {
+      let sequence = 0;
+      for (const [index, name] of ['a', 'b', 'c', 'd'].entries()) {
+        const accepted = acceptedOutcomeTelemetry(runtime, { acceptedOutcome: 'committed', sequence: ++sequence });
+        await runtime.ports!.emitTelemetry({
+          topic: 'playbook.trace',
+          payload: {
+            ...accepted.payload,
+            type: 'player.call.finished',
+            callId: `player-${name}`,
+            payload: {
+              stateId: 'working', roleId: 'coder', playerId: runtime.session!.roleBindings.coder!.playerId, status: 'ok',
+              finalText: index === holder ? `${QUOTED} ${filler(name)}` : filler(name),
+            },
+          },
+        });
+        await runtime.ports!.emitTelemetry(acceptedOutcomeTelemetry(runtime, { acceptedOutcome: 'committed', sequence: ++sequence }));
+      }
+      return quiescentResult();
+    });
+    delete code.entry.summaryPolicy;
+    const shell = makeShell(code);
+    await shell.init!(stubSession().session);
+    const relay = `The worker reported:\n\n> ${QUOTED}`;
+    const context = stubContext([relay, 'The run is waiting.'].map((finalText) => ({ status: 'ok' as const, turnId: 1, finalText })));
+    await shell.handleBossTurn(turn('/code make the files'), context.context);
+    const closings = context.captainCalls.filter(({ prompt }) => isClosingReplyPrompt(prompt)).map(({ prompt }) => prompt);
+    expect(closings[0]).toContain('[Earlier worker reports omitted to keep the reporting context bounded; full observations remain saved.]');
+    expect(closings[0]!.includes('The old judge printed')).toBe(holder !== 0);
+    if (holder === 0) {
+      expect(context.captainCalls).toHaveLength(2);
+      expect(context.captainCalls[1]!.prompt).toContain('Your previous reply was not surfaced to Boss: the reply carried a control object.');
+      expect(context.replies).toEqual(['The run is waiting.']);
+    } else {
+      expect(context.captainCalls).toHaveLength(1);
+      expect(context.replies).toEqual([relay]);
+    }
+    await shell.dispose?.();
+  });
+});
+
+// playbook-captain-69: the report block is the shell's own; text the
+// model wrote never stands in for it.
+it('appends its own failure and control lines after a reply that already holds them', async () => {
+  const parked = async (finalText: string) => {
+    const error = { name: 'Error', message: 'The coder is down.' };
+    const code = fakeCodeEntry(async (runtime) => {
+      runtime.snapshot = runtimeSnapshot('code', playbookState('failed'), { turn: 1 });
+      runtime.describe = () => ({
+        state: playbookState('failed'), pendingQuestions: [], lastError: error,
+        actions: [{ id: 'retry:step', label: 'Retry: run the failing step again' }],
+      });
+      return { outcome: 'failed', state: playbookState('failed'), error };
+    });
+    delete code.entry.summaryPolicy;
+    const shell = makeShell(code);
+    await shell.init!(stubSession().session);
+    const context = stubContext([{ status: 'ok', turnId: 1, finalText }]);
+    await shell.handleBossTurn(turn('/code first task'), context.context);
+    await shell.dispose?.();
+    expect(context.captainCalls).toHaveLength(1);
+    return context.replies.at(-1)!;
+  };
+  const plain = await parked('The turn has settled.');
+  const appended = plain.slice(plain.indexOf('The turn has settled.') + 'The turn has settled.'.length);
+  expect(appended).toMatch(/^\n\n✕ [\s\S]*▸ Stop \/code$/);
+  const words = `The step stopped.${appended}`;
+  expect(await parked(words)).toBe(plain.replace('The turn has settled.', words));
 });

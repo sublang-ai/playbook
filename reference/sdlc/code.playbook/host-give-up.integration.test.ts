@@ -9,11 +9,9 @@
 // gives up on is sometimes the provider itself, so this adapter refuses every
 // call the give-up turn could make, and the turn must still settle.
 
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import {
   createEvent,
   type AgentAdapter,
@@ -22,12 +20,12 @@ import {
 } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
 import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
+import { initWorktree } from './test-support/worktree.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
 
-const execFileAsync = promisify(execFile);
 
 /**
  * One provider for every call the session makes, recognized the way the
@@ -45,7 +43,6 @@ class ScriptedAdapter implements AgentAdapter {
   static decisionCalls = 0;
   static closingCalls = 0;
   static refuseCaptain = false;
-  static changeBeforeFailure: string | undefined;
   readonly agent = 'claude-code';
 
   async *run(
@@ -96,16 +93,6 @@ class ScriptedAdapter implements AgentAdapter {
         ScriptedAdapter.playerScript[ScriptedAdapter.playerCalls] ?? 'ok';
       ScriptedAdapter.playerCalls += 1;
       if (fate === 'error') {
-        if (ScriptedAdapter.changeBeforeFailure) {
-          // call-continuation-2 / -14: an edit that passes its check would
-          // park the call open with no unresolved effect; amending the commit
-          // the exchange started at rewrites history, so the check fails and
-          // the call is held behind an unresolved effect.
-          const file = ScriptedAdapter.changeBeforeFailure;
-          await writeFile(file, 'unresolved edit\n');
-          const cwd = join(file, '..');
-          await execFileAsync('git', ['-c', 'user.name=Playbook Test', '-c', 'user.email=playbook-test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qa', '--amend', '--no-edit'], { cwd });
-        }
         yield createEvent(
           'done',
           this.agent,
@@ -155,31 +142,6 @@ const adapterImports = Object.fromEntries(
   ]),
 ) as never;
 
-async function initializeTestRepository(root: string) {
-  const cwd = join(root, 'repository');
-  await mkdir(cwd);
-  await execFileAsync('git', ['init', '--quiet'], { cwd });
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['add', 'tracked.txt'], { cwd });
-  await execFileAsync(
-    'git',
-    [
-      '-c',
-      'user.name=Playbook Test',
-      '-c',
-      'user.email=playbook-test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'baseline',
-    ],
-    { cwd },
-  );
-  return cwd;
-}
-
 function withFixture(prefix: string, run: (dir: string) => Promise<void>) {
   return async () => {
     const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -191,14 +153,14 @@ function withFixture(prefix: string, run: (dir: string) => Promise<void>) {
   };
 }
 
-async function openParkedSession(dir: string, unresolved = false, retained = false) {
+async function openParkedSession(dir: string, retained = false) {
   ScriptedAdapter.playerScript = ['error'];
   ScriptedAdapter.playerCalls = 0;
   ScriptedAdapter.decisionCalls = 0;
   ScriptedAdapter.closingCalls = 0;
   ScriptedAdapter.refuseCaptain = false;
-  const cwd = await initializeTestRepository(dir);
-  ScriptedAdapter.changeBeforeFailure = unresolved ? join(cwd, 'tracked.txt') : undefined;
+  const cwd = join(dir, 'working-directory');
+  initWorktree(cwd);
   const configPath = join(dir, 'playbook.config.yaml');
   await writeFile(
     configPath,
@@ -255,58 +217,6 @@ async function openParkedSession(dir: string, unresolved = false, retained = fal
 
 describe('host-selected give-up over a real session host', () => {
   it(
-    'durably abandons unresolved work before clearing its root',
-    withFixture('playbook-host-giveup-effects-', async (dir) => {
-      const { controller, replies } = await openParkedSession(dir, true);
-      try {
-        const parked = await controller.handleBossTurn('/code edit the widget');
-        expect(parked.unresolvedEffects).toHaveLength(1);
-        ScriptedAdapter.refuseCaptain = true;
-        const callsBefore = ScriptedAdapter.closingCalls;
-        const stopped = await controller.submitShellAction('give-up');
-        expect(stopped.state).toBe('settled');
-        expect(stopped.snapshot.mode).toBe('chat');
-        expect(stopped.retainedGenerations?.code).toBeUndefined();
-        expect(stopped.unresolvedEffects).toEqual(parked.unresolvedEffects);
-        expect(stopped.settledAbandonment).toBeDefined();
-        expect(await controller.read()).toEqual(stopped);
-        expect(replies.at(-1)).toContain('Observed repository change');
-        expect(ScriptedAdapter.closingCalls).toBe(callsBefore);
-        expect(ScriptedAdapter.decisionCalls).toBe(0);
-      } finally {
-        await controller.dispose();
-      }
-    }),
-    60_000,
-  );
-
-  // playbook-cli-72: a give-up over empty evidence passes as one ordinary
-  // safe settlement with an empty list, its root cleared, and neither marker.
-  it(
-    'settles a give-up over empty evidence as an ordinary settlement with an empty list and no marker',
-    withFixture('playbook-host-giveup-empty-', async (dir) => {
-      const { controller } = await openParkedSession(dir);
-      try {
-        const parked = await controller.handleBossTurn('/code rename the widget module');
-        expect(parked.unresolvedEffects).toEqual([]);
-        expect(parked.retainedGenerations?.code).toBeDefined();
-        const stopped = await controller.submitShellAction('give-up');
-        expect(stopped.state).toBe('settled');
-        expect(stopped.unresolvedEffects).toEqual([]);
-        expect(stopped).not.toHaveProperty('uncertain');
-        expect(stopped).not.toHaveProperty('abandonment');
-        expect(stopped).not.toHaveProperty('settledAbandonment');
-        expect(stopped.snapshot.mode).toBe('chat');
-        expect(stopped.retainedGenerations?.code).toBeUndefined();
-        expect(await controller.read()).toEqual(stopped);
-      } finally {
-        await controller.dispose();
-      }
-    }),
-    60_000,
-  );
-
-  it(
     'ends the parked run with no model call of any kind and offers no resumption',
     withFixture('playbook-host-giveup-', async (dir) => {
       const { controller, prompts, replies } = await openParkedSession(dir);
@@ -332,7 +242,7 @@ describe('host-selected give-up over a real session host', () => {
         const offered = controller.listShellActions();
         expect(offered).toHaveLength(2);
         expect(offered[0]!.label).toBe('Stop /code');
-        expect(offered[1]).toEqual({ id: 'investigate:1', label: 'Investigate /code', standing: 'ready' });
+        expect(offered[1]).toEqual({ id: 'investigate:1', label: 'Investigate /code' });
         expect(offered[0]!.label).not.toBe(offered[0]!.id);
         expect(Object.isFrozen(offered)).toBe(true);
 
@@ -351,6 +261,9 @@ describe('host-selected give-up over a real session host', () => {
 
         const stopped = await controller.submitShellAction(offered[0]!.id);
         expect(stopped.state).toBe('settled');
+        expect(stopped).not.toHaveProperty('uncertain');
+        expect(stopped.snapshot.mode).toBe('chat');
+        expect(await controller.read()).toEqual(stopped);
 
         // Neither call was made for this turn — not merely "not answered".
         // The parking turn legitimately spent one closing reply, so the
@@ -382,7 +295,7 @@ describe('host-selected give-up over a real session host', () => {
   it(
     'releases an acknowledged player scope while retaining another job using that player',
     withFixture('playbook-host-giveup-scopes-', async (dir) => {
-      const { controller } = await openParkedSession(dir, false, true);
+      const { controller } = await openParkedSession(dir, true);
       try {
         ScriptedAdapter.playerScript = ['ok', 'ok'];
         const other = await controller.handleBossTurn('/other Keep this separate job.');

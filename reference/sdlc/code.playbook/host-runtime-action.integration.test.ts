@@ -7,11 +7,9 @@
 // failure advertises the retry — so "no decision call" is observed at the one
 // place a decision call would appear: the adapter.
 
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import {
   createEvent,
   type AgentAdapter,
@@ -20,12 +18,12 @@ import {
 } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
 import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
+import { initWorktree } from './test-support/worktree.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
 
-const execFileAsync = promisify(execFile);
 
 /**
  * One provider for every call the session makes. The Captain's own calls are
@@ -124,31 +122,6 @@ const adapterImports = Object.fromEntries(
   ]),
 ) as never;
 
-async function initializeTestRepository(root: string) {
-  const cwd = join(root, 'repository');
-  await mkdir(cwd);
-  await execFileAsync('git', ['init', '--quiet'], { cwd });
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['add', 'tracked.txt'], { cwd });
-  await execFileAsync(
-    'git',
-    [
-      '-c',
-      'user.name=Playbook Test',
-      '-c',
-      'user.email=playbook-test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'baseline',
-    ],
-    { cwd },
-  );
-  return cwd;
-}
-
 function withFixture(prefix: string, run: (dir: string) => Promise<void>) {
   return async () => {
     const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -167,7 +140,8 @@ describe('host-selected runtime recovery over a real session host', () => {
       ScriptedAdapter.playerScript = ['error'];
       ScriptedAdapter.playerCalls = 0;
       ScriptedAdapter.decisionCalls = 0;
-      const cwd = await initializeTestRepository(dir);
+      const cwd = join(dir, 'working-directory');
+      initWorktree(cwd);
       const configPath = join(dir, 'playbook.config.yaml');
       await writeFile(
         configPath,
@@ -227,7 +201,7 @@ describe('host-selected runtime recovery over a real session host', () => {
         // The host reads the same actions the leaf advertises to the Captain.
         const advertised = controller.listRuntimeActions();
         const retry = advertised.find(
-          (action) => action.id === 'retry:START_CODE',
+          (action) => action.id === 'retry:step',
         );
         expect(retry).toBeDefined();
         expect(retry!.label.length).toBeGreaterThan(0);
@@ -243,7 +217,7 @@ describe('host-selected runtime recovery over a real session host', () => {
 
         // The advertised selection runs as the session's next turn.
         const recovered = await controller.submitRuntimeAction(
-          'retry:START_CODE',
+          'retry:step',
         );
         expect(recovered.state).toBe('settled');
         expect(prompts).toEqual([

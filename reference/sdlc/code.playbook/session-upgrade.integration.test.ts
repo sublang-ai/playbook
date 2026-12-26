@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSessionStore } from './session-store.js';
+import { createSessionFiles } from './bin/session-files.js';
 import { findSessionsDirectories, upgradeSessions } from './bin/session-upgrade.js';
 
 const exec = promisify(execFile);
@@ -49,6 +50,11 @@ async function expected(id: string) {
     replay: await fs.readFile(join(fixtures, 'expected', `${id}.replay.jsonl`)),
   };
 }
+// The logical manifest a converted session holds, moved as it was saved.
+async function storedManifest(sessionsDir: string, id: string) {
+  const bytes = await fs.readFile(join(sessionsDir, `${id}.json`));
+  return (await createSessionFiles({ sessionsDir, sessionId: id }).decodeManifest(bytes)).manifest;
+}
 async function logBytes(sessionsDir: string, id: string) {
   const directory = join(sessionsDir, `${id}.replay`);
   return Buffer.concat(await Promise.all((await fs.readdir(directory)).sort().map((name) => fs.readFile(join(directory, name)))));
@@ -68,7 +74,7 @@ describe('session conversion (DR-111)', () => {
   it('converts every schema-7 and schema-8 session in one directory and keeps the former files aside', async () => {
     const base = await root();
     const sessionsDir = await copySessions(join(base, 'sessions'));
-    const hintsBefore = JSON.parse(await fs.readFile(join(sessionsDir, `${ids.settled8}.hints.json`), 'utf8'));
+    const hintsBefore = await fs.readFile(join(sessionsDir, `${ids.settled8}.hints.json`));
     const results = await upgradeSessions({ root: sessionsDir });
     expect(outcomes(results)).toEqual(Object.fromEntries(Object.values(ids).map((id) => [id, 'converted'])));
     const store = createSessionStore({ sessionsDir, createSessionsDir: false });
@@ -76,10 +82,11 @@ describe('session conversion (DR-111)', () => {
       const want = await expected(id);
       const manifestBytes = await fs.readFile(join(sessionsDir, `${id}.json`));
       expect(JSON.parse(manifestBytes.toString())).toMatchObject({ schemaVersion: 9, sessionId: id });
-      expect(await store.readManifest(id)).toEqual(want.manifest);
+      expect(await storedManifest(sessionsDir, id)).toEqual(want.manifest);
       expect((await logBytes(sessionsDir, id)).equals(want.replay)).toBe(true);
       const validation = await store.validate(id);
-      expect(validation.integrityValid).toBe(true);
+      // DR-128: what an earlier Playbook saved can be read, not continued.
+      expect(validation).toMatchObject({ integrityValid: true, resumable: false, manifest: { state: 'history-only' } });
       // The former files sit beside the sessions directory, byte for byte.
       const backup = join(base, '.legacy-sessions', id);
       for (const suffix of formerFiles[id]) {
@@ -88,26 +95,14 @@ describe('session conversion (DR-111)', () => {
       }
       expect(JSON.parse(await fs.readFile(join(backup, 'receipt.json'), 'utf8'))).toMatchObject({ complete: true, manifestSha256: digest(manifestBytes) });
     }
-    // Assets stay in place; provider hints follow the new manifest.
+    // Assets stay in place. No conversation can continue, so its provider
+    // hints are left as they are.
     expect(await fs.readdir(join(sessionsDir, `${ids.settled8}.assets`))).toHaveLength(2);
-    const hints = JSON.parse(await fs.readFile(join(sessionsDir, `${ids.settled8}.hints.json`), 'utf8'));
-    expect(hints).toEqual({ v: 2, sessionId: ids.settled8, jobs: {}, captain: hintsBefore.captain, checkpointSha256: digest(await fs.readFile(join(sessionsDir, `${ids.settled8}.json`))) });
-    const lease = await store.acquire(ids.settled8);
-    expect(await lease.readHints()).toEqual({ jobs: {}, captain: { kind: 'pinned', token: 'captain-token-2' } });
-    expect((await lease.read()).snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
-    await lease.clearHint('captain');
-    // The fixtures were recorded with POSIX working directories, which are
-    // not native on Windows, so there only that reason may remain.
-    if (process.platform === 'win32') await expect(lease.assertContinuable()).rejects.toThrow(/^recorded working directory is not native; checkpoint relocation is unsupported$/);
-    else expect((await lease.assertContinuable()).resumable).toBe(true);
-    await lease.append({ type: 'after_conversion', timestamp: 1 });
-    await lease.release();
-    // The torn final line no checkpoint covered is repaired by the next lease.
-    const torn = await store.acquire(ids.tail7);
-    expect(torn.streamStatus()).toMatchObject({ lastReadableSeq: (await expected(ids.tail7)).manifest.replay.seq + 1, incomplete: false });
-    await torn.release();
-    expect((await store.validate(ids.uncertain8)).manifest.state).toBe('uncertain');
-    expect((await store.validate(ids.history8)).resumable).toBe(false);
+    expect(await fs.readFile(join(sessionsDir, `${ids.settled8}.hints.json`))).toEqual(hintsBefore);
+    await expect(store.acquire(ids.settled8)).rejects.toThrow(/saved by an earlier Playbook/);
+    expect((await storedManifest(sessionsDir, ids.uncertain8)).state).toBe('uncertain');
+    // The torn final line no checkpoint covered is kept with the log.
+    expect((await store.readHistory(ids.tail7)).pendingTail).toBe(true);
   });
 
   it('finds sessions directories recursively without following links or entering skipped directories', async () => {
@@ -148,7 +143,19 @@ describe('session conversion (DR-111)', () => {
     await lease.release();
     const second = await upgradeSessions({ root: sessionsDir });
     expect(outcomes(second)).toMatchObject({ [ids.uncertain8]: 'converted', [ids.settled8]: 'skipped', [unknown]: 'skipped' });
-    expect(second[0].sessions.find((session: any) => session.sessionId === ids.settled8).reason).toBe('already schema 9');
+    // A converted session keeps its earlier manifest number, so it is history.
+    const reasonOf = (results: any[], id: string) => results[0].sessions.find((session: any) => session.sessionId === id).reason;
+    const history = 'This session was saved by an earlier Playbook. Its history can be read; it cannot be continued.';
+    expect(reasonOf(second, ids.settled8)).toBe(history);
+    expect(reasonOf(second, ids.history8)).toBe(history);
+    // One of the current manifest number is only already in this format.
+    const path = join(sessionsDir, `${ids.settled8}.json`);
+    const stored = JSON.parse(await fs.readFile(path, 'utf8'));
+    await fs.writeFile(path, JSON.stringify({ ...stored, manifest: { ...stored.manifest, schemaVersion: 8 } }));
+    const dry = await upgradeSessions({ root: sessionsDir, dryRun: true });
+    expect(outcomes(dry)).toMatchObject({ [ids.settled8]: 'skipped', [ids.history8]: 'skipped' });
+    expect(reasonOf(dry, ids.settled8)).toBe('already schema 9');
+    expect(reasonOf(dry, ids.history8)).toBe(history);
   });
 
   it('keeps a damaged earlier session in its original format', async () => {
@@ -168,26 +175,6 @@ describe('session conversion (DR-111)', () => {
       await expect(fs.lstat(join(base, '.legacy-sessions', id))).rejects.toMatchObject({ code: 'ENOENT' });
     }
     expect(outcomes(results)[ids.uncertain8]).toBe('converted');
-  });
-
-  it('publishes through its own temporary files and retries a failed hint read after the switch', async () => {
-    const base = await root();
-    const sessionsDir = await copySessions(join(base, 'sessions'));
-    const hints = join(sessionsDir, `${ids.settled7}.hints.json`);
-    await fs.writeFile(`${hints}.tmp`, 'unrelated file', { mode: 0o600 });
-    const fsOps = { async open(path: string, flags: any, mode?: number) {
-      if (path === hints && JSON.parse(await fs.readFile(join(sessionsDir, `${ids.settled7}.json`), 'utf8')).schemaVersion === 9) {
-        throw Object.assign(new Error('interrupted hint read'), { code: 'EIO' });
-      }
-      return fs.open(path, flags, mode);
-    } };
-    const receipt = join(base, '.legacy-sessions', ids.settled7, 'receipt.json');
-    expect(outcomes(await upgradeSessions({ root: sessionsDir, fsOps }))[ids.settled7]).toBe('failed');
-    expect(JSON.parse(await fs.readFile(receipt, 'utf8')).complete).toBe(false);
-    expect(outcomes(await upgradeSessions({ root: sessionsDir }))[ids.settled7]).toBe('converted');
-    expect(JSON.parse(await fs.readFile(receipt, 'utf8')).complete).toBe(true);
-    expect(JSON.parse(await fs.readFile(hints, 'utf8')).checkpointSha256).toBe(digest(await fs.readFile(join(sessionsDir, `${ids.settled7}.json`))));
-    expect(await fs.readFile(`${hints}.tmp`, 'utf8')).toBe('unrelated file');
   });
 
   it('lists what it would convert in a dry run and changes nothing', async () => {
@@ -223,7 +210,7 @@ describe('session conversion (DR-111)', () => {
     expect(JSON.parse(await fs.readFile(join(sessionsDir, `${ids.settled8}.json`), 'utf8')).schemaVersion).toBe(8);
     // Run again: the written residue is rewritten and the conversion completes.
     expect(outcomes(await upgradeSessions({ root: sessionsDir }))[ids.settled8]).toBe('converted');
-    expect(await createSessionStore({ sessionsDir }).readManifest(ids.settled8)).toEqual((await expected(ids.settled8)).manifest);
+    expect(await storedManifest(sessionsDir, ids.settled8)).toEqual((await expected(ids.settled8)).manifest);
   });
 
   it.each(['before-switch', 'after-switch'])('completes a conversion interrupted %s when run again', async (when) => {
@@ -244,8 +231,7 @@ describe('session conversion (DR-111)', () => {
     const results = await upgradeSessions({ root: sessionsDir });
     expect(results[0].sessions.find((session: any) => session.sessionId === ids.settled8)).toMatchObject({ outcome: 'converted', ...(when === 'after-switch' ? { reason: 'finished an interrupted conversion' } : {}) });
     for (const suffix of ['replay.json', 'chunks']) await expect(fs.lstat(join(sessionsDir, `${ids.settled8}.${suffix}`))).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(JSON.parse(await fs.readFile(join(sessionsDir, `${ids.settled8}.hints.json`), 'utf8')).checkpointSha256).toBe(digest(await fs.readFile(join(sessionsDir, `${ids.settled8}.json`))));
-    expect(await store.readManifest(ids.settled8)).toEqual((await expected(ids.settled8)).manifest);
+    expect(await storedManifest(sessionsDir, ids.settled8)).toEqual((await expected(ids.settled8)).manifest);
   });
 
   it('refuses to overwrite a backup of a completed conversion and reuses an incomplete one', async () => {
@@ -287,6 +273,8 @@ describe('session conversion (DR-111)', () => {
     expect(converted.stdout).toMatch(/converted 5, skipped 0, failed 0/);
     const again = await run([sessionsDir]);
     expect(again.stdout).toMatch(/converted 0, skipped 5, failed 0/);
+    const dryAgain = await run([sessionsDir, '--dry-run']);
+    expect(dryAgain.stdout).toContain(`${ids.settled8} schema 9: skipped (This session was saved by an earlier Playbook. Its history can be read; it cannot be continued.)`);
     const usage = await run(['--bogus']);
     expect(usage.code).toBe(1);
   });

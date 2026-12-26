@@ -58,20 +58,20 @@ const machine = createMachine({
   },
 });
 const createRuntime = createXStatePlaybookRuntime(machine, {
-  label: 'question-flow', compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  label: 'question-flow', compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}), entryEvent: { type: 'START', textField: 'text' },
   roleStates: { consult: { role: 'worker', label: 'Choose preview or production' } },
   verbatimPayloadFields: new Set(['question']),
   outcomeAuthority: { governedPlayerStates: { consult: {
-    done: { fields: {}, repositoryDisposition: 'unchanged' },
-    needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'unchanged' },
+    done: { fields: {} },
+    needsBossReply: { fields: { question: 'presentation' } },
   } } },
 });
 export const questionRegistry = {
   id: 'question-flow', command: 'question-flow', intent: 'Ask Boss to choose an option, then confirm it',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: ['worker'], concurrentRoleSets: [],
   validateOptions: (value: unknown) => value ?? {},
-  createRuntime: (configuredOptions: unknown, hostCapabilities: any) => createRuntime({ configuredOptions, hostCapabilities }),
+  createRuntime: (options: unknown) => createRuntime(options),
 };

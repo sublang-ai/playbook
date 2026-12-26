@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { readFixtureManifest, writeFixtureFile as writeFile } from './test-support/session-persistence.js';
-import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import {
   chmod,
@@ -17,7 +16,6 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createManagedInteractiveLifecycle,
@@ -41,7 +39,6 @@ import {
   projectHostAgent,
 } from './bin/launch-config.js';
 import codeEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
-import { emptyPlaybookEffectLedger } from '../../../src/xstate-runtime.js';
 
 const logicalSessionId = '90000000-0000-4000-8000-000000000041';
 const internalSessionId = '80000000-0000-4000-8000-000000000041';
@@ -61,7 +58,6 @@ function quarantineFixtureStore(store: ReturnType<typeof createCaptainSessionSto
     return lease;
   } };
 }
-const execFileAsync = promisify(execFile);
 
 afterEach(async () => {
   for (const lease of quarantineCleanup.splice(0)) await lease.release();
@@ -330,7 +326,6 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
               exportSnapshot: () => snapshot,
               exportSettlement: () => ({
                 snapshot,
-                unresolvedEffects: [],
                 retentionUpdates: [],
               }),
             },
@@ -406,24 +401,20 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
     },
   );
 
-  it('assembles schema-3 capabilities under the managed child lease', async () => {
+  it('initializes the Captain in the payload’s working directory under the managed child lease', async () => {
     const execution = executionProjection();
     const fixture = await lifecycleFixture(execution);
-    const payload = { ...fixture.payload, cwd: process.cwd() };
-    const context = { ...fixture.context, cwd: process.cwd() };
     const events: string[] = [];
     let writerLease: any;
-    const lifecycle = createManagedInteractiveLifecycle(payload, {
-      sessionStore: fixture.store,
-      loadModule: registryLoader(execution),
-      createEffectLedgerWriteAhead: (lease: unknown) => {
-        writerLease = lease;
-        const effectLedger = emptyPlaybookEffectLedger();
-        return {
-          snapshot: () => effectLedger,
-          writeAhead: async () => effectLedger,
-        };
+    const lifecycle = createManagedInteractiveLifecycle(fixture.payload, {
+      sessionStore: {
+        ...fixture.store,
+        async acquire(id: string) {
+          writerLease = await fixture.store.acquire(id);
+          return writerLease;
+        },
       },
+      loadModule: registryLoader(execution),
       createHostRuntime: async (options: any) => {
         await options.captain.init({
           signal: new AbortController().signal,
@@ -445,29 +436,22 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
       },
     });
 
-    const runtime = await lifecycle.initializeRuntime(context);
+    const runtime = await lifecycle.initializeRuntime(fixture.context);
     expect(writerLease).toMatchObject({ sessionId: logicalSessionId });
     const record = await fixture.store.read(logicalSessionId);
-    expect(record.cwd).toBe(process.cwd());
+    expect(record.cwd).toBe(fixture.payload.cwd);
     const durable = JSON.stringify(record);
     expect(durable).not.toContain(writerLease.ownerToken);
-    for (const key of [
-      'hostCapabilities',
-      'leaseOwnerToken',
-    ]) {
-      expect(durable).not.toContain(`"${key}"`);
-    }
-    expect(record.effectLedger).toEqual(emptyPlaybookEffectLedger());
+    expect(durable).not.toContain('"leaseOwnerToken"');
 
     await runtime.dispose();
     await lifecycle.shutdown();
     expect(events).toEqual(['disposed']);
   });
 
-  it('rejects schema-3 host construction under a different session lease', async () => {
+  it('rejects host construction under a different session lease', async () => {
     const execution = executionProjection();
     const fixture = await lifecycleFixture(execution);
-    let writerCreations = 0;
     let hostCreations = 0;
     const lifecycle = createManagedInteractiveLifecycle(fixture.payload, {
       sessionStore: {
@@ -478,14 +462,6 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
         },
       },
       loadModule: registryLoader(execution),
-      createEffectLedgerWriteAhead: () => {
-        writerCreations += 1;
-        const effectLedger = emptyPlaybookEffectLedger();
-        return {
-          snapshot: () => effectLedger,
-          writeAhead: async () => effectLedger,
-        };
-      },
       createHostRuntime: async () => {
         hostCreations += 1;
         throw new Error('must not construct a host under the wrong lease');
@@ -494,11 +470,8 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
 
     await expect(
       lifecycle.initializeRuntime(fixture.context),
-    ).rejects.toThrow(/lease authority does not match its logical session/);
-    expect({ writerCreations, hostCreations }).toEqual({
-      writerCreations: 0,
-      hostCreations: 0,
-    });
+    ).rejects.toThrow(/lease does not belong to/);
+    expect(hostCreations).toBe(0);
   });
 
   it('persists turn zero before readiness, brackets each reply, and retains the lease until shutdown', async () => {
@@ -518,7 +491,6 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
           exportSnapshot: () => snapshot,
           exportSettlement: () => ({
             snapshot,
-            unresolvedEffects: [],
             retentionUpdates: [
               {
                 kind: 'retain',
@@ -672,23 +644,14 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
     let installCalls = 0;
     let installed: unknown;
     let targetDuringInstall: unknown;
-    const reconciliationOrder: string[] = [];
     const lifecycle = createManagedInteractiveLifecycle(fixture.payload, {
       sessionStore: fixture.store,
       createSessionHost: async () => {
         const snapshot = shellSnapshot(fixture.execution, 0);
         return {
           host: fakeHost([]),
-          async reconcileRepositoryEffects() {
-            reconciliationOrder.push('reconcile');
-            expect(await fixture.store.read(logicalSessionId)).toMatchObject({
-              state: 'settled',
-              retainedGenerations: { code: retainedGeneration() },
-            });
-          },
           shell: {
             async installRetainedGenerations(value: unknown) {
-              reconciliationOrder.push('install');
               installCalls += 1;
               installed = value;
               targetDuringInstall = await fixture.store.read(logicalSessionId);
@@ -702,7 +665,6 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
 
     const runtime = await lifecycle.initializeRuntime(fixture.context);
     expect(installCalls).toBe(1);
-    expect(reconciliationOrder).toEqual(['reconcile', 'install']);
     expect(installed).toEqual({ code: retainedGeneration() });
     expect(targetDuringInstall).toMatchObject({
       state: 'settled',
@@ -753,7 +715,7 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
     await held.release();
   });
 
-  it('starts fresh and diagnoses a pre-cutover predecessor without changing it', async () => {
+  it('starts fresh beside a predecessor of an earlier storage format without a word or a change to it', async () => {
     const fixture = await lifecycleFixture();
     await seedRetainedSettled(fixture, predecessorSessionId);
     const predecessorPath = join(
@@ -780,10 +742,10 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
       mode: 0o600,
     });
     const olderPredecessorStoredBytes = await readFile(olderPredecessorPath, 'utf8');
-    const preCutoverBytes = `${JSON.stringify(
-      preUnresolvedEffectsRecord(canonical),
+    const earlierBytes = `${JSON.stringify(
+      earlierRecord(canonical),
     )}\n`;
-    await writeFile(predecessorPath, preCutoverBytes, 'utf8');
+    await writeFile(predecessorPath, earlierBytes, 'utf8');
     const diagnostics: string[] = [];
     const installed: unknown[] = [];
     const lifecycle = createManagedInteractiveLifecycle(fixture.payload, {
@@ -811,15 +773,8 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
 
     const runtime = await lifecycle.initializeRuntime(fixture.context);
     expect(installed).toEqual([{}]);
-    const diagnostic =
-      `playbook: skipping legacy Captain session "${predecessorSessionId}" at "${predecessorPath}" because session storage schema 5 is unsupported; an earlier Playbook version can migrate it; move it outside the sessions directory or remove it to silence this warning`;
-    const diagnosticText = diagnostics.join('');
-    expect(diagnosticText).toContain(diagnostic);
-    expect(diagnosticText.split(diagnostic)).toHaveLength(2);
-    expect(diagnosticText).not.toContain(
-      'missing field "unresolvedEffects"',
-    );
-    expect(await readFile(predecessorPath, 'utf8')).toBe(preCutoverBytes);
+    expect(diagnostics.join('')).not.toContain(predecessorSessionId);
+    expect(await readFile(predecessorPath, 'utf8')).toBe(earlierBytes);
     expect(await readFile(olderPredecessorPath, 'utf8')).toBe(
       olderPredecessorStoredBytes,
     );
@@ -999,10 +954,7 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
     );
 
     await lifecycle.initializeRuntime(fixture.context);
-    expect(restored).toEqual({
-      ...shellSnapshot(fixture.execution, 0),
-      reportedEvidence: { boundaries: [], operations: [], named: [] },
-    });
+    expect(restored).toEqual(shellSnapshot(fixture.execution, 0));
     expect(installCalls).toBe(1);
     expect(installed).toEqual({ code: retainedGeneration() });
     await lifecycle.beforeNonEmptyTurn({
@@ -1118,7 +1070,7 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
       get(target, key, receiver) {
         if (typeof key === 'string' && key in reads) {
           reads[key] += 1;
-          if (key === 'artifactSchema' && reads[key] > 1) return 3;
+          if (key === 'artifactSchema' && reads[key] > 1) return 4;
         }
         return Reflect.get(target, key, receiver);
       },
@@ -1382,7 +1334,6 @@ describe('managed interactive Captain lifecycle (PBCLI-49/50/56/84)', () => {
           exportSnapshot: () => snapshot,
           exportSettlement: () => ({
             snapshot,
-            unresolvedEffects: [],
             retentionUpdates: [],
           }),
         },
@@ -1700,24 +1651,6 @@ async function lifecycleFixture(
   const sessionsDir = join(root, 'sessions');
   const cwd = join(root, 'cwd');
   await mkdir(cwd);
-  await execFileAsync('git', ['init', '-q', cwd]);
-  await execFileAsync('git', [
-    '-C',
-    cwd,
-    'config',
-    'user.name',
-    'Playbook Interactive Test',
-  ]);
-  await execFileAsync('git', [
-    '-C',
-    cwd,
-    'config',
-    'user.email',
-    'interactive@example.invalid',
-  ]);
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['-C', cwd, 'add', 'tracked.txt']);
-  await execFileAsync('git', ['-C', cwd, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline']);
   const controls = await controlBoundary(cwd);
   const payload = {
     schemaVersion: MANAGED_INTERACTIVE_PAYLOAD_SCHEMA_VERSION,
@@ -1798,7 +1731,7 @@ function executionProjection() {
         manifestCommand: 'code',
         command: 'code',
         intent: codeEntry.intent,
-        artifactSchema: 3,
+        artifactSchema: 4,
         requiredRoleIds: ['coder'],
         concurrentRoleSets: [],
         roles: {
@@ -1902,13 +1835,12 @@ function shellSnapshot(
     kind: 'boss',
     payload: `turn-${index + 1}`,
   }));
-  const effectLedger = emptyPlaybookEffectLedger();
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     captain: {
       sessionId: internalSessionId,
       runtime: {
-        schemaVersion: 4,
+        schemaVersion: 5,
         playbookId: 'captain',
         machine: { value: state.value, status: state.status },
         roleResumeTokens: {},
@@ -1922,7 +1854,6 @@ function shellSnapshot(
         },
         state,
         pendingBossQuestions: [],
-        effectLedger,
       },
       agent: structural.captain,
       conversation:
@@ -1936,7 +1867,6 @@ function shellSnapshot(
     issuedSessionIds: [internalSessionId],
     sequences: { turn, journal: journal.length },
     journal,
-    effectLedger,
     ...(turn === 0
       ? {}
       : { lastAction: 'respond', lastSettlementStatus: 'ok' }),
@@ -1954,7 +1884,6 @@ function retainedGeneration() {
     stateId: 'editing',
   } as const;
   return {
-    effectLedger: emptyPlaybookEffectLedger(),
     frames: [
       {
         playbookId: 'code',
@@ -1964,7 +1893,7 @@ function retainedGeneration() {
         options: {},
         roleBindings: { coder: 'dev.coder' },
         runtime: {
-          schemaVersion: 4,
+          schemaVersion: 5,
           playbookId: 'code',
           machine: { value: state.value, status: state.status },
           roleResumeTokens: {},
@@ -1978,19 +1907,17 @@ function retainedGeneration() {
           },
           state,
           pendingBossQuestions: [],
-          effectLedger: emptyPlaybookEffectLedger(),
         },
       },
     ],
   };
 }
 
-function preUnresolvedEffectsRecord(value: Record<string, any>) {
+function earlierRecord(value: Record<string, any>) {
   const record = structuredClone(value);
   record.schemaVersion = 5;
   delete record.replay;
   delete record.contextSeq;
-  delete record.unresolvedEffects;
   for (const projection of [
     record.structuralProjection,
     record.lastAppliedExecutionProjection,
@@ -2037,7 +1964,6 @@ async function seedRetainedSettled(
   await lease.settle({
     attemptId,
     snapshot,
-    unresolvedEffects: [],
     retentionUpdates: [
       {
         kind: 'retain',

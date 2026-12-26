@@ -6,9 +6,10 @@
  *
  * A compiled artifact is a judgment-produced program, so `slc` re-checks it
  * against its source. The GEARS↔FSM conformance check verifies that every GEARS
- * item the `text2gears` phase produced maps to exactly one FSM state carrying
- * that item's player binding and its prompt body verbatim, and that no FSM state
- * references an unknown item — so a `gears2fsm` result cannot silently drift from
+ * action item the `text2gears` phase produced maps to exactly one working FSM
+ * leaf with its actor binding and authored prompt or child-input template
+ * preserved. Declarative items map to no leaf, and every working leaf binds a
+ * known action item — so a `gears2fsm` result cannot silently drift from
  * its GEARS source (the [DR-005](../decisions/005-slc-self-hosting-meta-pipeline.md)
  * auditable GEARS-to-FSM mapping).
  *
@@ -22,10 +23,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { types as nodeTypes } from 'node:util';
+import { resolveControllerCompletionContract, } from './controller-contract-value.js';
 import { hashFile } from './hash.js';
 import { resolveCoverageBudget, } from './verify-coverage.js';
+import { checkLiteralChildText, createChildInputInspector, ownChildData, } from './verify-literal-child.js';
 /**
  * The Boss-reply result key `gears2fsm` adds to every captain-invoking state's
  * `result` map, and the load-bearing substring its adjudicator-facing
@@ -35,14 +37,19 @@ import { resolveCoverageBudget, } from './verify-coverage.js';
 export const NEEDS_BOSS_REPLY = 'needsBossReply';
 export const BOSS_QUESTION_MARKER = 'Output shall include `question:';
 /**
- * True when the declaration admits the roleless schema-3 `composed-v3`
- * generation: `RUNTIME_ABI` is exactly `1` and `SUPPORTED_ARTIFACT_SCHEMAS`
- * contains `3` (DR-028).
+ * The Playbook artifact schema SLC emits and checks (DR-077). It lives here so
+ * the artifact-local verifier copy carries it (verification-12).
  */
-export function declaresComposedV3(declaration) {
+export const ARTIFACT_SCHEMA = 4;
+/**
+ * True when the declaration admits the `current`
+ * generation: `RUNTIME_ABI` is exactly `1` and `SUPPORTED_ARTIFACT_SCHEMAS`
+ * contains {@link ARTIFACT_SCHEMA} (DR-028, DR-077).
+ */
+export function declaresCurrentContract(declaration) {
     return (declaration.runtimeAbi === 1 &&
         Array.isArray(declaration.supportedArtifactSchemas) &&
-        declaration.supportedArtifactSchemas.includes(3));
+        declaration.supportedArtifactSchemas.includes(ARTIFACT_SCHEMA));
 }
 /** Names a declaration for fail-closed diagnostics. */
 export function describeRuntimeDeclaration(declaration) {
@@ -77,8 +84,6 @@ export function artifactSchemaForPlaybookProvenance(provenance) {
         case '@sublang/playbook@3.1.0':
         case '@sublang/playbook@4.0.0':
             return 1;
-        case '@sublang/playbook@10.0.0':
-            return 3;
         default:
             return undefined;
     }
@@ -126,10 +131,17 @@ const ITEM_PLAYBOOK = /Captain shall call playbook\s+(?:`([^`]+)`|"([^"]+)"|“(
 const ITEM_DYNAMIC_PLAYBOOK = /Captain shall call playbook selected by\s+`([^`]+)`\s*:/;
 const PARALLEL_GROUP = /^Parallel group:\s*(\S(?:.*\S)?)\s*$/;
 const DYNAMIC_TEXT = /^<([A-Za-z_$][A-Za-z0-9_$]*)>$/;
-// An optimizer-introduced script item runs a shell command without any agent
-// (text2gears.md "Script behaviors"; DR-013). The clause is fixed machine
-// syntax, so it is matched literally ahead of the generic Captain form.
-const SCRIPT_CLAUSE = /\bCaptain shall run\s*:/;
+// A script item runs a shell command without any agent (text2gears.md "Script
+// behaviors"; DR-077). The clause is fixed machine syntax, so it is matched
+// literally ahead of the generic Captain form.
+const SCRIPT_CLAUSE = /\bCaptain shall run:/;
+// A command's placeholder, with or without the Markdown escapes of its
+// brackets; every other backslash is the shell's.
+const COMMAND_PLACEHOLDER = /\\?<([A-Za-z_$#][A-Za-z0-9_$#-]*)\\?>/g;
+const STANDARD_OUTPUT_FIELD = /`[^`\s:]+\s*:\s*<\s*standard output\s*>`/i;
+// The two fixed sentences of text2gears.md "Delivery milestones" (DR-077).
+const MILESTONE_SENTENCE = /^When \[\[([^\]]+)\]\(#\1\)\] ends with (.+), `[^`]+` shall establish the (complete|partial) delivery milestone `([a-z][a-z0-9-]*)`, "([^"]+)", identified by (`[^`]+`(?:, `[^`]+`)*)\.$/;
+const RELAY_SENTENCE = /^`[^`]+` shall relay the delivery milestones of \[\[([^\]]+)\]\(#\1\)\]\.$/;
 // Some items have Captain act directly ("Captain shall <verb> ...") with no
 // delegated player; their player is Captain itself.
 const CAPTAIN_ACTS = /\bCaptain shall\b/;
@@ -159,16 +171,22 @@ export function parseGearsItems(gears) {
                 : current.captainActs
                     ? 'Captain'
                     : '';
-            const prompt = current.prompt.join('\n');
+            const lines = current.prompt;
+            const literalChild = current.playbookId !== '';
+            const prompt = lines
+                .map(({ text, separator }, index) => text +
+                (index === lines.length - 1 ? '' : literalChild ? separator : '\n'))
+                .join('');
             const dynamicText = DYNAMIC_TEXT.exec(prompt);
             const playbookCall = current.playbookId !== '' || current.playbookIdContext !== '';
+            const script = current.script && !playbookCall;
             if (current.resultDeclared && current.results.length === 0) {
                 current.resultFindings.push('Results block declares no valid entries');
             }
             if (playbookCall && current.resultDeclared) {
                 current.resultFindings.push('nested-playbook call item shall not declare Results metadata');
             }
-            if (current.script && !playbookCall) {
+            if (script) {
                 // A script item carries exactly two exit-status guards, zero-exit
                 // first (text2gears.md "Script behaviors").
                 if (!current.resultDeclared) {
@@ -180,11 +198,9 @@ export function parseGearsItems(gears) {
             }
             items.push({
                 id: current.id,
-                player: current.script && !playbookCall ? '' : player,
-                prompt,
-                ...(!playbookCall && current.script
-                    ? { actor: 'script' }
-                    : {}),
+                player: script ? '' : player,
+                prompt: script ? prompt.replace(COMMAND_PLACEHOLDER, '<$1>') : prompt,
+                ...(script ? { actor: 'script' } : {}),
                 ...(!playbookCall && !current.script && current.player !== ''
                     ? { actor: 'player' }
                     : {}),
@@ -216,7 +232,13 @@ export function parseGearsItems(gears) {
         }
         current = null;
     };
-    for (const line of gears.split(/\r?\n/)) {
+    for (const sourceLine of gears.split(/(?<=\n)/)) {
+        const separator = sourceLine.endsWith('\r\n')
+            ? '\r\n'
+            : sourceLine.endsWith('\n')
+                ? '\n'
+                : '';
+        const line = sourceLine.slice(0, sourceLine.length - separator.length);
         const heading = ITEM_HEADING.exec(line);
         if (heading !== null) {
             flush();
@@ -285,7 +307,7 @@ export function parseGearsItems(gears) {
         }
         const quote = BLOCKQUOTE.exec(line);
         if (quote !== null) {
-            current.prompt.push(quote[1]);
+            current.prompt.push({ text: quote[1], separator });
             current.resultsEligible = true;
             continue;
         }
@@ -320,6 +342,119 @@ export function parseGearsItems(gears) {
     }
     flush();
     return items;
+}
+/**
+ * The delivery milestones a GEARS package declares and the nested calls whose
+ * milestones it relays, each the statement of an item of its own
+ * (verification-25, verification-95; DR-077).
+ */
+export function gearsMilestones(gears) {
+    const milestones = [];
+    const relays = [];
+    let id;
+    for (const line of gears.split(/\r?\n/)) {
+        const heading = ITEM_HEADING.exec(line);
+        if (heading !== null) {
+            id = heading[1];
+            continue;
+        }
+        if (id === undefined || line.trim() === '')
+            continue;
+        const relay = RELAY_SENTENCE.exec(line);
+        if (relay !== null)
+            relays.push({ id, source: relay[1] });
+        const milestone = MILESTONE_SENTENCE.exec(line);
+        if (milestone !== null) {
+            const [, source, condition, extent, key, meaning, names] = milestone;
+            const outcome = /^`([^`]+)`/.exec(condition)?.[1];
+            milestones.push({
+                id,
+                source,
+                ...(outcome === undefined ? {} : { outcome }),
+                key,
+                complete: extent === 'complete',
+                meaning,
+                identifiers: [...names.matchAll(/`([^`]+)`/g)].map(([, name]) => name),
+            });
+        }
+        // Only an item's first line is its statement.
+        id = undefined;
+    }
+    return { milestones, relays };
+}
+/** What a milestone declares, wherever it is declared. */
+export function milestoneText(milestone) {
+    const { key, complete, meaning, identifiers } = milestone;
+    return `${complete ? 'complete' : 'partial'} milestone ${key}, ${JSON.stringify(meaning)}, identified by ${identifiers.join(', ')}`;
+}
+/** The milestone a `playbook.deliveryMilestone` action's params declare. */
+function annotatedMilestoneText(params) {
+    const key = ownChildData(params, 'key');
+    const complete = ownChildData(params, 'complete');
+    const meaning = ownChildData(params, 'meaning');
+    const listed = ownChildData(params, 'identifiers');
+    const identifiers = Array.isArray(listed)
+        ? listed.map((identifier) => ownChildData(identifier, 'name'))
+        : [];
+    return typeof key === 'string' &&
+        typeof complete === 'boolean' &&
+        typeof meaning === 'string' &&
+        identifiers.length > 0 &&
+        identifiers.every((name) => typeof name === 'string')
+        ? milestoneText({ key, complete, meaning, identifiers })
+        : 'malformed delivery milestone';
+}
+/**
+ * The machine annotates exactly the milestones and relays its GEARS declares
+ * (verification-95). It evaluates no guard, so it takes a script arm for the
+ * zero-exit one.
+ */
+function milestoneConformanceFindings(gears, items, invocations) {
+    const itemOf = new Map(items.map((item) => [item.id, item]));
+    const entry = (source, outcome, text) => `${source}${outcome === undefined ? '' : ` ${outcome}`}: ${text}`;
+    const annotated = new Set();
+    for (const { source, node, invoke } of invocations) {
+        const item = itemOf.get(source);
+        const metadata = ownChildData(ownChildData(node.state, 'meta'), 'playbook');
+        if (ownChildData(ownChildData(metadata, 'delivery'), 'relay') === true) {
+            annotated.add(entry(source, undefined, 'milestone relay'));
+        }
+        for (const arm of [invoke.onDone ?? []].flat()) {
+            const actions = [ownChildData(arm, 'actions') ?? []].flat();
+            const paramsOf = (type) => actions
+                .filter((action) => ownChildData(action, 'type') === type)
+                .map((action) => ownChildData(action, 'params'));
+            const accepted = item?.actor === 'script'
+                ? Object.keys(item.result ?? {})[0]
+                : ownChildData(paramsOf('playbook.acceptedOutcome')[0], 'acceptedOutcome');
+            for (const params of paramsOf('playbook.deliveryMilestone')) {
+                annotated.add(entry(source, typeof accepted === 'string' ? accepted : undefined, annotatedMilestoneText(params)));
+            }
+        }
+    }
+    const { milestones, relays } = gearsMilestones(gears);
+    const declared = new Set([
+        ...milestones.map((milestone) => {
+            const cited = itemOf.get(milestone.source);
+            return entry(milestone.source, cited !== undefined && isPlaybookItem(cited)
+                ? undefined
+                : milestone.outcome, milestoneText(milestone));
+        }),
+        ...relays.map(({ source }) => entry(source, undefined, 'milestone relay')),
+    ]);
+    return [
+        ...[...declared]
+            .filter((text) => !annotated.has(text))
+            .map((text) => `FSM omits ${text}`),
+        ...[...annotated]
+            .filter((text) => !declared.has(text))
+            .map((text) => `FSM invents ${text}`),
+    ];
+}
+/** Whether a script result declares the command's kept output. */
+function keepsStandardOutput(description) {
+    const marker = description.indexOf('Output shall include');
+    return marker >= 0 && STANDARD_OUTPUT_FIELD.test(description.slice(marker));
 }
 /** Backticks in an output clause declare fields, never nested prose (DR-051). */
 function outputFieldGuidanceFindings(guard, description) {
@@ -384,7 +519,7 @@ export function checkGearsActorContract(gears) {
     return gearsActorFindings(gears);
 }
 const ROLE_DECLARATION = /^(?:#{1,6}\s+(Roles|Players)|(Roles|Players):)\s*$/;
-/** Canonical lowercase local-role id used by schema-3 artifacts. */
+/** Canonical lowercase local-role id used by current artifacts. */
 export function canonicalRoleId(name) {
     return name.toLowerCase();
 }
@@ -443,13 +578,13 @@ export function inspectGearsRoleContract(gears) {
     }
     const selected = declarations[0];
     const generation = selected?.kind === 'Roles'
-        ? 'schema-3'
+        ? 'current'
         : selected?.kind === 'Players'
             ? 'schema-1'
             : 'unspecified';
     const names = selected?.names ?? [];
     const roleIds = names.map(canonicalRoleId);
-    if (generation === 'schema-3') {
+    if (generation === 'current') {
         const byCanonical = new Map();
         for (let index = 0; index < names.length; index += 1) {
             const name = names[index];
@@ -481,7 +616,7 @@ export function inspectGearsRoleContract(gears) {
         }
     }
     const groups = new Map();
-    if (generation === 'schema-3') {
+    if (generation === 'current') {
         const declared = new Set(roleIds);
         for (const item of parseGearsItems(gears)) {
             if (item.actor === 'player') {
@@ -646,7 +781,7 @@ function structuredStateIdentityFindings(nodes) {
     return findings;
 }
 /**
- * A schema-3 machine publishes each of its own terminal outcomes as
+ * A current machine publishes each of its own terminal outcomes as
  * `success` or `failure`, so a caller reads the child's meaning from the
  * state it reached rather than from its output fields. Only the machine's own
  * root final states carry that kind: a final inside a parallel region merely
@@ -656,8 +791,8 @@ function structuredStateIdentityFindings(nodes) {
  * all, and they are retained rather than rebuilt, so the requirement engages
  * once the artifact declares one — a partly declared artifact is drift.
  */
-function terminalKindFindings(nodes, schema3) {
-    if (!schema3)
+function terminalKindFindings(nodes, isCurrent) {
+    if (!isCurrent)
         return [];
     const finals = nodes.filter(({ path, state }) => path.length === 1 && state.type === 'final');
     if (!finals.some(({ state }) => metadataTerminal(state) !== undefined)) {
@@ -721,8 +856,9 @@ function enumerateCaptainBindings(config) {
                 (invoke.src !== undefined || !isNonEmptyString(fields.sourceItem))) {
                 continue;
             }
-            // Published schema-1 artifacts carried a concrete player field. Schema 3
-            // carries only its canonical local role and repeats it in public metadata.
+            // Published schema-1 artifacts carried a concrete player field. The
+            // current generation carries only its canonical local role and repeats it
+            // in public metadata.
             const actor = source === 'player' ||
                 Object.hasOwn(fields, 'player') ||
                 Object.hasOwn(fields, 'role')
@@ -737,13 +873,13 @@ function enumerateCaptainBindings(config) {
                 const hasPlayer = Object.hasOwn(fields, 'player');
                 const hasRole = Object.hasOwn(fields, 'role');
                 if (hasPlayer && hasRole) {
-                    bindingFindings.push('invoke.input carries both historical player and schema-3 role');
+                    bindingFindings.push('invoke.input carries both historical player and current role');
                 }
                 if (hasRole && typeof fields.role !== 'string') {
                     bindingFindings.push('invoke.input.role is not a string');
                 }
                 if (hasRole && source !== 'player') {
-                    bindingFindings.push('schema-3 delegated work does not invoke the player actor');
+                    bindingFindings.push('current delegated work does not invoke the player actor');
                 }
                 if (!hasRole && typeof fields.player !== 'string') {
                     bindingFindings.push('invoke.input.player is not a string');
@@ -751,7 +887,7 @@ function enumerateCaptainBindings(config) {
                 const publicRole = metadataRole(node.state);
                 if (hasRole) {
                     if (typeof publicRole !== 'string') {
-                        bindingFindings.push('state.meta.playbook.role is not a string for schema-3 delegated work');
+                        bindingFindings.push('state.meta.playbook.role is not a string for current delegated work');
                     }
                     else if (publicRole !== fields.role) {
                         bindingFindings.push(`state.meta.playbook.role ${JSON.stringify(publicRole)} does not match invoke.input.role ${JSON.stringify(fields.role)}`);
@@ -808,120 +944,149 @@ function enumerateCaptainBindings(config) {
 export function enumerateCaptainStates(config) {
     return enumerateCaptainBindings(config).map(({ state }) => state);
 }
-function enumeratePlaybookBindings(config) {
+function enumeratePlaybookBindings(config, mode, sourceText) {
     const out = [];
-    const initial = initialMachineContext(config) ?? {};
-    for (const node of walkStateNodes(config)) {
-        for (const invoke of normalizeInvokes(node.state.invoke)) {
-            if (invokeSource(invoke.src) !== 'playbook')
-                continue;
-            const inspected = invocationInput(invoke, initial, true);
-            if ('error' in inspected) {
-                out.push({
-                    state: malformedPlaybookState(publicStateId(node, undefined), `invoke.input threw during introspection: ${inspected.error}`, node),
-                    node,
-                    invoke,
-                });
-                continue;
-            }
-            if ('invalid' in inspected) {
-                out.push({
-                    state: malformedPlaybookState(publicStateId(node, undefined), typeof invoke.input === 'function'
-                        ? 'invoke.input returned a non-object'
-                        : 'invoke.input is not a function', node),
-                    node,
-                    invoke,
-                });
-                continue;
-            }
-            const fields = inspected.value;
-            const bindingFindings = [];
-            if (!isNonEmptyString(fields.stateId)) {
-                bindingFindings.push('invoke.input.stateId is not a non-empty string');
-            }
-            const dynamic = Object.hasOwn(fields, 'playbookIdContext') ||
-                Object.hasOwn(fields, 'textContext');
-            if (dynamic) {
-                if (!isNonEmptyString(fields.playbookIdContext)) {
-                    bindingFindings.push('invoke.input.playbookIdContext is not a non-empty string');
-                }
-                if (!isNonEmptyString(fields.textContext)) {
-                    bindingFindings.push('invoke.input.textContext is not a non-empty string');
-                }
-                if (isNonEmptyString(fields.playbookIdContext) &&
-                    isNonEmptyString(fields.textContext)) {
-                    const playbookIdSentinel = sentinelFor(fields.playbookIdContext);
-                    const textSentinel = sentinelFor(fields.textContext);
-                    const wired = invocationInput(invoke, {
-                        ...initial,
-                        [fields.playbookIdContext]: playbookIdSentinel,
-                        [fields.textContext]: textSentinel,
-                    }, true);
-                    if ('error' in wired) {
-                        bindingFindings.push(`invoke.input threw during dynamic context introspection: ${wired.error}`);
-                    }
-                    else if ('invalid' in wired) {
-                        bindingFindings.push('invoke.input returned a non-object during dynamic context introspection');
-                    }
-                    else {
-                        if (wired.value.playbookId !== playbookIdSentinel) {
-                            bindingFindings.push(`invoke.input.playbookId is not wired from context.${fields.playbookIdContext}`);
-                        }
-                        if (wired.value.text !== textSentinel) {
-                            bindingFindings.push(`invoke.input.text is not wired from context.${fields.textContext}`);
-                        }
-                    }
-                }
-            }
-            else {
-                if (!isNonEmptyString(fields.playbookId)) {
-                    bindingFindings.push('invoke.input.playbookId is not a non-empty string');
-                }
-                if (typeof fields.text !== 'string') {
-                    bindingFindings.push('invoke.input.text is not a string');
-                }
-            }
-            bindingFindings.push(...stateIdConsistencyFindings(node, fields.stateId));
-            if (Object.keys(node.state.states ?? {}).length > 0) {
-                bindingFindings.push('playbook invocation is declared on a compound state instead of a leaf');
-            }
+    const invocations = playbookInvocations(config);
+    if (!invocations.length)
+        return out;
+    const inspectInput = createChildInputInspector(sourceText);
+    const initial = mode === 'introspection'
+        ? (initialMachineContext(config) ?? {})
+        : undefined;
+    for (const { node, invoke, index } of invocations) {
+        const input = ownChildData(invoke, 'input');
+        const sample = initial === undefined
+            ? undefined
+            : invocationInput(invoke, initial, true);
+        if (sample !== undefined && !('value' in sample)) {
+            const finding = 'error' in sample
+                ? `invoke.input threw during introspection: ${sample.error}`
+                : typeof input === 'function'
+                    ? 'invoke.input returned a non-object'
+                    : 'invoke.input is not a function';
             out.push({
                 state: {
-                    stateId: publicStateId(node, fields),
-                    playbookId: !dynamic && isNonEmptyString(fields.playbookId)
-                        ? fields.playbookId
-                        : '',
-                    text: !dynamic && typeof fields.text === 'string' ? fields.text : '',
-                    ...(isNonEmptyString(fields.playbookIdContext)
-                        ? { playbookIdContext: fields.playbookIdContext }
-                        : {}),
-                    ...(isNonEmptyString(fields.textContext)
-                        ? { textContext: fields.textContext }
-                        : {}),
-                    ...(isNonEmptyString(fields.sourceItem)
-                        ? { sourceItem: fields.sourceItem }
-                        : {}),
+                    stateId: publicStateId(node, undefined),
+                    playbookId: '',
+                    text: '',
                     ...nestedStatePath(node),
-                    ...(bindingFindings.length > 0 ? { bindingFindings } : {}),
+                    bindingFindings: [finding],
                 },
                 node,
                 invoke,
+                inspected: { fields: {}, unknown: new Set() },
             });
+            continue;
         }
+        const inspected = sample === undefined
+            ? inspectInput(input, node.path, index)
+            : { fields: sample.value, unknown: new Set() };
+        const { fields, unknown } = inspected;
+        const bindingFindings = [];
+        if (inspected.invalid)
+            bindingFindings.push('invoke.input is not a function or a plain data object');
+        if (!unknown.has('stateId') && !isNonEmptyString(fields.stateId)) {
+            bindingFindings.push('invoke.input.stateId is not a non-empty string');
+        }
+        const dynamic = Object.hasOwn(fields, 'playbookIdContext') ||
+            Object.hasOwn(fields, 'textContext');
+        if (dynamic) {
+            if (!isNonEmptyString(fields.playbookIdContext)) {
+                bindingFindings.push('invoke.input.playbookIdContext is not a non-empty string');
+            }
+            if (!isNonEmptyString(fields.textContext)) {
+                bindingFindings.push('invoke.input.textContext is not a non-empty string');
+            }
+            if (mode !== 'local' &&
+                isNonEmptyString(fields.playbookIdContext) &&
+                isNonEmptyString(fields.textContext)) {
+                const playbookIdSentinel = sentinelFor(fields.playbookIdContext);
+                const textSentinel = sentinelFor(fields.textContext);
+                const wired = invocationInput(invoke, {
+                    ...(initial ?? initialMachineContext(config)),
+                    [fields.playbookIdContext]: playbookIdSentinel,
+                    [fields.textContext]: textSentinel,
+                }, true);
+                if ('error' in wired)
+                    bindingFindings.push(`invoke.input threw during dynamic context introspection: ${wired.error}`);
+                else if ('invalid' in wired)
+                    bindingFindings.push('invoke.input returned a non-object during dynamic context introspection');
+                else {
+                    if (ownChildData(wired.value, 'playbookId') !== playbookIdSentinel) {
+                        bindingFindings.push(`invoke.input.playbookId is not wired from context.${fields.playbookIdContext}`);
+                    }
+                    if (ownChildData(wired.value, 'text') !== textSentinel) {
+                        bindingFindings.push(`invoke.input.text is not wired from context.${fields.textContext}`);
+                    }
+                }
+            }
+        }
+        else {
+            if (!unknown.has('playbookId') && !isNonEmptyString(fields.playbookId)) {
+                bindingFindings.push('invoke.input.playbookId is not a non-empty string');
+            }
+            if (!unknown.has('text') && typeof fields.text !== 'string') {
+                bindingFindings.push('invoke.input.text is not a string');
+            }
+        }
+        bindingFindings.push(...stateIdConsistencyFindings(node, fields.stateId));
+        if (Object.keys(node.state.states ?? {}).length > 0) {
+            bindingFindings.push('playbook invocation is declared on a compound state instead of a leaf');
+        }
+        out.push({
+            state: {
+                stateId: publicStateId(node, fields),
+                playbookId: !dynamic && isNonEmptyString(fields.playbookId)
+                    ? fields.playbookId
+                    : '',
+                text: !dynamic && typeof fields.text === 'string' ? fields.text : '',
+                ...(isNonEmptyString(fields.playbookIdContext)
+                    ? { playbookIdContext: fields.playbookIdContext }
+                    : {}),
+                ...(isNonEmptyString(fields.textContext)
+                    ? { textContext: fields.textContext }
+                    : {}),
+                ...(isNonEmptyString(fields.sourceItem)
+                    ? { sourceItem: fields.sourceItem }
+                    : {}),
+                ...nestedStatePath(node),
+                ...(bindingFindings.length > 0 ? { bindingFindings } : {}),
+            },
+            node,
+            invoke,
+            inspected,
+        });
     }
     return out;
 }
-/** Enumerates typed `playbook` actor calls across the complete state tree. */
+function playbookInvocations(config) {
+    return walkStateNodes(config).flatMap((node) => {
+        const raw = ownChildData(node.state, 'invoke');
+        const candidates = Array.isArray(raw) && !nodeTypes.isProxy(raw) ? raw : [raw];
+        return Array.from({ length: candidates.length }, (_, index) => {
+            const invoke = Object.getOwnPropertyDescriptor(candidates, index)?.value;
+            return invokeSource(ownChildData(invoke, 'src')) === 'playbook'
+                ? [{ node, invoke: invoke, index }]
+                : [];
+        }).flat();
+    });
+}
+/** Reads typed `playbook` actor bindings for structural introspection. */
 export function enumeratePlaybookStates(config) {
-    return enumeratePlaybookBindings(config).map(({ state }) => state);
+    return enumeratePlaybookBindings(config, 'introspection').map(({ state }) => state);
 }
 /**
  * Enumerates typed `script` actor calls across the complete state tree
- * (gears2fsm.md "Setup"; DR-013). A script state carries `stateId`,
- * `sourceItem`, the verbatim `command`, and exactly two exit-status guards; it
- * is not agent-invoking, so `needsBossReply` in its result map is malformed.
+ * (gears2fsm.md "Setup"; DR-077). A script state carries `stateId`,
+ * `sourceItem`, the `command` as written, the retained `values` its
+ * placeholders name, `keepStdout` where it keeps the output, and exactly two
+ * exit-status guards; it is not agent-invoking, so `needsBossReply` in its
+ * result map is malformed.
  */
 export function enumerateScriptStates(config) {
+    return enumerateScriptBindings(config).map(({ state }) => state);
+}
+function enumerateScriptBindings(config) {
     const out = [];
     const initial = initialMachineContext(config) ?? {};
     for (const node of walkStateNodes(config)) {
@@ -929,12 +1094,17 @@ export function enumerateScriptStates(config) {
             if (invokeSource(invoke.src) !== 'script')
                 continue;
             const malformed = (finding) => ({
-                stateId: publicStateId(node, undefined),
-                sourceItem: '',
-                command: '',
-                result: {},
-                ...nestedStatePath(node),
-                bindingFindings: [finding],
+                state: {
+                    stateId: publicStateId(node, undefined),
+                    sourceItem: '',
+                    command: '',
+                    keepStdout: false,
+                    result: {},
+                    ...nestedStatePath(node),
+                    bindingFindings: [finding],
+                },
+                node,
+                invoke,
             });
             const inspected = invocationInput(invoke, initial);
             if ('error' in inspected) {
@@ -958,6 +1128,17 @@ export function enumerateScriptStates(config) {
             if (!isNonEmptyString(fields.command)) {
                 bindingFindings.push('invoke.input.command is not a non-empty string');
             }
+            // A retained value may be absent until the run produces it.
+            const values = isRecord(fields.values) &&
+                Object.values(fields.values).every((value) => value === undefined || typeof value === 'string')
+                ? Object.keys(fields.values)
+                : undefined;
+            if (values === undefined) {
+                bindingFindings.push('invoke.input.values is not an object of retained strings');
+            }
+            if (fields.keepStdout !== undefined && fields.keepStdout !== true) {
+                bindingFindings.push('invoke.input.keepStdout is neither absent nor true');
+            }
             if (!isStringMap(fields.result)) {
                 bindingFindings.push('invoke.input.result is not a string-valued object');
             }
@@ -975,14 +1156,20 @@ export function enumerateScriptStates(config) {
                 bindingFindings.push('script invocation is declared on a compound state instead of a leaf');
             }
             out.push({
-                stateId: publicStateId(node, fields),
-                sourceItem: isNonEmptyString(fields.sourceItem)
-                    ? fields.sourceItem
-                    : '',
-                command: isNonEmptyString(fields.command) ? fields.command : '',
-                result: resultMap(fields.result),
-                ...nestedStatePath(node),
-                ...(bindingFindings.length > 0 ? { bindingFindings } : {}),
+                state: {
+                    stateId: publicStateId(node, fields),
+                    sourceItem: isNonEmptyString(fields.sourceItem)
+                        ? fields.sourceItem
+                        : '',
+                    command: isNonEmptyString(fields.command) ? fields.command : '',
+                    ...(values === undefined ? {} : { values }),
+                    keepStdout: fields.keepStdout === true,
+                    result: resultMap(fields.result),
+                    ...nestedStatePath(node),
+                    ...(bindingFindings.length > 0 ? { bindingFindings } : {}),
+                },
+                node,
+                invoke,
             });
         }
     }
@@ -1000,22 +1187,14 @@ function malformedCaptainState(stateId, finding, actor, node) {
         bindingFindings: [finding],
     };
 }
-function malformedPlaybookState(stateId, finding, node) {
-    return {
-        stateId,
-        playbookId: '',
-        text: '',
-        ...nestedStatePath(node),
-        bindingFindings: [finding],
-    };
-}
 function isNonEmptyString(value) {
     return typeof value === 'string' && value.length > 0;
 }
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 function isStringMap(value) {
-    return (typeof value === 'object' &&
-        value !== null &&
-        !Array.isArray(value) &&
+    return (isRecord(value) &&
         Object.values(value).every((entry) => typeof entry === 'string'));
 }
 /** Narrows a state's `invoke.input.result` to its string-described guard keys. */
@@ -1035,9 +1214,9 @@ function isPlaybookItem(item) {
 /**
  * A declarative item — a requirement or a test — has no unquoted `Captain
  * shall` line, so the parser assigns it no actor and no nested call; it maps to
- * no leaf (verification-65; DR-062).
+ * no leaf (verification-71; DR-065).
  */
-function isDeclarativeItem(item) {
+export function isDeclarativeItem(item) {
     return item.actor === undefined && !isPlaybookItem(item);
 }
 function foldAsciiCase(id) {
@@ -1047,7 +1226,7 @@ function foldAsciiCase(id) {
  * Resolves a leaf's `sourceItem` to the spelling of the GEARS item it cites:
  * an exact ID first, else the item whose ID equals it ignoring ASCII letter
  * case, so a machine compiled before lowercase package IDs keeps citing them
- * (verification-66; DR-062). Also reports IDs that differ only in case.
+ * (verification-66; DR-065). Also reports IDs that differ only in case.
  */
 function gearsSourceItemResolver(items) {
     const exact = new Set(items.map((item) => item.id));
@@ -1074,7 +1253,7 @@ function gearsSourceItemResolver(items) {
 }
 /**
  * Machine syntax a declarative item must not carry: an action that lost its
- * acting clause is reported rather than read as a requirement (DR-062).
+ * acting clause is reported rather than read as a requirement (DR-065).
  */
 function declarativeItemFindings(item) {
     const findings = [];
@@ -1090,7 +1269,7 @@ function declarativeItemFindings(item) {
  * Package-form findings that need no consumer FSM: item IDs equal ignoring
  * ASCII letter case and declarative items carrying action syntax. Run at the
  * producer boundary so the phase that can still edit the GEARS repairs them
- * (verification-68; DR-062).
+ * (verification-68; DR-065).
  */
 export function checkGearsPackageContract(gears) {
     const items = parseGearsItems(gears);
@@ -1099,35 +1278,189 @@ export function checkGearsPackageContract(gears) {
         ...items.filter(isDeclarativeItem).flatMap(declarativeItemFindings),
     ];
 }
-function gearsPlaybookSignature(item) {
-    return item.playbookIdContext === undefined
-        ? JSON.stringify(['static', item.playbookId, item.prompt])
-        : JSON.stringify([
-            'dynamic',
-            item.playbookIdContext,
-            item.textContext ?? null,
-        ]);
+function childTarget(call) {
+    return call.playbookIdContext === undefined
+        ? JSON.stringify(['static', call.playbookId])
+        : JSON.stringify(['dynamic', call.playbookIdContext, call.textContext]);
 }
-function statePlaybookSignature(state) {
-    return state.playbookIdContext === undefined
-        ? JSON.stringify(['static', state.playbookId, state.text])
-        : JSON.stringify([
-            'dynamic',
-            state.playbookIdContext,
-            state.textContext ?? null,
-        ]);
+function matchPlaybookBindings(items, config, sourceText, checkDynamicWiring) {
+    const citation = gearsSourceItemResolver(items);
+    const bindings = enumeratePlaybookBindings(config, checkDynamicWiring ? 'conformance' : 'local', sourceText);
+    const playbookStates = bindings.map(({ state }) => state.sourceItem === undefined
+        ? state
+        : {
+            ...state,
+            sourceItem: citation.resolve(state.sourceItem),
+        });
+    const bindingOf = new Map(playbookStates.map((state, index) => [state, bindings[index]]));
+    const playbookItems = items.filter(isPlaybookItem);
+    const matchedPlaybookStates = new Set();
+    const playbookMatchesByItem = new Map();
+    const playbookItemsByState = new Map();
+    const addPlaybookMatch = (item, state) => {
+        const matchedStates = playbookMatchesByItem.get(item);
+        if (matchedStates === undefined) {
+            playbookMatchesByItem.set(item, [state]);
+        }
+        else {
+            matchedStates.push(state);
+        }
+        const matchedItems = playbookItemsByState.get(state);
+        if (matchedItems === undefined) {
+            playbookItemsByState.set(state, [item.id]);
+        }
+        else {
+            matchedItems.push(item.id);
+        }
+        matchedPlaybookStates.add(state);
+    };
+    // An explicit sourceItem is authoritative, including when its target or text
+    // drifted; retaining that pairing lets conformance report the precise drift.
+    for (const state of playbookStates) {
+        if (state.sourceItem === undefined)
+            continue;
+        for (const item of playbookItems) {
+            if (item.id === state.sourceItem)
+                addPlaybookMatch(item, state);
+        }
+    }
+    // Uncited calls can appear in a different order from their GEARS items.
+    // Resolve dynamic signatures and group literal calls by target first.
+    const remaining = new Map();
+    for (const item of playbookItems) {
+        if (playbookMatchesByItem.has(item))
+            continue;
+        const key = childTarget(item);
+        const group = remaining.get(key) ?? [];
+        group.push(item);
+        remaining.set(key, group);
+    }
+    for (const [target, group] of remaining) {
+        const states = playbookStates.filter((state) => state.sourceItem === undefined && childTarget(state) === target);
+        if (states.length === 0)
+            continue;
+        if (group[0].playbookIdContext !== undefined ||
+            (group.length === 1 && states.length === 1)) {
+            group
+                .slice(0, states.length)
+                .forEach((item, i) => addPlaybookMatch(item, states[i]));
+            continue;
+        }
+        // Prefer established renderings. An open composer can fit more than one
+        // template, so allow an earlier choice to move to another compatible call.
+        const choices = new Map(group.map((item) => {
+            const exact = [];
+            const proved = [];
+            const unproved = [];
+            for (const state of states) {
+                const text = bindingOf.get(state)?.inspected.text;
+                const report = checkLiteralChildText(item.prompt, text);
+                if (report.findings.length)
+                    continue;
+                if (report.advisories.length)
+                    unproved.push(state);
+                else if (text?.bytes === item.prompt)
+                    exact.push(state);
+                else
+                    proved.push(state);
+            }
+            return [item, [exact, proved, unproved]];
+        }));
+        const paired = new Map();
+        function pair(item, seen) {
+            for (const options of choices.get(item)) {
+                const free = options.find((state) => !paired.has(state));
+                if (free) {
+                    paired.set(free, item);
+                    return true;
+                }
+                for (const state of options) {
+                    if (seen.has(state))
+                        continue;
+                    seen.add(state);
+                    if (pair(paired.get(state), seen)) {
+                        paired.set(state, item);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        // Preserve declaration order among equivalent choices. Only unmatched
+        // pairs after maximum matching have an unavoidable text contradiction.
+        for (const item of group)
+            pair(item, new Set());
+        for (const [state, item] of paired)
+            addPlaybookMatch(item, state);
+        const unmatched = states.filter((state) => !paired.has(state));
+        for (const item of group) {
+            if (playbookMatchesByItem.has(item))
+                continue;
+            const state = unmatched.shift();
+            if (state !== undefined)
+                addPlaybookMatch(item, state);
+        }
+    }
+    // An opaque target may cover a remaining literal item. Keep this prospective
+    // pairing informational while still reporting an actual cardinality surplus.
+    const uncertain = new Set();
+    for (const item of playbookItems) {
+        if (item.playbookIdContext !== undefined || playbookMatchesByItem.has(item))
+            continue;
+        const state = playbookStates.find((candidate) => candidate.sourceItem === undefined &&
+            !matchedPlaybookStates.has(candidate) &&
+            candidate.playbookIdContext === undefined &&
+            bindingOf.get(candidate)?.inspected.unknown.has('playbookId'));
+        if (state !== undefined) {
+            uncertain.add(item);
+            addPlaybookMatch(item, state);
+        }
+    }
+    return {
+        playbookStates,
+        playbookMatchesByItem,
+        playbookItemsByState,
+        matchedPlaybookStates,
+        bindingOf,
+        uncertain,
+    };
 }
-/** Conservative synchronous check; no reached-context evidence is assumed. */
+function childRelayReport(children) {
+    const findings = [];
+    const advisories = [];
+    for (const [item, states] of children.playbookMatchesByItem) {
+        if (item.playbookIdContext !== undefined)
+            continue;
+        for (const state of states) {
+            const binding = children.bindingOf.get(state);
+            const unknownTarget = binding?.inspected.unknown.has('playbookId') === true;
+            const checked = checkLiteralChildText(item.prompt, children.uncertain.has(item) || state.playbookIdContext !== undefined
+                ? undefined
+                : binding?.inspected.text);
+            const prefix = `${item.id}: FSM playbook text `;
+            findings.push(...checked.findings.map((finding) => prefix + finding));
+            advisories.push(...checked.advisories.map((finding) => prefix + finding));
+            if (unknownTarget && checked.advisories.length === 0)
+                advisories.push(`${item.id}: FSM playbook target could not be established from the effective invocation`);
+        }
+    }
+    return { findings, advisories };
+}
+/** Return only demonstrated conformance defects. */
 export function checkGearsFsmConformance(gears, config, options = {}) {
+    return prepareGearsFsmConformance(gears, config, options).findings;
+}
+/** Classify conformance defects independently of unproved literal relays. */
+export function prepareGearsFsmConformance(gears, config, options = {}) {
     return gearsFsmConformance(gears, config, options);
 }
-/** Structural findings plus binding-local work for the shared bounded replay. */
-export function prepareGearsFsmConformance(gears, config, options = {}) {
-    const literalChecks = new ReachedLiteralChildChecks();
-    return {
-        findings: gearsFsmConformance(gears, config, options, literalChecks),
-        literalChecks,
-    };
+/** Check literal relays at a supplied-FSM boundary without rechecking GEARS conformance. */
+export function checkGearsFsmChildRelays(gears, fsm, options = {}) {
+    const items = parseGearsItems(gears);
+    const children = matchPlaybookBindings(items, findMachineConfig(fsm), options.sourceText, false);
+    const { findings, advisories } = childRelayReport(children);
+    advisories.forEach((finding) => options.onAdvisory?.(finding));
+    return findings;
 }
 /** Exact action guards of Playbook 10's controller decision result. */
 export const CONTROLLER_ACTION_GUARDS = [
@@ -1206,7 +1539,11 @@ export function checkFsmChildSuspension(config) {
     const busy = (tags) => typeof tags === 'string'
         ? tags === 'playbook.busy'
         : tags?.includes('playbook.busy') === true;
-    return enumeratePlaybookBindings(config).flatMap(({ node, state }) => {
+    return playbookInvocations(config).flatMap(({ node, invoke }) => {
+        const dataId = ownChildData(ownChildData(invoke, 'input'), 'stateId');
+        const stateId = isNonEmptyString(dataId)
+            ? dataId
+            : publicStateId(node, undefined);
         const locations = [
             ...(busy(config.tags) ? ['machine root'] : []),
             ...nodes
@@ -1218,7 +1555,7 @@ export function checkFsmChildSuspension(config) {
         return locations.length === 0
             ? []
             : [
-                `FSM playbook state ${state.stateId}: playbook.busy on ${locations.join(', ')} prevents returning a suspended child call; remove that tag from the call state and its ancestors`,
+                `FSM playbook state ${stateId}: playbook.busy on ${locations.join(', ')} prevents returning a suspended child call; remove that tag from the call state and its ancestors`,
             ];
     });
 }
@@ -1228,14 +1565,11 @@ export function checkFsmChildSuspension(config) {
  * and the prompt verbatim, a declarative item maps to none, every captain state
  * cites a known action item ignoring ASCII letter case, and every
  * captain state's `result` map declares the Boss-reply suspension key with its
- * adjudicator contract (verification-1, verification-3, verification-65,
- * verification-66; DR-009, DR-062).
+ * adjudicator contract (verification-1, verification-3, verification-71,
+ * verification-66; DR-009, DR-065).
  */
-function gearsFsmConformance(gears, config, options = {}, reached) {
+function gearsFsmConformance(gears, config, options) {
     const items = parseGearsItems(gears);
-    // Every comparison below reads a state's sourceItem in its GEARS item's own
-    // spelling; the original playbook bindings stay for reached-input replay,
-    // which compares the FSM's own spelling with the runtime input.
     const citation = gearsSourceItemResolver(items);
     const roleContract = inspectGearsRoleContract(gears);
     const controller = isControllerMachine(config);
@@ -1260,32 +1594,18 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
     const explicitActorStates = new Set(captainBindings
         .filter(({ pinActor }) => pinActor)
         .map(({ state }) => state));
-    const playbookBindings = enumeratePlaybookBindings(config);
-    const playbookStates = playbookBindings.map(({ state }) => state.sourceItem === undefined
-        ? state
-        : { ...state, sourceItem: citation.resolve(state.sourceItem) });
-    const playbookBindingOf = new Map(playbookStates.map((state, index) => [state, playbookBindings[index]]));
-    const initialContext = initialMachineContext(config);
-    const literalChecks = new Map();
-    const literalFinding = (item, state) => {
-        let checked = literalChecks.get(state);
-        if (checked === undefined)
-            literalChecks.set(state, (checked = new Map()));
-        if (!checked.has(item.prompt)) {
-            const binding = playbookBindingOf.get(state);
-            checked.set(item.prompt, binding === undefined
-                ? 'has no inspectable invocation'
-                : reached === undefined
-                    ? literalPlaybookTextFinding(item.prompt, binding, initialContext)
-                    : reached.check(item, binding, initialContext));
-        }
-        return checked.get(item.prompt);
-    };
-    const scriptStates = enumerateScriptStates(config).map((state) => ({
-        ...state,
-        sourceItem: citation.resolve(state.sourceItem),
+    const children = matchPlaybookBindings(items, config, options.sourceText, true);
+    const { playbookStates, playbookMatchesByItem, playbookItemsByState, matchedPlaybookStates, bindingOf, } = children;
+    const relayReport = childRelayReport(children);
+    const scriptBindings = enumerateScriptBindings(config).map((binding) => ({
+        ...binding,
+        state: {
+            ...binding.state,
+            sourceItem: citation.resolve(binding.state.sourceItem),
+        },
     }));
-    const findings = [...citation.findings];
+    const scriptStates = scriptBindings.map(({ state }) => state);
+    const findings = [...citation.findings, ...relayReport.findings];
     if (typeof config.meta === 'object' &&
         config.meta !== null &&
         Object.hasOwn(config.meta, 'playbook')) {
@@ -1301,17 +1621,17 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
     findings.push(...checkFsmChildSuspension(config));
     findings.push(...structuredStateIdentityFindings(nodes));
     findings.push(...roleContract.findings);
-    const schema3 = roleContract.generation === 'schema-3' ||
+    const isCurrent = roleContract.generation === 'current' ||
         controller ||
-        options.artifactSchema === 3;
-    findings.push(...terminalKindFindings(nodes, schema3));
-    if (schema3) {
+        options.artifactSchema === ARTIFACT_SCHEMA;
+    findings.push(...terminalKindFindings(nodes, isCurrent));
+    if (isCurrent) {
         const actual = concurrentRoleSets(options.concurrentRoleSets);
         if (actual === undefined) {
-            findings.push('schema-3 FSM exports no valid concurrentRoleSets array');
+            findings.push('current FSM exports no valid concurrentRoleSets array');
         }
         else if (JSON.stringify(actual) !== JSON.stringify(roleContract.concurrentRoleSets)) {
-            findings.push(`schema-3 FSM concurrentRoleSets ${JSON.stringify(actual)} do not match GEARS groups ${JSON.stringify(roleContract.concurrentRoleSets)}`);
+            findings.push(`current FSM concurrentRoleSets ${JSON.stringify(actual)} do not match GEARS groups ${JSON.stringify(roleContract.concurrentRoleSets)}`);
         }
     }
     findings.push(...gearsResultFindings(items));
@@ -1345,89 +1665,10 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
         else
             matched.push(state);
     }
-    const playbookItems = items.filter(isPlaybookItem);
-    const matchedPlaybookStates = new Set();
-    const playbookMatchesByItem = new Map();
-    const playbookItemsByState = new Map();
-    const addPlaybookMatch = (item, state) => {
-        const matchedStates = playbookMatchesByItem.get(item);
-        if (matchedStates === undefined) {
-            playbookMatchesByItem.set(item, [state]);
-        }
-        else {
-            matchedStates.push(state);
-        }
-        const matchedItems = playbookItemsByState.get(state);
-        if (matchedItems === undefined) {
-            playbookItemsByState.set(state, [item.id]);
-        }
-        else {
-            matchedItems.push(item.id);
-        }
-        matchedPlaybookStates.add(state);
-    };
-    // An explicit sourceItem is authoritative, including when its target or text
-    // drifted; retaining that pairing lets conformance report the precise drift.
-    for (const state of playbookStates) {
-        if (state.sourceItem === undefined)
-            continue;
-        for (const item of playbookItems) {
-            if (item.id === state.sourceItem)
-                addPlaybookMatch(item, state);
-        }
-    }
-    // The PlaybookInput contract does not require sourceItem. Pair otherwise
-    // indistinguishable calls by signature and declaration order, comparing each
-    // signature as a multiset. Equal duplicate cardinalities are conformant;
-    // surplus items or states remain unmatched and are reported below.
-    const itemsBySignature = new Map();
-    for (const item of playbookItems) {
-        if ((playbookMatchesByItem.get(item)?.length ?? 0) > 0)
-            continue;
-        const key = gearsPlaybookSignature(item);
-        const grouped = itemsBySignature.get(key);
-        if (grouped === undefined)
-            itemsBySignature.set(key, [item]);
-        else
-            grouped.push(item);
-    }
-    const statesBySignature = new Map();
-    for (const state of playbookStates) {
-        if (state.sourceItem !== undefined)
-            continue;
-        const key = statePlaybookSignature(state);
-        const grouped = statesBySignature.get(key);
-        if (grouped === undefined)
-            statesBySignature.set(key, [state]);
-        else
-            grouped.push(state);
-    }
-    for (const [key, groupedItems] of itemsBySignature) {
-        const groupedStates = statesBySignature.get(key) ?? [];
-        const pairs = Math.min(groupedItems.length, groupedStates.length);
-        for (let index = 0; index < pairs; index += 1) {
-            addPlaybookMatch(groupedItems[index], groupedStates[index]);
-        }
-    }
-    // Composed literal inputs have no static text signature. The optional
-    // sourceItem remains optional: match otherwise unbound calls by their whole
-    // observable template, never by guessed context-field names.
-    for (const item of playbookItems) {
-        if (item.playbookIdContext !== undefined || playbookMatchesByItem.has(item))
-            continue;
-        const state = playbookStates.find((candidate) => candidate.sourceItem === undefined &&
-            !matchedPlaybookStates.has(candidate) &&
-            candidate.playbookIdContext === undefined &&
-            candidate.playbookId === item.playbookId &&
-            // Unproved pairs cannot establish sourceItem-less one-to-one binding.
-            literalPlaybookTextFinding(item.prompt, playbookBindingOf.get(candidate), initialContext) === undefined);
-        if (state !== undefined)
-            addPlaybookMatch(item, state);
-    }
     for (const item of items) {
         if (isDeclarativeItem(item)) {
             // A requirement or test item maps to no leaf; only machine syntax that
-            // belongs to an action is a finding (DR-062).
+            // belongs to an action is a finding (DR-065).
             findings.push(...declarativeItemFindings(item));
             continue;
         }
@@ -1453,12 +1694,9 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
                 }
             }
             else {
-                if (state.playbookId !== item.playbookId) {
+                if (!bindingOf.get(state)?.inspected.unknown.has('playbookId') &&
+                    state.playbookId !== item.playbookId) {
                     findings.push(`${item.id}: FSM playbook "${state.playbookId ?? ''}" is not GEARS playbook "${item.playbookId ?? ''}"`);
-                }
-                const textFinding = literalFinding(item, state);
-                if (textFinding !== undefined) {
-                    findings.push(`${item.id}: FSM playbook text ${textFinding}`);
                 }
             }
             continue;
@@ -1478,6 +1716,18 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
             const scriptState = matchedScripts[0];
             if (scriptState.command !== item.prompt) {
                 findings.push(`${item.id}: FSM script command is not the GEARS blockquote verbatim`);
+            }
+            const placeholders = [
+                ...new Set([...item.prompt.matchAll(COMMAND_PLACEHOLDER)].map(([, name]) => name)),
+            ];
+            if (scriptState.values !== undefined &&
+                JSON.stringify([...scriptState.values].sort()) !==
+                    JSON.stringify([...placeholders].sort())) {
+                findings.push(`${item.id}: FSM script values ${JSON.stringify(scriptState.values)} are not the command's placeholders ${JSON.stringify(placeholders)}`);
+            }
+            const keeps = Object.values(item.result ?? {}).some(keepsStandardOutput);
+            if (scriptState.keepStdout !== keeps) {
+                findings.push(`${item.id}: FSM script ${scriptState.keepStdout ? 'keeps' : 'does not keep'} the standard output, but the GEARS item ${keeps ? 'declares a' : 'declares no'} \`<standard output>\` property`);
             }
             if (item.result !== undefined) {
                 const expected = Object.entries(item.result);
@@ -1503,13 +1753,13 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
             findings.push(`${item.id}: FSM actor "${state.actor}" is not GEARS actor "${item.actor}"`);
         }
         if (item.actor === 'player') {
-            if (roleContract.generation === 'schema-3') {
+            if (roleContract.generation === 'current') {
                 const expectedRole = canonicalRoleId(item.player);
                 if (state.role !== expectedRole) {
                     findings.push(`${item.id}: FSM role ${JSON.stringify(state.role ?? '')} is not GEARS canonical role ${JSON.stringify(expectedRole)}`);
                 }
                 if (state.player !== '') {
-                    findings.push(`${item.id}: schema-3 delegated role carries removed invoke.input.player ${JSON.stringify(state.player)}`);
+                    findings.push(`${item.id}: current delegated role carries removed invoke.input.player ${JSON.stringify(state.player)}`);
                 }
             }
             else {
@@ -1535,7 +1785,7 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
     const itemIds = new Set(items.map((item) => item.id));
     const declarativeItemIds = new Set(items.filter(isDeclarativeItem).map((item) => item.id));
     const declarativeCitation = (kind, state, id) => `${kind} ${state.stateId} cites declarative GEARS item ${id}, which has no \`Captain shall\` acting clause`;
-    const playbookItemIds = new Set(playbookItems.map((item) => item.id));
+    const playbookItemIds = new Set(items.filter(isPlaybookItem).map((item) => item.id));
     const scriptItemIds = new Set(items.filter((item) => item.actor === 'script').map((item) => item.id));
     for (const state of scriptStates) {
         if (state.sourceItem === '')
@@ -1593,7 +1843,23 @@ function gearsFsmConformance(gears, config, options = {}, reached) {
             findings.push(`FSM playbook state ${state.stateId} maps to no GEARS playbook-call item`);
         }
     }
-    return findings;
+    findings.push(...milestoneConformanceFindings(gears, items, [
+        ...[...captainBindings, ...scriptBindings].map((binding) => ({
+            ...binding,
+            source: binding.state.sourceItem || binding.state.stateId,
+        })),
+        ...playbookStates.map((state) => {
+            const { node, invoke } = bindingOf.get(state);
+            return {
+                source: playbookItemsByState.get(state)?.[0] ??
+                    state.sourceItem ??
+                    state.stateId,
+                node,
+                invoke,
+            };
+        }),
+    ]));
+    return { findings, advisories: relayReport.advisories };
 }
 /*
  * Machine introspection (verification-4).
@@ -1668,7 +1934,7 @@ function invokeSource(src) {
 export function pinIntrospection(config) {
     const nodes = walkStateNodes(config);
     const captainBindings = enumerateCaptainBindings(config);
-    const playbookBindings = enumeratePlaybookBindings(config);
+    const playbookBindings = enumeratePlaybookBindings(config, 'introspection');
     const invokingPaths = new Set([
         ...captainBindings.map(({ node }) => node.statePath),
         ...playbookBindings.map(({ node }) => node.statePath),
@@ -1681,11 +1947,7 @@ export function pinIntrospection(config) {
             ...(binding.state.statePath !== undefined
                 ? { path: binding.state.statePath }
                 : {}),
-            // Captain-binding enumeration never yields `script`; the widened
-            // CaptainState union exists only for coverage-driving views.
-            ...(binding.pinActor && binding.state.actor !== 'script'
-                ? { actor: binding.state.actor }
-                : {}),
+            ...(binding.pinActor ? { actor: binding.state.actor } : {}),
             sourceItem: binding.state.sourceItem,
             player: binding.state.player,
             ...(binding.state.role !== undefined ? { role: binding.state.role } : {}),
@@ -2172,7 +2434,7 @@ function probeContinuationInput(state, inputFn, initial, artifactSchema, keyed) 
     const question = sentinelFor('question');
     const reply = sentinelFor('bossReply');
     const pendingBossQuestion = {
-        ...(artifactSchema === 3
+        ...(artifactSchema === ARTIFACT_SCHEMA
             ? state.actor === 'captain'
                 ? { asker: { kind: 'captain' } }
                 : { asker: { kind: 'role', roleId: state.role ?? '' } }
@@ -2240,7 +2502,7 @@ export function checkFsmContinuationInputs(config, artifactSchema) {
  * preserved modulo substituted placeholders, the adjudicator-facing Boss-reply
  * contract never leaks into a player prompt, no continuation appears on an
  * ordinary turn, and a Boss-reply continuation turn opens with a supported exact
- * prefix. Only an explicitly resumed schema-3 player may omit the question.
+ * prefix. Only an explicitly resumed current player may omit the question.
  */
 export function checkPromptComposition(opts) {
     const findings = [];
@@ -2273,8 +2535,12 @@ export function checkPromptComposition(opts) {
         const artifactSchema = schemaResolution.findings.length > 0
             ? undefined
             : (inferredArtifactSchema ??
-                (state.role !== undefined ? 3 : state.player !== '' ? 1 : undefined));
-        const modes = artifactSchema === 3 && state.actor === 'player'
+                (state.role !== undefined
+                    ? ARTIFACT_SCHEMA
+                    : state.player !== ''
+                        ? 1
+                        : undefined));
+        const modes = artifactSchema === ARTIFACT_SCHEMA && state.actor === 'player'
             ? [undefined, false, true]
             : [undefined];
         let promptReads;
@@ -2323,7 +2589,7 @@ export function checkPromptComposition(opts) {
         if (controller || !Object.hasOwn(state.result, NEEDS_BOSS_REPLY))
             continue;
         if (artifactSchema === undefined) {
-            findings.push(`${state.stateId}: prompt composition requires artifactSchema 1 or 3 to probe this direct-Captain continuation`);
+            findings.push(`${state.stateId}: prompt composition requires artifactSchema 1 or ${ARTIFACT_SCHEMA} to probe this direct-Captain continuation`);
             continue;
         }
         // Probe absent and explicit fresh modes separately: wrappers may forward
@@ -2370,7 +2636,7 @@ function promptSentinelFields(state, reads, placeholderFields, declaredRoles) {
 function composeForState(compose, state, input, declaredRoles, resuming) {
     // Schema-1 composers and the shared default composer use their second
     // positional argument as a placeholder-field map. A callable proxy with a
-    // property-clean view is therefore both an invocation-scoped schema-3 lookup
+    // property-clean view is therefore both an invocation-scoped current lookup
     // and an empty map to historical/default composition, without Function.name,
     // Function.length, or Function.prototype token collisions.
     const lookup = (roleId) => {
@@ -2400,7 +2666,7 @@ function composeForState(compose, state, input, declaredRoles, resuming) {
 function continuationPrefixFindings(state, composed, substituted, reads, artifactSchema, resuming, question, reply, jsonForms = []) {
     const fullProfiles = [
         { preamble: CONTINUATION_PREAMBLE, questionLabel: BOSS_QUESTION_LABEL },
-        ...(artifactSchema === 3
+        ...(artifactSchema === ARTIFACT_SCHEMA
             ? [
                 {
                     preamble: CURRENT_CONTINUATION_PREAMBLE,
@@ -2409,7 +2675,9 @@ function continuationPrefixFindings(state, composed, substituted, reads, artifac
             ]
             : []),
     ];
-    const compactAllowed = artifactSchema === 3 && state.actor === 'player' && resuming === true;
+    const compactAllowed = artifactSchema === ARTIFACT_SCHEMA &&
+        state.actor === 'player' &&
+        resuming === true;
     const replyBlock = `${BOSS_REPLY_LABEL}\n${reply}`;
     const prefixes = fullProfiles.map(({ preamble, questionLabel }) => `${preamble}\n\n${questionLabel}\n${question}\n\n${replyBlock}\n\n`);
     const compactPrefix = `${CURRENT_CONTINUATION_PREAMBLE}\n\n${replyBlock}\n\n`;
@@ -2458,7 +2726,7 @@ function promptControlFindings(state, composed) {
         findings.push(`${state.stateId}: composeCaptainPrompt introduces a player binding into a direct-Captain prompt`);
     }
     else if (state.role !== undefined && introducesPlayerBinding) {
-        findings.push(`${state.stateId}: composePlayerPrompt exposes a concrete player binding in a schema-3 delegated-role prompt`);
+        findings.push(`${state.stateId}: composePlayerPrompt exposes a concrete player binding in a current delegated-role prompt`);
     }
     if (state.actor === 'captain' &&
         patternOccurrences(composed, ROLE_BINDING_MARKER) >
@@ -2708,284 +2976,6 @@ function boundedJsonSnippet(value, offset) {
         return '<end>';
     return JSON.stringify(value.slice(offset, offset + 24));
 }
-/** Literal-child probes keep record containers and observe scalar paths only.
- * Virtual absent leaves do not add keys to unrelated typed records. */
-function literalScalarContext(base, values, reads, virtualPresence = true, capture, structures, aliases, captureStructure) {
-    let failure;
-    const wrapped = new Map();
-    const isRecord = (value) => typeof value === 'object' &&
-        value !== null &&
-        !nodeTypes.isProxy(value) &&
-        (Object.getPrototypeOf(value) === Object.prototype ||
-            Object.getPrototypeOf(value) === null);
-    const wrap = (record, path, ancestors) => {
-        if (nodeTypes.isProxy(record)) {
-            failure ??= 'proxy record';
-            return {};
-        }
-        if (path.length > 32 || ancestors.has(record)) {
-            failure ??=
-                path.length > 32
-                    ? 'record reads exceed 32 levels'
-                    : 'cyclic record reads';
-            return record;
-        }
-        const prior = wrapped.get(record);
-        if (prior !== undefined)
-            return prior;
-        capture?.(record);
-        const seen = new Set([...ancestors, record]);
-        const copy = Object.create(Object.getPrototypeOf(record));
-        for (const key of Reflect.ownKeys(record)) {
-            const descriptor = Object.getOwnPropertyDescriptor(record, key);
-            // Keep own keys/prototypes, without a __proto__ assignment or a frozen
-            // source descriptor preventing a nested observational proxy.
-            Object.defineProperty(copy, key, { ...descriptor, configurable: true });
-        }
-        const proxy = new Proxy(copy, {
-            get(target, property) {
-                const value = Reflect.get(target, property);
-                if (typeof property !== 'string')
-                    return value;
-                const nested = [...path, property];
-                // A path is an opaque observation identity, never a placeholder name.
-                const field = JSON.stringify(nested);
-                if (value === undefined || typeof value === 'string')
-                    reads?.add(field);
-                if (Object.hasOwn(values, field))
-                    return values[field];
-                if (value !== null && typeof value === 'object') {
-                    if (nodeTypes.isProxy(value)) {
-                        failure ??= 'proxy record';
-                        return value;
-                    }
-                    if (Array.isArray(value) || isRecord(value)) {
-                        if (structures !== undefined && !structures.has(field)) {
-                            structures.add(field);
-                            captureStructure?.(field);
-                        }
-                    }
-                    const alias = aliases?.get(value);
-                    if (alias !== undefined)
-                        return alias;
-                }
-                return isRecord(value) ? wrap(value, nested, seen) : value;
-            },
-            has: (target, property) => virtualPresence || Reflect.has(target, property),
-        });
-        wrapped.set(record, proxy);
-        return proxy;
-    };
-    return { context: wrap(base, [], new Set()), failure: () => failure };
-}
-/** Verify the FSM-owned composer; child inputs reach the bridge already rendered. */
-function literalPlaybookTextFinding(prompt, binding, initial, unproved) {
-    const input = binding.invoke.input;
-    // Only explicit quoted relay notation establishes required runtime slots.
-    // Domain metavariables and inline-code examples remain literal template text.
-    const requiredRelays = new Set(prompt.split(/\r?\n/).flatMap((line) => {
-        const token = /^> (?:[^<>\r\n]+: )?(<[^\s<>`]{1,60}>)$/.exec(line)?.[1];
-        return token === undefined ? [] : [token];
-    }));
-    const unresolvedRelay = (token) => {
-        if (typeof input === 'function')
-            unproved?.();
-        return `leaves quoted child-input relay ${token} unresolved`;
-    };
-    if (typeof input !== 'function') {
-        if (binding.state.text !== prompt)
-            return 'does not preserve the complete GEARS child-input template';
-        const token = requiredRelays.values().next().value;
-        return token === undefined ? undefined : unresolvedRelay(token);
-    }
-    const base = initial ?? {};
-    const fields = new Set();
-    let values = {};
-    // Later reads can be behind a string-valued branch. Discover them without
-    // overwriting an initialized object, array, boolean, or numeric context field.
-    for (let pass = 0; pass < 4; pass++) {
-        const before = fields.size;
-        const observed = literalScalarContext(base, values, fields);
-        try {
-            input({ context: observed.context });
-        }
-        catch {
-            /* Keep reads before a throw. */
-        }
-        const failure = observed.failure();
-        if (failure !== undefined)
-            return `has unsupported composition (${failure})`;
-        if (fields.size > 128)
-            return 'has unsupported composition (too many scalar reads)';
-        values = Object.fromEntries([...fields].map((field) => [field, sentinelFor(field)]));
-        if (fields.size === before)
-            break;
-        if (pass === 3)
-            return 'has unsupported composition (context reads did not stabilize)';
-    }
-    const probe = (values) => {
-        const candidate = literalScalarContext(base, values);
-        const result = invocationInput(binding.invoke, candidate.context);
-        return candidate.failure() === undefined &&
-            'value' in result &&
-            result.value.playbookId === binding.state.playbookId &&
-            result.value.stateId === binding.state.stateId &&
-            typeof result.value.text === 'string'
-            ? result.value.text
-            : undefined;
-    };
-    const text = probe(values);
-    if (text === undefined) {
-        unproved?.();
-        return 'has unsupported composition (input evaluation or literal identity changed)';
-    }
-    const matched = matchPromptBody(prompt, text, [...fields]);
-    if (matched === null || matched.index !== 0 || matched.end !== text.length) {
-        unproved?.();
-        return 'could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, and canonical compact JSON for structured relays';
-    }
-    const tokens = [...prompt.matchAll(PLACEHOLDER)].map((match) => match[0]);
-    const mapping = new Map();
-    const observed = new Map();
-    for (let index = 0; index < tokens.length; index++) {
-        const token = tokens[index], value = matched.values[index];
-        if (observed.has(token) && observed.get(token) !== value) {
-            return `uses inconsistent context substitutions for ${token}`;
-        }
-        observed.set(token, value);
-        if (value === token) {
-            if (requiredRelays.has(token))
-                return unresolvedRelay(token);
-            continue;
-        }
-        const field = [...fields].find((name) => value === sentinelFor(name));
-        if (field === undefined)
-            return `has unsupported composition for ${token}`;
-        mapping.set(token, { field });
-    }
-    // A source-labelled complete relay can carry arbitrary prose. Inline slots
-    // can instead be constrained identifiers (for example a commit identity),
-    // so do not invent multiline identifier inputs merely because TS erased the
-    // narrower domain contract. Neither decision depends on the field's name.
-    const multilineFields = new Set();
-    for (const line of prompt.split(/\r?\n/)) {
-        const token = /^> [^<>\r\n]*(<[^\s<>`]{1,60}>)$/.exec(line)?.[1];
-        const field = token === undefined ? undefined : mapping.get(token)?.field;
-        if (field !== undefined)
-            multilineFields.add(field);
-    }
-    const payloads = Object.fromEntries([...fields].map((field) => [
-        field,
-        `«${field}:literal» $& $$ $\x60 $' ${[...new Set(tokens)].join(' ')}` +
-            (multilineFields.has(field) ? `\n\n«${field}:second»` : ''),
-    ]));
-    const fieldMapping = new Map([...mapping].map(([token, { field }]) => [token, field]));
-    const render = (values) => renderLiteralChildTemplate(prompt, fieldMapping, (field) => values[field]);
-    const composed = probe(payloads);
-    if (composed === undefined || composed !== render(payloads)) {
-        return ('does not preserve literal substitutions and quoted continuation lines' +
-            (composed === undefined
-                ? ''
-                : ` (${firstDifferenceDiagnostic(render(payloads), composed)})`));
-    }
-    const emptyFields = new Set();
-    for (const line of prompt.split(/\r?\n/)) {
-        const token = /^> (<[^\s<>`]{1,60}>)$/.exec(line)?.[1];
-        const field = token === undefined ? undefined : mapping.get(token)?.field;
-        if (field !== undefined)
-            emptyFields.add(field);
-    }
-    if (emptyFields.size > 0) {
-        const values = {
-            ...payloads,
-            ...Object.fromEntries([...emptyFields].map((field) => [field, ''])),
-        };
-        const emptyText = probe(values);
-        if (emptyText === undefined || emptyText !== render(values)) {
-            return ('does not preserve source-defined empty standalone relay omission' +
-                (emptyText === undefined
-                    ? ''
-                    : ` (${firstDifferenceDiagnostic(render(values), emptyText)})`));
-        }
-    }
-    return undefined;
-}
-/** Exact whole-template renderer shared by initial and reached-case proofs. */
-function renderLiteralChildTemplate(prompt, mapping, valueOf) {
-    if ([...mapping.values()].some((field) => {
-        const value = valueOf(field);
-        return value !== undefined && typeof value !== 'string';
-    }))
-        return undefined;
-    const template = prompt
-        .split(/(?<=\n)/)
-        .filter((line) => {
-        const token = /^> (<[^\s<>`]{1,60}>)(?:\r?\n)?$/.exec(line)?.[1];
-        const field = token === undefined ? undefined : mapping.get(token);
-        return (field === undefined ||
-            (valueOf(field) !== undefined && valueOf(field) !== ''));
-    })
-        .join('');
-    return template.replace(PLACEHOLDER, (token, offset) => {
-        const field = mapping.get(token);
-        if (field === undefined)
-            return token;
-        const value = (valueOf(field) ?? '');
-        return template.startsWith('> ', template.lastIndexOf('\n', offset - 1) + 1)
-            ? value.replace(/\r?\n/g, (separator) => `${separator}> `)
-            : value;
-    });
-}
-/** A finite provisional match. Omitted lines never constitute mapping evidence. */
-function reachedTemplateMatch(prompt, text, payloads, fixed) {
-    const parts = [];
-    for (const line of prompt.split(/(?<=\n)/)) {
-        const chunk = [];
-        let offset = 0;
-        for (const match of line.matchAll(PLACEHOLDER)) {
-            chunk.push({ literal: line.slice(offset, match.index) });
-            chunk.push({ token: match[0], quoted: line.startsWith('> ') });
-            offset = match.index + match[0].length;
-        }
-        chunk.push({ literal: line.slice(offset) });
-        if (/^> <[^\s<>`]{1,60}>(?:\r?\n)?$/.test(line))
-            parts.push({ optional: chunk });
-        else
-            parts.push(...chunk);
-    }
-    let attempts = 0;
-    const walk = (remaining, offset, values) => {
-        if (++attempts > 4096)
-            return undefined;
-        if (remaining.length === 0)
-            return offset === text.length ? values : undefined;
-        const [part, ...rest] = remaining;
-        if ('literal' in part)
-            return text.startsWith(part.literal, offset)
-                ? walk(rest, offset + part.literal.length, values)
-                : undefined;
-        if ('optional' in part)
-            return (walk([...part.optional, ...rest], offset, values) ??
-                walk(rest, offset, values));
-        const candidates = values.has(part.token)
-            ? [values.get(part.token)]
-            : fixed.has(part.token)
-                ? [fixed.get(part.token)]
-                : [part.token, ...payloads];
-        for (const value of new Set(candidates)) {
-            const rendered = part.quoted
-                ? value.replace(/\r?\n/g, (separator) => `${separator}> `)
-                : value;
-            if (text.startsWith(rendered, offset)) {
-                const found = walk(rest, offset + rendered.length, new Map([...values, [part.token, value]]));
-                if (found !== undefined)
-                    return found;
-            }
-        }
-        return undefined;
-    };
-    return walk(parts, 0, new Map());
-}
 function literalPathValue(context, field, records) {
     let value = context;
     for (const key of JSON.parse(field)) {
@@ -3031,8 +3021,10 @@ function literalRecordsUnchanged(records) {
             }));
     });
 }
+class LiteralJsonLimit extends Error {
+}
 /** Inspect only observed structured reads. No input accessor or JSON hook is run. */
-function literalJsonGraph(context, fields, records, mutation) {
+function literalJsonGraph(context, fields, records, mutation, unsupported) {
     let nodes = 0;
     const aliases = new Map();
     const memo = new Map();
@@ -3041,7 +3033,7 @@ function literalJsonGraph(context, fields, records, mutation) {
     const encodedLengths = new Map();
     const primitiveText = (value) => {
         if (typeof value === 'string' && Buffer.byteLength(value, 'utf8') > 65536)
-            throw Error('structured encoding bound');
+            throw new LiteralJsonLimit('structured encoding exceeds 65,536 bytes');
         return JSON.stringify(value);
     };
     const boundedText = (value) => {
@@ -3063,21 +3055,21 @@ function literalJsonGraph(context, fields, records, mutation) {
                     size +
                         (array ? 0 : Buffer.byteLength(primitiveText(key), 'utf8') + 1);
                 if (bytes > 65536)
-                    throw Error('structured encoding bound');
+                    throw new LiteralJsonLimit('structured encoding exceeds 65,536 bytes');
             }
             encodedLengths.set(value, bytes);
         }
         else
             bytes = Buffer.byteLength(primitiveText(value), 'utf8');
         if (bytes > 65536)
-            throw Error('structured encoding bound');
+            throw new LiteralJsonLimit('structured encoding exceeds 65,536 bytes');
         return JSON.stringify(value);
     };
     const visit = (value, ancestors, depth) => {
         if (depth > 32)
-            throw Error('structured depth bound');
+            throw new LiteralJsonLimit('structured reads exceed 32 levels');
         if (++nodes > 128)
-            throw Error('structured node bound');
+            throw new LiteralJsonLimit('structured inspection exceeds 128 visits');
         if (value !== null && typeof value === 'object') {
             if (nodeTypes.isProxy(value))
                 throw Error('structured proxy');
@@ -3108,7 +3100,7 @@ function literalJsonGraph(context, fields, records, mutation) {
         if (keys.some((key) => typeof key !== 'string'))
             throw Error('structured symbol key');
         if (keys.length > 129)
-            throw Error('structured node bound');
+            throw new LiteralJsonLimit('structured inspection exceeds 128 visits');
         let dataKeys = keys;
         if (array) {
             const length = descriptors.length;
@@ -3117,7 +3109,7 @@ function literalJsonGraph(context, fields, records, mutation) {
                 !Number.isInteger(length.value) ||
                 length.value < 0 ||
                 length.value > 128)
-                throw Error('structured array length');
+                throw new LiteralJsonLimit('unsupported structured array length (limit 128)');
             dataKeys = Array.from({ length: length.value }, (_, index) => String(index));
             if (keys.length !== dataKeys.length + 1 ||
                 dataKeys.some((key) => !Object.hasOwn(descriptors, key)))
@@ -3138,7 +3130,10 @@ function literalJsonGraph(context, fields, records, mutation) {
         const encodedValues = new Map();
         for (const key of dataKeys) {
             const descriptor = descriptors[key];
-            const item = mutation?.owner === value && mutation.key === key
+            const item = mutation !== undefined &&
+                'key' in mutation &&
+                mutation.owner === value &&
+                mutation.key === key
                 ? mutation.value
                 : descriptor.value;
             const child = visit(item, seen, depth + 1);
@@ -3147,6 +3142,25 @@ function literalJsonGraph(context, fields, records, mutation) {
             if (typeof descriptor.value === 'string')
                 result.leaves.push({ owner: value, key });
             result.leaves.push(...child.leaves);
+        }
+        let length = dataKeys.length;
+        if (array &&
+            mutation !== undefined &&
+            'append' in mutation &&
+            mutation.owner === value) {
+            // A synthetic last element exists only on the copy and is no leaf of
+            // the reached list; the encoding bound below still covers it.
+            const key = String(length++);
+            const last = dataKeys.at(-1);
+            Object.defineProperty(clone, key, {
+                enumerable: true,
+                configurable: true,
+                writable: true,
+                ...(last === undefined ? {} : descriptors[last]),
+                value: mutation.append,
+            });
+            encodedValues.set(key, mutation.append);
+            dataKeys = [...dataKeys, key];
         }
         // Preserve control enumeration; sorting belongs only to the JSON copy.
         for (const key of [...dataKeys].sort())
@@ -3157,7 +3171,10 @@ function literalJsonGraph(context, fields, records, mutation) {
                 writable: true,
             });
         if (array)
-            Object.defineProperty(clone, 'length', descriptors.length);
+            Object.defineProperty(clone, 'length', {
+                ...descriptors.length,
+                value: length,
+            });
         if (!Object.isExtensible(value))
             Object.preventExtensions(clone);
         boundedText(encoded);
@@ -3171,10 +3188,12 @@ function literalJsonGraph(context, fields, records, mutation) {
                 continue;
             const copied = visit(original, new Set(), 0);
             const leaves = copied.leaves.filter((leaf, index, all) => all.findIndex((other) => other.owner === leaf.owner && other.key === leaf.key) === index);
+            const list = literalStringListText(copied.value);
             values.set(field, {
                 value: copied.value,
                 text: boundedText(copied.encoded),
                 leaves,
+                ...(list === undefined ? {} : { list }),
             });
         }
         for (const [record, descriptors] of captured)
@@ -3182,360 +3201,29 @@ function literalJsonGraph(context, fields, records, mutation) {
                 records.set(record, descriptors);
         return { values, aliases, facts };
     }
-    catch {
+    catch (error) {
+        unsupported?.(error instanceof LiteralJsonLimit
+            ? error.message
+            : 'unsupported structured context inspection');
         return undefined;
     }
+}
+/** Read the detached copy's own data only; no array method or hook is run. */
+function literalStringListText(value) {
+    if (!Array.isArray(value))
+        return undefined;
+    let text = '';
+    for (let index = 0; index < value.length; index++) {
+        const item = Object.getOwnPropertyDescriptor(value, index)?.value;
+        if (typeof item !== 'string')
+            return undefined;
+        text += index === 0 ? item : `, ${item}`;
+    }
+    return text;
 }
 function literalJsonUnchanged(facts) {
     return [...facts].every(([value, before]) => Object.getPrototypeOf(value) === before.prototype &&
         Object.isExtensible(value) === before.extensible);
-}
-/** Invocation object identity prevents evidence sharing between sibling calls. */
-export class ReachedLiteralChildChecks {
-    work = new Map();
-    check(item, binding, initial) {
-        let unproved = false;
-        const finding = literalPlaybookTextFinding(item.prompt, binding, initial, () => {
-            unproved = true;
-        });
-        if (!unproved || finding === undefined)
-            return finding;
-        if (!this.work.has(binding.invoke))
-            this.work.set(binding.invoke, {
-                item,
-                binding,
-                original: finding,
-                mapping: new Map(),
-                structured: new Set(),
-                validated: false,
-                cases: [],
-            });
-        return undefined;
-    }
-    pending() {
-        return [...this.work.values()].some((work) => work.failure === undefined && !this.proved(work));
-    }
-    needs(invoke) {
-        const work = this.work.get(invoke);
-        return (work !== undefined && work.failure === undefined && !this.proved(work));
-    }
-    proved(work) {
-        return work.validated;
-    }
-    mapped(work) {
-        const required = work.item.prompt
-            .split(/\r?\n/)
-            .flatMap((line) => /^> (?:[^<>\r\n]+: )?(<[^\s<>`]{1,60}>)$/.exec(line)?.[1] ?? []);
-        return (work.cases.length > 0 &&
-            required.every((token) => work.mapping.has(token)));
-    }
-    observe(invoke, context, actual) {
-        const work = this.work.get(invoke);
-        if (work === undefined || work.failure !== undefined)
-            return;
-        const { binding, item } = work;
-        const fields = new Set();
-        const structures = new Set();
-        const records = new Map();
-        const jsonFacts = new Map();
-        const observed = literalScalarContext(context, {}, fields, false, (record) => {
-            if (!records.has(record))
-                records.set(record, Object.getOwnPropertyDescriptors(record));
-        }, structures, undefined, (field) => {
-            const snapshot = literalJsonGraph(context, new Set([field]), records);
-            for (const [value, facts] of snapshot?.facts ?? [])
-                if (!jsonFacts.has(value))
-                    jsonFacts.set(value, facts);
-        });
-        const input = invocationInput(binding.invoke, observed.context);
-        if (observed.failure() !== undefined ||
-            new Set([...fields, ...structures]).size > 128) {
-            work.failure =
-                'has unsupported composition (bounded scalar observation failed)';
-            return;
-        }
-        if (!('value' in input) ||
-            input.value.text !== actual.text ||
-            input.value.stateId !== actual.stateId ||
-            input.value.playbookId !== actual.playbookId ||
-            typeof actual.text !== 'string' ||
-            actual.stateId !== binding.state.stateId ||
-            actual.playbookId !== binding.state.playbookId ||
-            (binding.state.sourceItem !== undefined &&
-                actual.sourceItem !== binding.state.sourceItem)) {
-            work.failure =
-                'has unsupported composition (reached input or literal identity changed)';
-            return;
-        }
-        if (!literalRecordsUnchanged(records) || !literalJsonUnchanged(jsonFacts)) {
-            work.failure =
-                'has unsupported composition (observed structured context changed during input)';
-            return;
-        }
-        const structured = literalJsonGraph(context, structures, records);
-        const fieldText = (field, graph = structured) => work.structured.has(field)
-            ? literalPathValue(context, field, records) === undefined
-                ? undefined
-                : (graph?.values.get(field)?.text ?? null)
-            : literalPathValue(context, field, records);
-        const payloads = [...fields].flatMap((field) => {
-            const value = literalPathValue(context, field, records);
-            return value === undefined
-                ? ['']
-                : typeof value === 'string'
-                    ? [value]
-                    : [];
-        });
-        payloads.push(...[...(structured?.values.values() ?? [])].map((value) => value.text));
-        const influences = new Set();
-        const acceptMapping = (token, field, json) => {
-            const previous = work.mapping.get(token);
-            if (previous === undefined && work.validated) {
-                work.failure = `has an unproved late context substitution for ${token}`;
-                return false;
-            }
-            if (previous !== undefined &&
-                (previous !== field || work.structured.has(field) !== json)) {
-                work.failure = `uses inconsistent context substitutions for ${token}`;
-                return false;
-            }
-            work.mapping.set(token, field);
-            if (json)
-                work.structured.add(field);
-            influences.add(field);
-            return true;
-        };
-        const quotedRelays = new Set(item.prompt
-            .split(/\r?\n/)
-            .flatMap((line) => /^> (?:[^<>\r\n]+: )?(<[^\s<>`]{1,60}>)$/.exec(line)?.[1] ?? []));
-        const probedStructures = new Set();
-        for (const [field, value] of structured?.values ?? []) {
-            if (probedStructures.has(value.value))
-                continue;
-            probedStructures.add(value.value);
-            const leaf = value.leaves[0];
-            if (leaf === undefined)
-                continue;
-            const variant = literalJsonGraph(context, structures, records, {
-                ...leaf,
-                value: sentinelFor(field),
-            });
-            const encoded = variant?.values.get(field)?.text;
-            if (variant === undefined || encoded === undefined)
-                continue;
-            const result = invocationInput(binding.invoke, literalScalarContext(context, {}, undefined, false, undefined, undefined, variant.aliases).context);
-            if (!('value' in result) ||
-                typeof result.value.text !== 'string' ||
-                result.value.text === actual.text ||
-                !result.value.text.includes(encoded))
-                continue;
-            if (result.value.stateId !== binding.state.stateId ||
-                result.value.playbookId !== binding.state.playbookId ||
-                result.value.sourceItem !== actual.sourceItem) {
-                work.failure = 'has unsupported composition (literal identity changed)';
-                return;
-            }
-            const fixed = new Map([...work.mapping].map(([token, mapped]) => [
-                token,
-                String(fieldText(mapped, variant) ?? ''),
-            ]));
-            const matched = reachedTemplateMatch(item.prompt, result.value.text, [
-                encoded,
-                ...payloads,
-                ...[...variant.values.values()].map((value) => value.text),
-            ], fixed);
-            if (matched === undefined) {
-                work.failure =
-                    'could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, and canonical compact JSON for structured relays';
-                return;
-            }
-            for (const [token, text] of matched) {
-                if (text !== encoded)
-                    continue;
-                if (!quotedRelays.has(token)) {
-                    work.failure = `has unsupported structured inline substitution for ${token}`;
-                    return;
-                }
-                if (!acceptMapping(token, field, true))
-                    return;
-            }
-        }
-        for (const field of fields) {
-            const marker = sentinelFor(field);
-            const candidate = literalScalarContext(context, { [field]: marker }, undefined, false, undefined, undefined, work.structured.size > 0 ? structured?.aliases : undefined);
-            const result = invocationInput(binding.invoke, candidate.context);
-            if (candidate.failure() !== undefined ||
-                !('value' in result) ||
-                typeof result.value.text !== 'string')
-                continue;
-            const text = result.value.text;
-            if (text === actual.text || !text.includes(marker))
-                continue;
-            if (result.value.stateId !== binding.state.stateId ||
-                result.value.playbookId !== binding.state.playbookId ||
-                result.value.sourceItem !== actual.sourceItem) {
-                work.failure = 'has unsupported composition (literal identity changed)';
-                return;
-            } // A control-only read is not a relay.
-            const fixed = new Map([...work.mapping].map(([token, mapped]) => [
-                token,
-                mapped === field ? marker : String(fieldText(mapped) ?? ''),
-            ]));
-            const matched = reachedTemplateMatch(item.prompt, text, [marker, ...payloads], fixed);
-            if (matched === undefined) {
-                work.failure =
-                    'could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, and canonical compact JSON for structured relays';
-                return;
-            }
-            for (const [token, value] of matched) {
-                if (value !== marker)
-                    continue;
-                if (!acceptMapping(token, field, false))
-                    return;
-            }
-        }
-        // Do not merge cases by read paths: a later mapping may reveal an unread
-        // nonempty payload in an earlier context. Every actual case is validated.
-        if (work.cases.length >= 64) {
-            work.failure =
-                'has unsupported composition (too many pending reached cases)';
-            return;
-        }
-        work.cases.push({
-            context,
-            text: actual.text,
-            influences,
-            structures,
-            jsonFacts,
-            records,
-        });
-        if (!this.mapped(work))
-            return;
-        for (const reached of work.cases) {
-            if (!literalRecordsUnchanged(reached.records) ||
-                !literalJsonUnchanged(reached.jsonFacts)) {
-                work.failure =
-                    'has unsupported composition (observed context changed before proof)';
-                return;
-            }
-            const baseline = invocationInput(binding.invoke, literalScalarContext(reached.context, {}, undefined, false).context);
-            if (!('value' in baseline) ||
-                baseline.value.text !== reached.text ||
-                baseline.value.stateId !== binding.state.stateId ||
-                baseline.value.playbookId !== binding.state.playbookId ||
-                baseline.value.sourceItem !== actual.sourceItem) {
-                work.failure =
-                    'has unsupported composition (reached input changed before proof)';
-                return;
-            }
-            const graph = literalJsonGraph(reached.context, reached.structures, reached.records);
-            const render = (values, json = graph) => renderLiteralChildTemplate(item.prompt, work.mapping, (field) => Object.hasOwn(values, field)
-                ? values[field]
-                : work.structured.has(field)
-                    ? literalPathValue(reached.context, field, reached.records) ===
-                        undefined
-                        ? undefined
-                        : (json?.values.get(field)?.text ?? null)
-                    : literalPathValue(reached.context, field, reached.records));
-            const expected = render({});
-            if (expected === undefined || reached.text !== expected) {
-                work.failure =
-                    'could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, and canonical compact JSON for structured relays';
-                return;
-            }
-            const verifyPayload = (values, empty) => {
-                const candidate = literalScalarContext(reached.context, values, undefined, false, undefined, undefined, work.structured.size > 0 ? graph?.aliases : undefined);
-                const result = invocationInput(binding.invoke, candidate.context);
-                const expected = render(values);
-                if (candidate.failure() === undefined &&
-                    'value' in result &&
-                    result.value.stateId === binding.state.stateId &&
-                    result.value.playbookId === binding.state.playbookId &&
-                    result.value.sourceItem === actual.sourceItem &&
-                    result.value.text === expected)
-                    return true;
-                const label = empty
-                    ? 'does not preserve source-defined empty standalone relay omission'
-                    : 'does not preserve literal substitutions and quoted continuation lines';
-                work.failure =
-                    label +
-                        (expected !== undefined &&
-                            'value' in result &&
-                            typeof result.value.text === 'string'
-                            ? ` (${firstDifferenceDiagnostic(expected, result.value.text)})`
-                            : '');
-                return false;
-            };
-            const activeFields = [...new Set(work.mapping.values())].filter((field) => reached.influences.has(field));
-            for (const field of new Set(work.mapping.values())) {
-                if (!work.structured.has(field))
-                    continue;
-                const value = graph?.values.get(field);
-                if (value === undefined &&
-                    literalPathValue(reached.context, field, reached.records) !==
-                        undefined) {
-                    work.failure =
-                        'has unsupported composition (structured JSON inspection failed)';
-                    return;
-                }
-                for (const leaf of value?.leaves ?? [])
-                    for (const literal of [
-                        '«structured» $& <payload>\nsecond',
-                        '«distinct» " \\ \r\nlast',
-                    ]) {
-                        const variant = literalJsonGraph(reached.context, reached.structures, reached.records, { ...leaf, value: literal });
-                        if (variant === undefined) {
-                            work.failure =
-                                'has unsupported composition (structured JSON inspection failed)';
-                            return;
-                        }
-                        const result = invocationInput(binding.invoke, literalScalarContext(reached.context, {}, undefined, false, undefined, undefined, variant.aliases).context);
-                        if (!('value' in result) ||
-                            result.value.stateId !== binding.state.stateId ||
-                            result.value.playbookId !== binding.state.playbookId ||
-                            result.value.sourceItem !== actual.sourceItem ||
-                            result.value.text !== render({}, variant)) {
-                            work.failure =
-                                'does not preserve canonical structured JSON substitutions';
-                            return;
-                        }
-                    }
-            }
-            const scalarFields = activeFields.filter((field) => !work.structured.has(field));
-            // Perturb one mapped payload only: no other reached control/payload changes.
-            for (const field of scalarFields) {
-                const multiline = item.prompt.split(/\r?\n/).some((line) => {
-                    const token = /^> [^<>\r\n]*(<[^\s<>`]{1,60}>)$/.exec(line)?.[1];
-                    return token !== undefined && work.mapping.get(token) === field;
-                });
-                for (const value of [
-                    `«literal» $& $$ $\x60 $' ${[...work.mapping.keys()].join(' ')}${multiline ? '\n\nsecond\r\n\r\nlast' : ''}`,
-                    '',
-                ]) {
-                    if (!verifyPayload({ [field]: value }, value === ''))
-                        return;
-                }
-            }
-            if (!literalRecordsUnchanged(reached.records) ||
-                !literalJsonUnchanged(reached.jsonFacts)) {
-                work.failure =
-                    'has unsupported composition (observed context changed during proof)';
-                return;
-            }
-            // Removing several standalone relays must preserve authored separators too.
-            if (!verifyPayload(Object.fromEntries(scalarFields.map((field) => [field, ''])), true))
-                return;
-        }
-        work.validated = true;
-        work.cases = []; // Descriptor facts have passed; release stopped actor contexts.
-    }
-    findings() {
-        return [...this.work.values()].flatMap((work) => work.failure !== undefined || !this.proved(work)
-            ? [
-                `${work.item.id}: FSM playbook text ${work.failure ?? work.original}`,
-            ]
-            : []);
-    }
 }
 /** Findings when a composed prompt does not preserve the domain body (verification-5). */
 function bodyFindings(state, composed, substituted, reads, turn, jsonForms = []) {
@@ -3589,7 +3277,10 @@ export const VERIFY_MODULE = '@sublang/slc/verify';
  */
 export function findMachineConfig(fsmModule) {
     if (typeof fsmModule === 'object' && fsmModule !== null) {
-        for (const value of Object.values(fsmModule)) {
+        for (const key of Object.keys(fsmModule)) {
+            if (key === 'coverageWitnesses')
+                continue;
+            const value = fsmModule[key];
             if (typeof value === 'object' && value !== null && 'config' in value) {
                 const config = value.config;
                 if (typeof config === 'object' &&
@@ -3602,7 +3293,7 @@ export function findMachineConfig(fsmModule) {
     }
     throw new Error('fsm module exports no XState machine with a `.config.states`');
 }
-/** Reads the schema-3 cohort declaration from an imported FSM module. */
+/** Reads the current cohort declaration from an imported FSM module. */
 export function findConcurrentRoleSets(fsmModule) {
     if (typeof fsmModule !== 'object' || fsmModule === null)
         return undefined;
@@ -3615,7 +3306,8 @@ export function findConcurrentRoleSets(fsmModule) {
  * needed), then asserts {@link checkGearsFsmConformance} finds nothing.
  */
 export function generateGearsFsmConformanceTest(opts) {
-    const coverage = resolveCoverageBudget(opts.coverage);
+    resolveCoverageBudget(opts.coverage);
+    const controllerCompletionContract = resolveControllerCompletionContract(opts.controllerCompletionContract);
     return `// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
@@ -3625,10 +3317,10 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { checkGearsFsmConformanceAsync, fsmCoverageTestTimeout } from ${sourceString(opts.verifyModule)};
+import { checkGearsFsmConformanceAsync } from ${sourceString(opts.verifyModule)};
 import * as fsm from ${sourceString(opts.fsmModule)};
 
-const coverage = ${JSON.stringify(coverage)};
+const controllerCompletionContract = ${JSON.stringify(controllerCompletionContract)};
 
 const SCHEMA_FINDINGS: readonly string[] = ${JSON.stringify(opts.schemaFindings ?? [], null, 2)};
 
@@ -3637,21 +3329,22 @@ describe(${sourceString(`${opts.basename}: GEARS↔FSM conformance`)}, () => {
     expect(SCHEMA_FINDINGS).toEqual([]);
   });
 
-  it('maps every GEARS item to a state with its player and verbatim prompt', async () => {
+  it('maps every GEARS action item to a state with its actor and preserved prompt', async () => {
     const gears = readFileSync(
       fileURLToPath(new URL(${sourceString(opts.gearsFile)}, import.meta.url)),
       'utf8',
     );
     expect(
       await checkGearsFsmConformanceAsync(gears, fsm, {
-        coverage,
+        controllerCompletionContract,
+        onAdvisory: (finding) => console.info(JSON.stringify({ information: [finding] })),
         sourceText: readFileSync(fileURLToPath(new URL(${sourceString(opts.fsmSourceFile ?? opts.fsmModule.replace(/\.js$/, '.ts'))}, import.meta.url)), 'utf8'),
         ${opts.artifactSchema === undefined
         ? ''
         : `artifactSchema: ${opts.artifactSchema},`}
       }),
     ).toEqual([]);
-  }, fsmCoverageTestTimeout(fsm, coverage));
+  });
 });
 `;
 }
@@ -3665,6 +3358,7 @@ describe(${sourceString(`${opts.basename}: GEARS↔FSM conformance`)}, () => {
 export async function emitGearsFsmConformanceTest(opts) {
     const content = generateGearsFsmConformanceTest({
         coverage: opts.coverage,
+        controllerCompletionContract: opts.controllerCompletionContract,
         basename: opts.basename,
         // NodeNext source imports the TypeScript artifact through its runtime
         // `.js` specifier; Vitest resolves that edge to the sibling source.
@@ -3691,10 +3385,10 @@ export async function emitGearsFsmConformanceTest(opts) {
  * module cache.
  */
 export async function loadFsmModule(fsmPath) {
-    const resolved = resolve(fsmPath);
-    const url = pathToFileURL(resolved);
-    url.searchParams.set('v', await hashFile(resolved));
-    return import(url.href);
+    // Only the compiler's artifact loader needs the installed runtime.
+    const loader = '@sublang/playbook/artifact-environment';
+    const { importFreshArtifact } = (await import(loader));
+    return importFreshArtifact(resolve(fsmPath));
 }
 /**
  * Imports generated linked TypeScript for emission-time, standalone, or
@@ -3844,7 +3538,7 @@ function promptArtifactSchemaSignalsFromConfig(config) {
     const states = enumerateCaptainStates(config);
     return {
         schema1: states.some(({ player }) => player !== ''),
-        schema3: isControllerMachine(config) ||
+        isCurrent: isControllerMachine(config) ||
             states.some(({ role }) => role !== undefined),
     };
 }
@@ -3881,12 +3575,16 @@ function linkedArtifactSchemaSignal(linked) {
         names.includes('runtimeAbi') &&
         artifactSchema?.enumerable === true &&
         Object.hasOwn(artifactSchema, 'value') &&
-        artifactSchema.value === 3 &&
+        artifactSchema.value === ARTIFACT_SCHEMA &&
         runtimeAbi?.enumerable === true &&
         Object.hasOwn(runtimeAbi, 'value') &&
         runtimeAbi.value === 1;
     return exact
-        ? { schema: 3, historicalFallback: false, invalidCompatibility: false }
+        ? {
+            schema: ARTIFACT_SCHEMA,
+            historicalFallback: false,
+            invalidCompatibility: false,
+        }
         : { historicalFallback: false, invalidCompatibility: true };
 }
 /**
@@ -3894,7 +3592,7 @@ function linkedArtifactSchemaSignal(linked) {
  * (verification-21). Reviewed provenance is evidence through its exact
  * historical map; any other provenance is evidence only through the engine
  * declaration read from the link target's installed package — `RUNTIME_ABI`
- * `1` with artifact schema `3` — and is otherwise reported unsupported
+ * `1` with {@link ARTIFACT_SCHEMA} — and is otherwise reported unsupported
  * (DR-028).
  */
 export function resolveArtifactSchemaForVerification(opts) {
@@ -3918,8 +3616,11 @@ export function resolveArtifactSchemaForVerification(opts) {
         if (opts.runtimeDeclaration === undefined) {
             invalidSignalFindings.push(`artifact schema has unsupported link-target provenance ${JSON.stringify(provenance)}`);
         }
-        else if (declaresComposedV3(opts.runtimeDeclaration)) {
-            candidates.push({ source: 'declared link-target contract', schema: 3 });
+        else if (declaresCurrentContract(opts.runtimeDeclaration)) {
+            candidates.push({
+                source: 'declared link-target contract',
+                schema: ARTIFACT_SCHEMA,
+            });
         }
         else {
             invalidSignalFindings.push(`artifact schema has an unsupported link-target contract: ${describeRuntimeDeclaration(opts.runtimeDeclaration)}`);
@@ -3929,8 +3630,11 @@ export function resolveArtifactSchemaForVerification(opts) {
         const configSignals = promptArtifactSchemaSignalsFromConfig(opts.config);
         if (configSignals.schema1)
             candidates.push({ source: 'FSM historical-player structure', schema: 1 });
-        if (configSignals.schema3)
-            candidates.push({ source: 'FSM role/controller structure', schema: 3 });
+        if (configSignals.isCurrent)
+            candidates.push({
+                source: 'FSM role/controller structure',
+                schema: ARTIFACT_SCHEMA,
+            });
     }
     const linkedSignal = opts.linked === undefined
         ? undefined
@@ -3942,7 +3646,7 @@ export function resolveArtifactSchemaForVerification(opts) {
         });
     }
     if (linkedSignal?.invalidCompatibility) {
-        invalidSignalFindings.push('linked factory has an own compatibility declaration that is not exact immutable schema 3/runtime ABI 1');
+        invalidSignalFindings.push(`linked factory has an own compatibility declaration that is not exact immutable schema ${ARTIFACT_SCHEMA}/runtime ABI 1`);
     }
     if (invalidSignalFindings.length > 0) {
         return { findings: invalidSignalFindings };
@@ -4200,7 +3904,5 @@ export async function emitFsmIntrospectionTest(opts) {
     await (opts.write ?? writeFile)(path, content);
     return path;
 }
-// Transition-coverage verification (verification-6) lives in its own module — it
-// depends on `xstate` to drive the machine — and is re-exported here so every
-// generated test imports one checker module (`@sublang/slc/verify`).
+// Generated suites import local coverage from the same portable checker entry.
 export * from './verify-coverage.js';

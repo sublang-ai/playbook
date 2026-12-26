@@ -21,7 +21,7 @@ class FixtureAdapter {
   agent = 'claude-code';
 
   async *run(prompt) {
-    if (prompt === 'fixture governed player') {
+    if (prompt === 'fixture player') {
       recordEvent('player');
       process.send?.({
         type: 'effect',
@@ -30,8 +30,7 @@ class FixtureAdapter {
       });
       if (mode.startsWith('crash')) {
         await new Promise(() => {
-          // Keep the process alive after the governed boundary is durable but
-          // before the operation can publish its physical receipt.
+          // Keep the process alive inside the call.
           setInterval(() => {}, 1_000);
         });
       }
@@ -50,15 +49,9 @@ class FixtureAdapter {
   }
 }
 
-function runtimeSnapshot(
-  playbookId,
-  turn,
-  state,
-  effectLedger,
-  roleResumeTokens = {},
-) {
+function runtimeSnapshot(playbookId, turn, state, roleResumeTokens = {}) {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId,
     machine: { value: state.value, status: state.status },
     roleResumeTokens,
@@ -72,11 +65,10 @@ function runtimeSnapshot(
     },
     state,
     pendingBossQuestions: [],
-    effectLedger,
   };
 }
 
-globalThis.__createCrashFixtureRuntime = (_options, hostCapabilities) => {
+globalThis.__createCrashFixtureRuntime = () => {
   recordEvent('fixture-runtime');
   let session;
   let turn = 0;
@@ -95,46 +87,16 @@ globalThis.__createCrashFixtureRuntime = (_options, hostCapabilities) => {
         'fixture',
         turn,
         state,
-        hostCapabilities.effectLedger.snapshot(),
         session?.playerSessions?.snapshot() ?? {},
       );
     },
     async handleBossInput({ text, signal }) {
       turn += 1;
       activePlayerInput = text;
-      const retrying = mode.startsWith('retry');
-      const boundaryId = retrying
-        ? '90000000-0000-4000-8000-000000000035'
-        : '90000000-0000-4000-8000-000000000034';
-      const exclusive = await hostCapabilities.repository.runExclusive({
-        signal,
-        effectBoundary: {
-          boundaryId,
-          runtimeSessionId: session.sessionId,
-          turnId: turn,
-          callId: retrying ? 'worker:retry' : 'worker:initial',
-          roleId: 'worker',
-          sourceStateId: 'fixture.work',
-          sourceOutcomeSchema: { type: 'object' },
-          dispositions: ['unchanged'],
-          correctionBudget: { limit: 1, spent: false },
-        },
-        operation: () =>
-          session.ports.callPlayer('worker', 'fixture governed player', signal, {
-            resume: false,
-          }),
-        completeEffectBoundary: ({ operation }) =>
-          operation.status === 'fulfilled'
-            ? { finalText: operation.value.finalText }
-            : {},
+      const result = await session.ports.callPlayer('worker', 'fixture player', signal, {
+        resume: false,
       });
-      if (exclusive.operation.status !== 'fulfilled') {
-        throw exclusive.operation.reason;
-      }
-      session.playerSessions?.update(
-        'worker',
-        exclusive.operation.value.resumeToken,
-      );
+      session.playerSessions?.update('worker', result.resumeToken);
       state = activeState();
       return {
         outcome: 'quiescent',
@@ -172,29 +134,7 @@ function createFixtureCaptainRuntime({ controller }) {
       turn = snapshot.sequences.turn;
     },
     exportSnapshot() {
-      const state = activeState();
-      return {
-        schemaVersion: 4,
-        playbookId: 'captain',
-        machine: { value: state.value, status: state.status },
-        roleResumeTokens: {},
-        sequences: {
-          trace: 0,
-          turn,
-          judgeCall: 0,
-          playerCall: 0,
-          playbookCall: 0,
-          captainCall: 0,
-        },
-        state,
-        pendingBossQuestions: [],
-        effectLedger: {
-          schemaVersion: 1,
-          revision: 0,
-          boundaries: [],
-          logicalOperations: [],
-        },
-      };
+      return runtimeSnapshot('captain', turn, activeState());
     },
     async handleBossInput({ text, signal }) {
       turn += 1;
@@ -206,7 +146,7 @@ function createFixtureCaptainRuntime({ controller }) {
         topic: 'playbook.trace',
         payload: {
           type: 'captain.call.started',
-          payload: { stateId: 'reporting' },
+          payload: { stateId: 'closing', sourceItem: 'captain-3' },
         },
       });
       await session.ports.callCaptain('fixture recovery reply', signal, {

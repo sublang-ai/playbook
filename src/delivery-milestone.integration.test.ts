@@ -8,7 +8,6 @@ import { assign, createMachine } from 'xstate';
 import type { PlaybookCallResult, PlaybookPorts, PlaybookSession } from './runtime.js';
 import {
   createXStatePlaybookRuntime,
-  emptyPlaybookEffectLedger,
   RUNTIME_ABI,
 } from './xstate-runtime.js';
 
@@ -16,7 +15,7 @@ const meta = (stateId: string) => ({
   playbook: { stateId, description: `${stateId} state` },
 });
 const spec = {
-  compat: { artifactSchema: 3 as const, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4 as const, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}),
   roleStates: {},
   outcomeAuthority: { governedPlayerStates: {} },
@@ -24,19 +23,13 @@ const spec = {
 const unexpectedCall = async (): Promise<never> => {
   throw new Error('Unexpected host call in delivery fixture');
 };
-const construction = {
-  configuredOptions: {},
-  hostCapabilities: {
-    effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: unexpectedCall },
-    repository: { runExclusive: unexpectedCall, runDeferred: unexpectedCall },
-  },
-};
 const makeSession = (overrides: Partial<PlaybookPorts> = {}): PlaybookSession => {
   const sessionId = randomUUID();
   return {
     sessionId,
     rootSessionId: sessionId,
     depth: 0,
+    cwd: process.cwd(),
     playbookId: 'delivery-fixture',
     ports: {
       callCaptain: unexpectedCall,
@@ -113,6 +106,7 @@ function scriptFactory({
             stateId: 'verify',
             sourceItem: 'FIXTURE-1',
             command,
+            values: {},
             prompt: 'Verify the selected revision.',
             result: { verified: 'The command exited zero.', failed: 'The command exited nonzero.' },
           },
@@ -182,7 +176,7 @@ describe('script delivery milestones', () => {
     // Factory construction takes ownership of the declarative data.
     declaration.params.key = 'forged';
     declaration.params.identifiers[0]!.path[1] = 'other';
-    const runtime = factory(construction);
+    const runtime = factory({});
     const session = makeSession();
     await runtime.init(session);
     try {
@@ -199,14 +193,13 @@ describe('script delivery milestones', () => {
           complete: true,
           identifiers: [{ name: 'revision', value: confirmedHead }],
         }],
-        boundaryIds: [],
       };
       expect(snapshot.delivery).toEqual(expected);
       expect(runtime.describe!().delivery).toEqual({ record: snapshot.delivery });
 
       const freshSession = makeSession();
       for (const mode of ['restore', 'adopt'] as const) {
-        const reopened = factory(construction);
+        const reopened = factory({});
         try {
           if (mode === 'restore') await reopened.restore!(session, snapshot);
           else await reopened.adopt!(freshSession, snapshot, {
@@ -233,7 +226,7 @@ describe('script delivery milestones', () => {
     const runtime = scriptFactory({
       command: `printf '%s\\n' '${forgedHead}'; exit ${exit}`,
       pinnedHead,
-    })(construction);
+    })({});
     const emitTelemetry = vi.fn<PlaybookPorts['emitTelemetry']>(async () => {});
     await runtime.init(makeSession({ emitTelemetry }));
     try {
@@ -243,7 +236,7 @@ describe('script delivery milestones', () => {
         topic: 'playbook.script',
         payload: expect.objectContaining({ output: `${forgedHead}\n`, exitStatus: exit }),
       }));
-      expect(runtime.describeDelivery!().record).toMatchObject({ milestones: [], boundaryIds: [] });
+      expect(runtime.describeDelivery!().record).toMatchObject({ milestones: [] });
       expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
     } finally {
       await runtime.dispose();
@@ -259,14 +252,14 @@ describe('script delivery milestones', () => {
         throw abortReason;
       }
     });
-    const runtime = scriptFactory()(construction);
+    const runtime = scriptFactory()({});
     await runtime.init(makeSession({ emitStatus }));
     try {
       await expect(runtime.handleBossInput({ ...turn(), signal: controller.signal }))
         .resolves.toMatchObject({ outcome: 'aborted', state: { stateId: 'failed' } });
       expect(emitStatus.mock.calls.map(([message]) => message))
         .toContain('Executed script for verify (exit 0).');
-      expect(runtime.describeDelivery!().record).toMatchObject({ milestones: [], boundaryIds: [] });
+      expect(runtime.describeDelivery!().record).toMatchObject({ milestones: [] });
       expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
     } finally {
       await runtime.dispose();
@@ -274,14 +267,14 @@ describe('script delivery milestones', () => {
   });
 
   it('allows a script-only artifact to omit the optional delivery capability', async () => {
-    const runtime = scriptFactory({ declaration: null })(construction);
+    const runtime = scriptFactory({ declaration: null })({});
     await runtime.init(makeSession());
     try {
       await expect(runtime.handleBossInput(turn())).resolves.toMatchObject({ outcome: 'quiescent' });
       if (runtime.describeDelivery === undefined) {
         expect(runtime.describe!()).not.toHaveProperty('delivery');
       } else {
-        expect(runtime.describeDelivery().record).toMatchObject({ milestones: [], boundaryIds: [] });
+        expect(runtime.describeDelivery().record).toMatchObject({ milestones: [] });
       }
       expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
     } finally {
@@ -304,7 +297,7 @@ describe('script delivery milestones', () => {
         { pinnedHead: confirmedHead, declaration: milestone('verified', false) },
         { pinnedHead: confirmedHead, declaration: milestone('verified', true) },
       ],
-    })(construction);
+    })({});
     await runtime.init(makeSession());
     try {
       const observation = (key: string, revision: string, complete: boolean) => ({
@@ -333,7 +326,7 @@ describe('script delivery milestones', () => {
           outcome: 'quiescent', state: { stateId: 'verified' },
         });
         expect(runtime.describeDelivery!().record).toEqual({
-          scopeId: first.scopeId, milestones: expected, boundaryIds: [],
+          scopeId: first.scopeId, milestones: expected,
         });
       }
       expect(runtime.exportSnapshot!()!.delivery).toEqual(runtime.describeDelivery!().record);
@@ -422,7 +415,7 @@ function childResultRuntime() {
   return createXStatePlaybookRuntime(machine, {
     ...spec,
     entryEvent: { type: 'START', textField: 'task' },
-  })(construction);
+  })({});
 }
 
 describe('caller milestones from validated child results', () => {
@@ -468,7 +461,6 @@ describe('caller milestones from validated child results', () => {
             complete: true,
             identifiers: [{ name: 'head', value: confirmedHead }],
           }],
-          boundaryIds: [],
         },
       });
     } finally {
@@ -487,7 +479,7 @@ describe('caller milestones from validated child results', () => {
         outcome: 'failed',
         state: { stateId: 'failed' },
       });
-      expect(runtime.describeDelivery!().record).toMatchObject({ milestones: [], boundaryIds: [] });
+      expect(runtime.describeDelivery!().record).toMatchObject({ milestones: [] });
       expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
     } finally {
       await runtime.dispose();

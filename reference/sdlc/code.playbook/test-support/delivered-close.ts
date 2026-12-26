@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEvent } from '@sublang/cligent';
@@ -11,14 +10,14 @@ import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../../src/xstate
 
 export const closeId = 'close-delivered';
 export const closeLabel = 'Close /ship as delivered';
-export const meaning = 'The published delivery ref was verified.';
+export const meaning = 'The published delivery was verified.';
 export const diagnostic = 'Updating the local checkout failed.';
 export const lifecycleLine = '◇ /ship delivered';
 
 export const priorStopInput = '/other save a separate stopped workflow';
 export const deliveredStopInput = '/ship verify delivery and update the checkout';
 
-function registry(id: string, cwd: string, head: string, proofUnavailable: () => boolean) {
+function registry(id: string, head: string, proofUnavailable: () => boolean) {
   const meta = (stateId: string) => ({ playbook: { stateId, description: stateId } });
   const exitedZero = ({ event }: { event: { output: unknown } }) =>
     (event.output as { exitStatus: number }).exitStatus === 0;
@@ -34,8 +33,9 @@ function registry(id: string, cwd: string, head: string, proofUnavailable: () =>
           src: 'script',
           input: {
             stateId: 'verifyDelivery', sourceItem: 'FIXTURE-1',
-            command: `test "$(git rev-parse --verify refs/tags/delivered)" = "${head}"`,
-            prompt: 'Verify the pinned delivery ref.',
+            command: `test "$(cat delivered.txt)" = "${head}"`,
+            prompt: 'Verify the pinned delivery.',
+            values: {},
             result: { verified: 'The command exited zero.', failed: 'The command exited nonzero.' },
           },
           onDone: [
@@ -61,8 +61,9 @@ function registry(id: string, cwd: string, head: string, proofUnavailable: () =>
           src: 'script',
           input: {
             stateId: 'updateCheckout', sourceItem: 'FIXTURE-2',
-            command: 'git switch --detach refs/heads/missing-checkout-target',
+            command: 'cat missing-checkout-target',
             prompt: 'Update the local checkout.',
+            values: {},
             result: { updated: 'The command exited zero.', failed: 'The command exited nonzero.' },
           },
           onDone: [
@@ -76,26 +77,24 @@ function registry(id: string, cwd: string, head: string, proofUnavailable: () =>
     },
   }, { actions: { 'playbook.deliveryMilestone': () => {} } }), {
     label: id,
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
-    scriptCwd: () => cwd,
     entryEvent: { type: 'START', textField: 'text' },
     unfinishedFinalStateIds: new Set<string>(),
     roleStates: {},
     outcomeAuthority: { governedPlayerStates: {} },
   });
-  type FactoryInput = Parameters<typeof factory>[0];
   return {
     id,
     command: id,
     intent: `Run ${id}`,
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
     requiredRoleIds: [],
     concurrentRoleSets: [],
     validateOptions: (options: unknown) => options ?? {},
-    createRuntime(configuredOptions: FactoryInput['configuredOptions'], hostCapabilities: FactoryInput['hostCapabilities']) {
-      const runtime = factory({ configuredOptions, hostCapabilities });
+    createRuntime(options: Parameters<typeof factory>[0]) {
+      const runtime = factory(options);
       return {
         ...runtime,
         describeDelivery: () => {
@@ -108,18 +107,14 @@ function registry(id: string, cwd: string, head: string, proofUnavailable: () =>
 }
 
 export async function createDeliveredCloseFixture(dir: string, proofUnavailable = () => false) {
-  const cwd = join(dir, 'repo');
+  const cwd = join(dir, 'working-directory');
   await mkdir(cwd);
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-  git('init', '-q');
-  git('-c', 'user.name=Playbook Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
-    'commit', '-q', '--allow-empty', '-m', 'Published delivery');
-  const head = git('rev-parse', 'HEAD');
-  git('update-ref', 'refs/tags/delivered', head);
+  const head = 'd'.repeat(40);
+  await writeFile(join(cwd, 'delivered.txt'), head);
 
   const modules = new Map([
-    ['fixture:other', registry('other', cwd, head, () => false)],
-    ['fixture:ship', registry('ship', cwd, head, proofUnavailable)],
+    ['fixture:other', registry('other', head, () => false)],
+    ['fixture:ship', registry('ship', head, proofUnavailable)],
   ]);
   const loadModule = async (specifier: string) => ({ default: modules.get(specifier) });
   const config = {

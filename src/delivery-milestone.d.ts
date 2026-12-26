@@ -21,8 +21,6 @@ export interface CompiledDeliveryMilestones {
     readonly hasMilestones: boolean;
     /** Look up an action object from a selected XState transition. */
     get(action: unknown): CompiledDeliveryMilestone | undefined;
-    /** Recognize an action validated as a path reset at compilation. */
-    isReset(action: unknown): boolean;
     /** Look up a relay by its published playbook state ID. */
     relays(stateId: string): boolean;
 }

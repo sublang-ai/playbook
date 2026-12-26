@@ -9,6 +9,7 @@
 // DR-107 across the same seam: the Captain closing that run is told the
 // command and its exit status, and a later Boss question still reads them.
 
+import { tmpdir } from 'node:os';
 import { createMachine } from 'xstate';
 import { describe, expect, it } from 'vitest';
 
@@ -20,14 +21,12 @@ import type {
   PlayerRunResult,
 } from '@sublang/cligent/tmux-play';
 import type { PlaybookRuntime } from './runtime.js';
-import { emptyPlaybookEffectLedger } from './xstate-runtime.js';
 import {
   createXStatePlaybookRuntime,
   RUNTIME_ABI,
 } from './xstate-playbook-runtime.js';
 import {
   createPlaybookCaptainShell,
-  type PlaybookHostConstructionCapabilities,
   type PlaybookCaptainRegistryEntry,
 } from '../reference/sdlc/code.playbook/playbook-captain.ts';
 import {
@@ -102,6 +101,7 @@ const gateMachine = ({
           stateId: 'checkLint',
           sourceItem: 'GATE-1',
           command,
+          values: {},
           result: {
             lintPassed: 'The check exited zero.',
             lintFailed: 'The check exited nonzero.',
@@ -130,6 +130,7 @@ const gateMachine = ({
           stateId: 'cleanUp',
           sourceItem: 'GATE-2',
           command: cleanup ?? 'true',
+          values: {},
           result: {
             cleaned: 'The cleanup exited zero.',
             cleanupFailed: 'The cleanup exited nonzero.',
@@ -172,7 +173,7 @@ const gateMachine = ({
 const createGateRuntime = (options: GateOptions) =>
   createXStatePlaybookRuntime(gateMachine(options), {
     label: 'GATE',
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
     entryEvent: { type: 'START', textField: 'task' },
     roleStates: {},
@@ -215,16 +216,13 @@ function registryEntry(options: GateOptions): PlaybookCaptainRegistryEntry {
     id: 'gate',
     command: 'gate',
     intent: 'script-output fixture',
-    artifactSchema: 3,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
+    artifactSchema: 4,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 },
     requiredRoleIds: [],
     concurrentRoleSets: [],
     validateOptions: (configured) => configured,
-    createRuntime: (_options, hostCapabilities): PlaybookRuntime => {
-      const runtime = createGateRuntime(options)({
-        configuredOptions: {},
-        hostCapabilities,
-      });
+    createRuntime: (): PlaybookRuntime => {
+      const runtime = createGateRuntime(options)({});
       return options.withoutCommand === true
         ? withoutCommand(runtime)
         : runtime;
@@ -275,7 +273,7 @@ const createOuterRuntime = createXStatePlaybookRuntime(
   }),
   {
     label: 'OUTER',
-    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
     entryEvent: { type: 'START', textField: 'task' },
     roleStates: {},
@@ -287,51 +285,13 @@ const outerEntry: PlaybookCaptainRegistryEntry = {
   id: 'outer',
   command: 'outer',
   intent: 'script-output fixture: a playbook that calls the gate',
-  artifactSchema: 3,
-  runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
+  artifactSchema: 4,
+  runtimeProfile: { kind: 'bespoke', artifactSchema: 4 },
   requiredRoleIds: [],
   concurrentRoleSets: [],
   validateOptions: (configured) => configured,
-  createRuntime: (_options, hostCapabilities): PlaybookRuntime =>
-    createOuterRuntime({ configuredOptions: {}, hostCapabilities }),
+  createRuntime: (): PlaybookRuntime => createOuterRuntime({}),
 };
-
-function hostCapabilities(
-  playbookId = 'gate',
-): PlaybookHostConstructionCapabilities {
-  const identity = Object.freeze({
-    worktree: '/fixture',
-    gitDir: '/fixture/.git',
-  });
-  const ledger = emptyPlaybookEffectLedger();
-  const unavailable = async (): Promise<never> => {
-    throw new Error('repository work is outside this fixture');
-  };
-  return Object.freeze({
-    authority: Object.freeze({
-      playbookId,
-      artifactSchema: 3 as const,
-      cwd: identity.worktree,
-      sessionId: '41000000-0000-4000-8000-000000000001',
-      leaseOwnerToken: '41000000-0000-4000-8000-000000000002',
-      canonicalWorktree: identity,
-      requiredRoleIds: Object.freeze([]),
-      concurrentRoleSets: Object.freeze([]),
-    }),
-    repository: Object.freeze({
-      identity,
-      observe: unavailable,
-      acquire: unavailable,
-      runExclusive: unavailable,
-      runCohort: unavailable,
-      runDeferred: unavailable,
-    }),
-    effectLedger: Object.freeze({
-      snapshot: () => ledger,
-      writeAhead: async () => ledger,
-    }),
-  });
-}
 
 function captainJson(value: unknown): CaptainRunResult {
   return { status: 'ok', turnId: 1, finalText: JSON.stringify(value) };
@@ -368,12 +328,7 @@ function createHarness(options: GateOptions = { command: COMMAND }) {
     },
     {
       loadModule: async (specifier) => ({ default: entries[specifier] }),
-      hostCapabilities: {
-        gate: hostCapabilities(),
-        ...(options.nested === true
-          ? { outer: hostCapabilities('outer') }
-          : {}),
-      },
+      cwd: tmpdir(),
       createSessionId: () => {
         if (!captainIdIssued) {
           captainIdIssued = true;
@@ -742,16 +697,14 @@ async function runGate(
   const unused = async (): Promise<never> => {
     throw new Error('this fixture makes no agent call');
   };
-  const runtime = createGateRuntime({ command })({
-    configuredOptions: {},
-    hostCapabilities: hostCapabilities(),
-  });
+  const runtime = createGateRuntime({ command })({});
   const sessionId = `41000000-0000-4000-8000-${String(0xa00 + ++gateSessions).padStart(12, '0')}`;
   await runtime.init({
     sessionId,
     rootSessionId: sessionId,
     playbookId: 'gate',
     depth: 0,
+    cwd: process.cwd(),
     ports: {
       callPlayer: unused,
       callCaptain: unused,

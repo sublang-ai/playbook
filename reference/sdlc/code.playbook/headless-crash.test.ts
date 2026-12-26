@@ -2,19 +2,17 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { readFixtureManifest, writeFixtureFile as writeFile } from './test-support/session-persistence.js';
-import { execFile, fork, type ChildProcess } from 'node:child_process';
+import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import {
   mkdir,
   mkdtemp,
-  readFile,
   readdir,
   rm,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const fixture = fileURLToPath(
@@ -26,7 +24,6 @@ const childMessages = new WeakMap<ChildProcess, any[]>();
 const sessionId = '90000000-0000-4000-8000-000000000031';
 const attemptId = '90000000-0000-4000-8000-000000000032';
 const nextAttemptId = '90000000-0000-4000-8000-000000000033';
-const execFileAsync = promisify(execFile);
 
 afterEach(async () => {
   for (const child of children.splice(0)) {
@@ -44,41 +41,22 @@ async function crashFixture() {
   const root = await mkdtemp(join(tmpdir(), 'playbook-crash-child-'));
   tempDirs.push(root);
   const sessionsDir = join(root, 'sessions');
-  const repositoryPath = join(root, 'repository');
+  const workspacePath = join(root, 'workspace');
   const registryPath = join(root, 'fixture-registry.mjs');
   const configPath = join(root, 'playbook.config.yaml');
-  await mkdir(repositoryPath);
-  await execFileAsync('git', ['init', '--quiet'], { cwd: repositoryPath });
-  await writeFile(join(repositoryPath, 'tracked.txt'), 'baseline\n');
-  await execFileAsync('git', ['add', 'tracked.txt'], { cwd: repositoryPath });
-  await execFileAsync(
-    'git',
-    [
-      '-c',
-      'user.name=Playbook Fixture',
-      '-c',
-      'user.email=fixture@sublang.test',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'fixture baseline',
-    ],
-    { cwd: repositoryPath },
-  );
+  await mkdir(workspacePath);
   await writeFile(
     registryPath,
     [
       'export default {',
       "  id: 'fixture', command: 'fixture', intent: 'crash fixture',",
-      '  artifactSchema: 3,',
-      "  runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },",
+      '  artifactSchema: 4,',
+      "  runtimeProfile: { kind: 'bespoke', artifactSchema: 4 },",
       "  requiredRoleIds: ['worker'],",
       '  concurrentRoleSets: [],',
       '  validateOptions(value) { return value; },',
-      '  createRuntime(options, hostCapabilities) {',
-      '    return globalThis.__createCrashFixtureRuntime(options, hostCapabilities);',
+      '  createRuntime() {',
+      '    return globalThis.__createCrashFixtureRuntime();',
       '  }',
       '};',
       '',
@@ -97,7 +75,7 @@ async function crashFixture() {
       '',
     ].join('\n'),
   );
-  return { root, sessionsDir, configPath, repositoryPath };
+  return { root, sessionsDir, configPath, workspacePath };
 }
 
 function startChild(
@@ -106,7 +84,7 @@ function startChild(
   input: string,
 ) {
   const child = fork(fixture, [], {
-    cwd: fixturePaths.repositoryPath,
+    cwd: fixturePaths.workspacePath,
     env: {
       ...process.env,
       PLAYBOOK_FIXTURE_MODE: mode,
@@ -181,7 +159,7 @@ async function waitForExit(child: ChildProcess) {
 }
 
 describe('headless Captain process-crash recovery (PBCLI-24)', () => {
-  it('reconstructs an unchanged boundary and reports without whole-turn replay', async () => {
+  it('reports the lost turn without replaying it, whatever its folder holds', async () => {
     const paths = await crashFixture();
     const exactInput = '  child crash input\nwith exact bytes\n';
     const crashing = startChild(paths, 'crash', exactInput);
@@ -192,21 +170,9 @@ describe('headless Captain process-crash recovery (PBCLI-24)', () => {
     const uncertain = await readFixtureManifest(recordPath);
     expect(uncertain).toMatchObject({
       state: 'uncertain',
-      uncertain: { input: exactInput, attemptId, attemptNumber: 1 },
-      effectLedger: {
-        logicalOperations: [],
-        boundaries: [
-          {
-            attemptId,
-            attemptNumber: 1,
-            boundaryId: '90000000-0000-4000-8000-000000000034',
-          },
-        ],
-      },
+      uncertain: { input: exactInput, attemptId },
     });
-    expect(uncertain.effectLedger.boundaries[0]).not.toHaveProperty(
-      'physicalReceipt',
-    );
+    await writeFile(join(paths.workspacePath, 'work.txt'), 'partial\n');
     expect(crashing.stdout()).toBe('');
     expect(await readdir(paths.sessionsDir)).toContain(`.${sessionId}.lock`);
 
@@ -237,77 +203,12 @@ describe('headless Captain process-crash recovery (PBCLI-24)', () => {
     const settled = await readFixtureManifest(recordPath);
     expect(settled.state).toBe('settled');
     expect(settled).not.toHaveProperty('uncertain');
-    expect(settled.effectLedger.boundaries).toMatchObject([
-      {
-        boundaryId: '90000000-0000-4000-8000-000000000034',
-        attemptId,
-        attemptNumber: 1,
-        physicalReceipt: { classification: 'unchanged' },
-      },
-    ]);
-    expect(settled.snapshot.effectLedger).toEqual(settled.effectLedger);
-    expect(settled.effectLedger.logicalOperations).toEqual([]);
+    expect(settled).toMatchObject({ snapshot: { mode: 'chat', lastSettlementStatus: 'ok' } });
+    expect(await readdir(paths.workspacePath)).toEqual(['work.txt']);
     const names = await readdir(paths.sessionsDir);
     expect(names).not.toContain(`.${sessionId}.lock`);
     expect(
       names.filter((name) => name.startsWith(`.${sessionId}.lock.retired.`)),
     ).toHaveLength(2);
-  }, 20_000);
-
-  it('settles a real worktree delta without starting a workflow or player', async () => {
-    const paths = await crashFixture();
-    const exactInput = 'effectful child crash input';
-    const crashing = startChild(paths, 'crash-delta', exactInput);
-    expect(
-      await waitForMessage(
-        crashing.child,
-        (value) => value.type === 'effect',
-      ),
-    ).toMatchObject({ input: exactInput, mode: 'crash-delta' });
-
-    const recordPath = join(paths.sessionsDir, `${sessionId}.json`);
-    const beforeRecovery = await readFixtureManifest(recordPath);
-    expect(beforeRecovery).toMatchObject({
-      state: 'uncertain',
-      uncertain: { attemptId, attemptNumber: 1, input: exactInput },
-    });
-    await writeFile(join(paths.repositoryPath, 'foreign-change.txt'), 'delta\n');
-
-    crashing.child.kill('SIGKILL');
-    const [code, signal] = await waitForExit(crashing.child);
-    expect(code).toBeNull();
-    expect(signal).toBe('SIGKILL');
-
-    const retry = startChild(paths, 'retry-delta', 'ignored retry input');
-    const refused = await waitForMessage(
-      retry.child,
-      (value) => value.type === 'result',
-    );
-    expect(refused.result.code, retry.stderr()).toBe(0);
-    expect(refused.events).toEqual(['captain-runtime']);
-    expect(retry.stdout()).not.toBe('');
-    await waitForExit(retry.child);
-
-    const recovered = await readFixtureManifest(recordPath);
-    expect(recovered).toMatchObject({
-      state: 'settled',
-      snapshot: { mode: 'chat', lastSettlementStatus: 'ok' },
-      unresolvedEffects: [{ classification: 'concurrent-or-foreign-change' }],
-      effectLedger: {
-        logicalOperations: [],
-        boundaries: [
-          {
-            boundaryId: '90000000-0000-4000-8000-000000000034',
-            attemptId,
-            attemptNumber: 1,
-            physicalReceipt: {
-              classification: 'concurrent-or-foreign-change',
-            },
-          },
-        ],
-      },
-    });
-    expect(recovered.snapshot.effectLedger).toEqual(recovered.effectLedger);
-    expect(recovered.effectLedger.boundaries).toHaveLength(1);
   }, 20_000);
 });

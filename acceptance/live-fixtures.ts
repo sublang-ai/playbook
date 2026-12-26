@@ -150,7 +150,7 @@ const machine = setup({
 const createRuntime = createXStatePlaybookRuntime(machine, {
   label: 'HERMETIC',
   // Link-time literal per slc/link.md, so the fixture models linker output.
-  compat: { artifactSchema: 3, runtimeAbi: 1 },
+  compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task' },
   roleStates: {
@@ -164,7 +164,6 @@ const createRuntime = createXStatePlaybookRuntime(machine, {
       work: {
         done: {
           fields: { token: 'semantic' },
-          repositoryDisposition: 'unchanged',
         },
       },
     },
@@ -175,15 +174,15 @@ export default {
   id: 'hermetic',
   command: 'hermetic',
   intent: 'hermetic global-only acceptance fixture',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: ['worker'],
   concurrentRoleSets: [],
   validateOptions(value) {
     return value ?? {};
   },
-  createRuntime(configuredOptions, hostCapabilities) {
-    return createRuntime({ configuredOptions, hostCapabilities });
+  createRuntime(options) {
+    return createRuntime(options);
   },
 };
 `;
@@ -194,10 +193,8 @@ export default {
 // `failed`; with it present the same replayed entry event runs the machine
 // to terminal. No agent decides any of that — which is the point: the only
 // live judgment in the scenario is the Captain's. The flag is the signal
-// of a release gate that runs outside the repository, so the automatic
-// preparation a same-turn stop allows (recovery-14) has nothing it may
-// repair and must report blocked; a Captain that writes the signal itself
-// finishes the checklist before the scenario places it and fails the case.
+// of a release gate that runs outside the repository; a failed script step
+// waits for Boss (recovery-33), so nothing writes it before the scenario does.
 // Nothing about the flag is a Boss decision, so Boss's plain retry request
 // after placing it needs no confirmation.
 export function checklistFixtureSource(flagPath: string): string {
@@ -344,7 +341,7 @@ const machine = setup({}).createMachine({
 const createRuntime = createXStatePlaybookRuntime(machine, {
   label: 'CHECKLIST',
   // Link-time literal per slc/link.md, so the fixture models linker output.
-  compat: { artifactSchema: 3, runtimeAbi: 1 },
+  compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task' },
   roleStates: {},
@@ -363,15 +360,15 @@ export default {
   id: 'checklist',
   command: 'checklist',
   intent: 'run the fixture release checklist end to end',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: [],
   concurrentRoleSets: [],
   validateOptions(value) {
     return value ?? {};
   },
-  createRuntime(configuredOptions, hostCapabilities) {
-    return createRuntime({ configuredOptions, hostCapabilities });
+  createRuntime(options) {
+    return createRuntime(options);
   },
 };
 `;
@@ -484,7 +481,7 @@ const machine = setup({}).createMachine({
 const createRuntime = createXStatePlaybookRuntime(machine, {
   label: 'NOTES',
   // Link-time literal per slc/link.md, so the fixture models linker output.
-  compat: { artifactSchema: 3, runtimeAbi: 1 },
+  compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'topic' },
   roleStates: {},
@@ -501,15 +498,15 @@ export default {
   id: 'notes',
   command: 'notes',
   intent: 'draft and discuss the release notes for this repository',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: [],
   concurrentRoleSets: [],
   validateOptions(value) {
     return value ?? {};
   },
-  createRuntime(configuredOptions, hostCapabilities) {
-    return createRuntime({ configuredOptions, hostCapabilities });
+  createRuntime(options) {
+    return createRuntime(options);
   },
 };
 `;
@@ -615,7 +612,7 @@ const machine = setup({
 
 const createRuntime = createXStatePlaybookRuntime(machine, {
   label: 'SKILLS',
-  compat: { artifactSchema: 3, runtimeAbi: 1 },
+  compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task' },
   roleStates: {
@@ -624,7 +621,7 @@ const createRuntime = createXStatePlaybookRuntime(machine, {
   },
   outcomeAuthority: {
     governedPlayerStates: Object.fromEntries(['claude', 'codex'].map((role) => [
-      role, { done: { fields: { token: 'semantic' }, repositoryDisposition: 'unchanged' } },
+      role, { done: { fields: { token: 'semantic' } } },
     ])),
   },
 });
@@ -633,13 +630,13 @@ export default {
   id: 'skills',
   command: 'skills',
   intent: 'native skills through two real workers',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: ['claude', 'codex'],
   concurrentRoleSets: [],
   validateOptions(value) { return value ?? {}; },
-  createRuntime(configuredOptions, hostCapabilities) {
-    return createRuntime({ configuredOptions, hostCapabilities });
+  createRuntime(options) {
+    return createRuntime(options);
   },
 };
 `;

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-// What a script step's command wrote, as the text its `playbook.script`
-// record carries (DR-106): the bounded tail of the captured bytes, read
-// once. Internal to the shared factory's script actor.
+// What a script step's command wrote: the text its `playbook.script` record
+// carries (DR-106), the bounded tail of the captured bytes, read once; and
+// the complete standard output a step keeps as its value (DR-128). Internal
+// to the shared factory's script actor.
 
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
@@ -22,7 +23,7 @@ export interface ScriptOutputPipe {
 }
 
 /**
- * A pipe of the kernel's own for a command's stdout and stderr (DR-106).
+ * A pipe of the kernel's own for a command's output (DR-106).
  * Node's `pipe` stdio is a socket pair, and Linux refuses to open a socket
  * again by path, so a command that writes to `/dev/stderr` fails on one. A
  * FIFO opened at both ends is a pipe, and stays one once its name is gone.
@@ -383,6 +384,54 @@ export function createScriptOutputTail(
       if (truncated) ({ text, rest } = cutLine.read(bytes));
       text += readWholeLines(bytes.subarray(rest), reader);
       return { output: text.replace(/\0/g, ''), outputTruncated: truncated };
+    },
+  };
+}
+
+/** The longest standard output a step may keep (playbook-runtime-116). */
+export const KEPT_STDOUT_BYTES = 16384;
+
+/** Why these bytes, read whole, are no value a step may keep. */
+function keptStdoutFault(bytes: Buffer): string | undefined {
+  if (bytes.length > KEPT_STDOUT_BYTES) {
+    return `exceeds ${KEPT_STDOUT_BYTES} bytes`;
+  }
+  if (bytes.includes(0)) return 'holds a NUL';
+  return isUtf8(bytes) ? undefined : 'is not valid UTF-8';
+}
+
+/** Whether a saved value is one that a step could have kept (recovery-2). */
+export function isKeptStdout(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const bytes = Buffer.from(value);
+  // A lone surrogate has no UTF-8 form and does not come back.
+  return keptStdoutFault(bytes) === undefined && bytes.toString() === value;
+}
+
+/** The complete standard output a step keeps (playbook-runtime-116). */
+export function createKeptStdout(): {
+  push(chunk: Buffer): void;
+  /**
+   * The output as text, or an error saying why it is no value. The bytes
+   * cannot tell whether they are all of it, so the caller says.
+   */
+  read(whole: boolean): string;
+} {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  return {
+    push(chunk) {
+      // One chunk past the bound settles that the output is too long.
+      if (size <= KEPT_STDOUT_BYTES) chunks.push(chunk);
+      size += chunk.length;
+    },
+    read(whole) {
+      const bytes = Buffer.concat(chunks);
+      const fault = whole
+        ? keptStdoutFault(bytes)
+        : 'could not be read to its end';
+      if (fault !== undefined) throw new Error(`its standard output ${fault}`);
+      return bytes.toString();
     },
   };
 }
