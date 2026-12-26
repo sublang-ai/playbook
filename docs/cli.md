@@ -8,8 +8,11 @@ interactive tmux-play UI and a headless `playbook run` turn for scripts and
 CI. Both use the same compiled Captain, enabled catalog, players, nested
 stack, and [config](configuration.md); only presentation differs.
 
-The interactive form requires tmux 3.3 or newer and `glow` on `PATH`;
-the headless form requires neither presentation tool.
+Playbook requires Node.js 20.6.0 or later. Native Windows storage requires
+Node.js 22.19 or later. SLC, the compiler, states its own requirements.
+
+The interactive form requires tmux 3.3 or newer and `glow` on `PATH`.
+The headless form requires neither presentation tool.
 
 ## Installing agent SDKs
 
@@ -195,6 +198,8 @@ choice about using existing local edits, CODE, or REVIEW when it fixes findings,
 asks about the affected paths before acting on them.
 BRANCH, PR, and DEV's GitHub issue lookup and delivery require `gh`
 authenticated for the repository's GitHub remote.
+BRANCH runs its checks with `sh`, `node`, `git` and `gh` on `PATH`, including
+when DEV calls it. Creating a branch also requires Git with `git switch`.
 
 ## Headless
 
