@@ -13,7 +13,7 @@ The second phase (spec items → state machine) is out of scope.
 
 Where the Source starts with SPDX license and copyright comments, copy
 those two comments verbatim before the target heading. Preserve them
-through optimization and prefix placement for the downstream artifacts.
+through prefix placement for the downstream artifacts.
 
 ## Formats
 
@@ -55,7 +55,7 @@ Target shall contain, in this order and with no other `##` section:
 | --- | --- |
 | `# <pack>: <Title>` | `<pack>` is the package identifier ([Items](#items)); `<Title>` is the Source's title |
 | `## Intent` | one to three sentences stating what the workflow is for and when it ends, then the `Roles:` list where Source declares roles; no requirement |
-| `## External Behavior` | requirement items a caller, Boss, or a calling playbook may rely on: the caller's input, each terminal return and failure report, and guarantees about commits, repository state, and Boss questions |
+| `## External Behavior` | requirement items a caller, Boss, or a calling playbook may rely on: the caller's input, each terminal return and failure report, each delivery milestone, and guarantees about what the workflow leaves behind and Boss questions |
 | `## Internal Behavior` | the action items in workflow order, then the requirement items that govern them: routing, bounds, evidence rules, identity authority |
 | `## Verification` | test items |
 
@@ -70,23 +70,14 @@ So `review` gives `review`, `my.flow` gives `my-flow`, `workflow.zh` gives `work
 `<pack>` names the package's items and nothing else: every artifact name, playbook id, and registry entry keeps the Source's basename as it is.
 An item heading at `##`, `####`, or another level is not GEARS item syntax and will not be visible to downstream compilers or verification.
 Where the phase host supplies a prior Target, an item that keeps its concern shall keep its number where its prior ID is `<pack>-<N>` in any letter case, and is written with the lowercase `<pack>`.
-An item whose prior ID has another prefix, or whose number another kept item already holds, takes the lowest unused number, in the prior Target's order; no prior ID is carried over in another form, so two items never share a heading.
+An item that is new, whose prior ID has another prefix, or whose number another kept item already holds takes the next number above every number in the prior Target, prior items first and in their order; no prior ID is carried over in another form, so two items never share a heading.
 A machine built over the prior package still resolves an ID that changed only in letter case; any other change to an ID a state cites leaves that citation unresolved, which conformance reports, so the machine is rebuilt from the recompiled package before the two are used together.
-
-For the maintained PR and DEV workflows, reserve the released action IDs
-before numbering requirements and tests, even on a clean rebuild.
-Keep the following order in Internal Behavior. Match by the Source behavior,
-never by a filename alone. Do not introduce an action to fill a slot.
-
-| Workflow | Ordered actions |
-| --- | --- |
-| PR | `pr-1` opening, `pr-2` first wait, `pr-40` diagnosis, `pr-3` CODE repair, `pr-4` fix publication, `pr-5` second wait, `pr-6` merge or confirmation, `pr-7` local update |
-| DEV | `dev-1` planning, `dev-2` direct CODE, `dev-3` DECIDE, `dev-4` CODE after DECIDE, `dev-5` BRANCH, `dev-6` PR |
 
 Keep each fixed command as the entire prompt on its mechanical action.
 Preserve the Source's guard names and outcome meanings. For a command
 decided by exit status alone, state zero first and nonzero second in
-Results, with no output fields. Cite every incoming action in a shared
+Results, with no output field but the one that keeps what it prints
+([Script behaviors](#script-behaviors)). Cite every incoming action in a shared
 trigger, including repeated executions of the same command.
 
 Where a condition controls one line of a delegated input, keep the
@@ -110,20 +101,13 @@ The one line that may precede the statement is an action item's `Parallel group:
 
 ### Requirement items
 
-Reserve `return <field>` and `returns <field>` in maintained Sources for
-actual caller outputs with an explicit condition. SLC checks these spans
-even inside quoted commands. Authors can say “resumes diagnosis” for a
-control transfer and write `return (expression);` inside JavaScript.
-If the supplied Source check mistakes prose or code for a terminal field,
-report the affected Source line. Never invent a result or change an authored
-fragment to satisfy the check.
-
 Every requirement Source states that is not itself an action or the content of a prompt shall become one requirement item, stated once:
 
 - the caller's input;
 - each terminal return or failure report, with its condition;
 - each rule on what follows an action's outcome that is not already the trigger of the next action: loop bounds, completion, what follows a nested call's return, resumption after Boss answers;
-- each invariant, such as commit ownership, identity authority, or what supports an outcome.
+- each invariant, such as identity authority or what supports an outcome;
+- each delivery milestone, in the form of [Delivery milestones](#delivery-milestones).
 
 A requirement item shall keep the Source's own wording where that wording is already a requirement, and shall add no obligation Source does not state: it adds a citation, never a scope, a qualifier, or an output field name that Source does not give.
 Where the Source's wording names a machine part, such as a transition, the item states the same rule as what follows in the run.
@@ -184,9 +168,8 @@ Boss-visible contract and is nonconformant.
 
 For long commands, copy the original line ranges mechanically, including
 every occurrence of a repeated command. Keep their contents out of summaries
-and correction requests. Preserve the caller's placeholders and let the
-optimization pass select the script actors. Delivery annotations belong to
-the FSM alone and introduce no reporting action, result or terminal field.
+and correction requests. Preserve the caller's placeholders. Emit each marked
+[command Captain runs](#script-behaviors), and nothing else, as a script item.
 
 Source may compose one acting prompt from authored Markdown instruction blocks and runtime context that it explicitly marks as relayed in quotes.
 The relay marker is a backticked `>` in ASCII or full-width parentheses, `` (`>`) `` or `` （`>`） ``, in the prose introducing the blockquote; the words around it, such as "in quotes" or "以引用形式", are prose in the Source's language.
@@ -284,37 +267,22 @@ Keep each declaration outside plain-text parentheses; explanatory symbols in
 parenthetical guidance use plain text, never separate backticks, because those
 backticks would declare extra required fields. Guidance may instead occur
 inside a field's complete annotation, including any parentheses there.
-For example, use `` `latestCommit` (new code-owned commit) `` or
-`` `latestCommit: <commit identity>` ``, without backticks around code.
-The commit a call itself creates is always declared as `latestCommit`, the
-canonical effect-owned property every linked runtime fills from the
-repository receipt and every terminal output projects from.
+For example, use `` `pageUrl` (address of the new page) `` or
+`` `pageUrl: <page address>` ``, without backticks around page.
 An output property name shall match the same ASCII identifier pattern as a
 guard name: a kebab-case Source placeholder such as `<coder-output>` names the
 property `coderOutput` through the canonical kebab-token-to-camel-field mapping
 of [link](link.md), never a quoted kebab-case key, because downstream artifacts
 and calling playbooks consume these properties by name.
 A result shall declare an output property only where a consumer requires it:
-a later item's `<placeholder>`, the workflow's terminal return, or the
-workflow's declared public interface below.
+a later item's `<placeholder>`, a condition on a command's kept output, a
+delivery milestone, or the workflow's terminal return.
+A script item's output property carries the command's own standard output
+([Script behaviors](#script-behaviors)), not text an agent wrote, so its name
+shall not also be a verbatim final-text property of an agent's result.
 A detail the acting agent reports only within its final text — a reason, a
 summary, a list — travels in the result's verbatim final-text property and is
 not a separate judge-authored property.
-
-Where the selected pipeline supplies the
-[workflow contracts](workflow-contracts.json) catalog and the Source's basename
-is one of its `literalTargetBindings`, the compiled workflow is held to that
-builtin's declared output interface, because callers compiled against the
-catalog address it by that id: a result property whose value that interface
-returns shall take the interface's property name — `branch`, `issueSummary`,
-and `coderOutput` for `branch`; `evaluatedRevision` for the revision a clean
-review round evaluated — whether the value is semantic, presentation, or
-effect-owned, while the commit a call itself creates keeps the canonical
-`latestCommit` for the FSM to project into the interface's field.
-A Source placeholder that names such a value otherwise is an inconsistency
-between the Source and the catalog: leave the Target unwritten and report it
-as an incompatible compiler input rather than rename or invent.
-A Source outside those ids is named from its own words as above.
 
 A value Source assigns to the received Boss input or reply is already runtime
 input, not a value the acting agent produces. Where Source requires that
@@ -325,9 +293,8 @@ in the acting result contract.
 
 When the Source explicitly retains a copy of a result under a different
 context name for a later input, that copy is derived. Declare the original
-property exactly once on each producing outcome, including receipt-owned
-properties. State the assignment to the retained name as a requirement
-citing the producer. Never add the copy as a second result field. Preserve
+property exactly once on each producing outcome. State the assignment to the
+retained name as a requirement citing the producer. Never add the copy as a second result field. Preserve
 a Source-declared exhaustive field set even when later placeholders name
 copies, selected values or history built from those fields.
 
@@ -338,15 +305,9 @@ whose relevant description names the produced output property, using the
 placeholder's exact identifier — this is what lets the FSM thread the value
 through typed context.
 A single-outcome producer then declares exactly one bullet naming the
-property; this consumed-output case and the qualified-outcome case below are
-the two in which a single-outcome behavior carries a `Results:` label.
-The commit a call itself creates is the one exception to naming the property
-after the placeholder: its producer declares `latestCommit: <commit identity>`
-whatever placeholder a later prompt reads it through — `<code-commit>` or
-`<decide-commit>`, for instance — because the linked runtime fills that
-property from the repository receipt rather than from the player, and
-[gears2fsm](gears2fsm.md#context-and-prompts) binds the Source's placeholder
-to the retained commit.
+property; this consumed-output case, an outcome that establishes a delivery
+milestone, and the qualified-outcome case below are those in which a
+single-outcome behavior carries a `Results:` label.
 A placeholder the Source defines as a labelled section of another relayed
 value, naming the label that opens the section and the labels that end it —
 `<original-intent>` as the `Original intent:` section of the caller's request,
@@ -400,6 +361,39 @@ because the adjudicator reads the qualification nowhere else.
 When Source requires a terminal return to the caller, preserve every returned value or fact and its return condition as an explicit workflow output obligation in GEARS.
 Merely naming a value in a completion predicate or an acting result does not state that the workflow returns it.
 State it as a requirement item under `## External Behavior`, outside prompt blockquotes and result descriptions; do not create a Captain action solely to restate the return.
+
+### Delivery milestones
+
+A delivery milestone tells Boss, when a run ends or stops, what it has already delivered.
+Source alone declares one, on an outcome of a delegated step, a script's zero exit, or a called playbook's result; a direct-Captain outcome and a nonzero exit establish none.
+The declaration is a marker in the prose that names the outcome, then the milestone's meaning in quotes (`"…"`, `“…”` or `「…」`), then the placeholder of every value that identifies what was delivered, each named once:
+
+```markdown
+- When the upload succeeds, the release is published (`complete milestone: release`): "Release published", identified by <version> and <page-url>.
+```
+
+- The marker is `` (`complete milestone: <key>`) `` where the outcome completes what Boss asked for, else `` (`partial milestone: <key>`) ``, in ASCII or full-width parentheses and in these English words whatever the Source's language.
+- The meaning runs to the closing mark of its own quotes and holds no `"`, which Target cannot write.
+- `<key>` matches `[a-z][a-z0-9-]*`. A later milestone replaces an earlier partial one under the same key.
+- The declaration ends at the next marker or at the end of its paragraph or list item, stands outside blockquotes and fences, and does not share a paragraph with the `` (`$`) `` marker.
+- Where a called playbook's milestones are the caller's own, Source marks the prose of that call `` (`relay milestones`) ``.
+
+Target shall state each declaration as one requirement item under `## External Behavior`, on one line, in exactly one of these forms, which are fixed machine syntax in every Source language:
+
+```markdown
+When [[release-4](#release-4)] ends with `published`, `release` shall establish the complete delivery milestone `release`, "Release published", identified by `version`, `pageUrl`.
+
+`release` shall relay the delivery milestones of [[release-5](#release-5)].
+```
+
+- The citation names the action item, and the subject is the workflow's backticked id. `complete` or `partial`, the key, the meaning's words, and the order of the values are Source's.
+- After `ends with`, a delegated or script item names one of its declared guards in backticks, for a script the zero-exit guard, then any further condition of Source in words; a nested call states Source's condition on its result in words.
+- Each value is the placeholder's camel-case field, never a verbatim final text. A delegated outcome declares every value itself, so that its reply proves them; a script item names values the run retains, its own kept output among them where the zero exit keeps it; a nested call names those or the called playbook's own output properties. A kept output identifies as printed, untrimmed, so Source's command prints that value alone, as with `printf %s`.
+- A declaration whose prose covers several outcomes or calls takes one item for each.
+- A milestone adds no action or terminal return, and its words stay out of prompts and result descriptions.
+
+A declaration that lacks its meaning or a value, that names a value again before it ends, or that no such item can state, is an unrepresentable Source: leave Target unwritten and report the line.
+A Source that marks none declares none, and text2gears never infers one.
 
 ### Boss-reply continuation
 
@@ -518,45 +512,124 @@ The dynamic form shall not use a slash command, module specifier, opaque
 expression, or prose from which a downstream compiler would have to infer
 either field.
 
-### Script behaviors (optimizer-introduced)
+### Script behaviors
 
 A GEARS package may also contain deterministic script behaviors, written
 `Captain shall run:` followed by a blockquote whose lines are the exact POSIX
 shell script to execute.
-text2gears shall never emit this kind: script items enter a GEARS package only
-through the separate [optimize](optimize.md) pass, which rewrites eligible
-compiled items.
-The kind is defined here so every consumer of the GEARS format shares one
-item-syntax contract.
+A script item comes only from a command Source states; text2gears infers no
+command from a step written as prose.
+
+Source states a command by marking the paragraph directly before its
+blockquote with a backticked `$` in ASCII or full-width parentheses,
+`` (`$`) `` or `` （`$`） ``; the words around it are prose in the Source's
+language.
+A list item is a paragraph of its own.
+A marked paragraph introduces exactly one blockquote and does not also carry the
+quoted-relay marker. The `>` of a command's or prompt's blockquote stands at the
+start of its line.
+Where the step keeps what the command prints, that same paragraph names the
+value by its placeholder, and it carries no other placeholder, so a lost value
+can be told from the text alone.
+text2gears shall emit such a step as one script item whose blockquote is the
+authored command verbatim, in every compile. It shall not hand the command to
+an agent, add to it, merge it with another, or split it.
+An unmarked blockquote stays an acting prompt, even where it holds a command.
+Where a marked step cannot be a script item under the rules below, leave the
+Target unwritten and report a finding that names the step and the rule it
+breaks: no blockquote follows the marker, a second one follows the first with
+only blank lines between, a line without `>` follows it with no blank line
+between, the paragraph also carries the quoted-relay marker or more than one
+placeholder, Source keeps what the command prints without naming the value
+there, the command is empty, a placeholder stands anywhere but in its opening
+assignment lines, Source requires an outcome that the exit status does not
+decide, or Source requires a question to Boss, a judged field or more than one
+kept value from the command itself.
 
 A script item's blockquote is static shell text apart from the
 `<placeholder>` forms an acting prompt may carry, which relay a runtime value
-the machine already retains; Markdown escapes resolve exactly as in acting
-prompts.
-A script reads no conversation and produces no prose, so a placeholder is
-sound there only to identify a retained target or select a fixed operation
-from an already validated closed set. It cannot supply program text or require judgment.
-It shall occupy a single-quoted shell word, so the authored command is valid
-shell as written and the compiled one binds a literal
-([gears2fsm "Setup"](gears2fsm.md#setup)).
+the machine already retains.
+A Markdown escape resolves only in a placeholder, `\<token\>` becoming
+`<token>`, in the Source's command as in the item's; every other character is
+the shell's as written, so `[ "$a" \> "$b" ]` keeps its backslash.
+A script reads no conversation, so a placeholder supplies data and never
+program text or a matter for judgment; the runtime puts it in place of the
+quoted word ([link "Script execution"](link.md#script-execution)).
+
+A placeholder shall be the whole value of a variable assignment on a line of
+its own, exactly `name='<token>'`, and such lines shall come before every other
+line of the command, blank lines and comments included. The command then uses
+the variable, as in `"$name"`.
+Nothing precedes those lines, so no quotation, comment, or here-document can
+contain them. Any other text of the placeholder form in the command, escaped or
+not, refuses the compile, a word boundary such as `\<word\>` included.
+The value may be any text the machine retains, an earlier command's kept output
+included.
+
 A script item shall carry a `Results:` label with exactly two bullets in this
 fixed interpretation: the first guard reports the script exiting with status
 zero, the second reports a nonzero exit status.
 No other result, and no `needsBossReply`, applies to a script item — a script
 has no agent to surface questions.
 
-Example:
+Where Source keeps what a command prints as a value, for a later prompt or
+command, a condition, or a returned field, the item shall declare it as one
+output property with the `Output shall include` syntax of
+[Result contracts](#result-contracts), annotated `<standard output>`, on each
+of its two results that supplies the value.
+The value is the command's complete standard output, unchanged, final newline
+included; standard error is no part of it.
+A script item shall declare at most one such property, by one name, and no
+agent's result shall carry that annotation.
+A script item that keeps no output declares none: what the command prints is
+then diagnostic alone, and no later item may depend on it.
+A kept value is retained and relayed through its placeholder like any output
+property a player supplies.
+
+Examples:
+
+From the Source step "Captain checks the package (`$`)" and its blockquote:
 
 ```markdown
 ### code-1
 
 When the workflow starts, Captain shall run:
 
-> git rev-parse --is-inside-work-tree 2>/dev/null || git init
+> npm test
 
 Results:
 - `ok`: The command exited with status zero.
 - `failed`: The command exited with a nonzero status.
+```
+
+From the Source step "Captain observes the working tree (`$`) and keeps what
+the command prints as `<observation>`" and its blockquote:
+
+```markdown
+### code-2
+
+When the working tree needs observing, Captain shall run:
+
+> git status --porcelain=v2 --branch
+
+Results:
+- `observed`: The command exited with status zero. Output shall include `observation: <standard output>`.
+- `failed`: The command exited with a nonzero status.
+```
+
+A later stated command that reads the value:
+
+```markdown
+### code-3
+
+When the working tree was observed, Captain shall run:
+
+> observation='<observation>'
+> printf %s "$observation" | grep -q '^# branch.head main$'
+
+Results:
+- `onMain`: The command exited with status zero.
+- `elsewhere`: The command exited with a nonzero status.
 ```
 
 Target shall be written in the same language as Source: every statement,
@@ -593,7 +666,7 @@ Test: a human shall be able to simulate a run by copying any single action item'
 Use `<placeholder>` for dynamic values in blockquoted prompts.
 Everything else inside a blockquote is static text, not an example; examples belong in surrounding prose.
 
-Markdown escaping is Source syntax, not content: extraction shall resolve escapes (e.g. `\<placeholder\>` becomes `<placeholder>`), so compiled artifacts carry plain text.
+Markdown escaping is Source syntax, not content: extraction shall resolve escapes (e.g. `\<placeholder\>` becomes `<placeholder>`), so compiled artifacts carry plain text; in a [command](#script-behaviors) only a placeholder's escapes are Source syntax.
 
 ### Split by content discriminator
 

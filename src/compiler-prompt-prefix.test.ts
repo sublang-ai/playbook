@@ -20,9 +20,9 @@ const SECTION = '## Prefixed prompts';
 
 const workflows = [
   { id: 'code', prefixed: ['code-1', 'code-2'], nested: ['code-3'] },
-  { id: 'review', prefixed: ['review-1', 'review-2', 'review-3', 'review-4'], nested: [] },
+  { id: 'review', prefixed: ['review-1', 'review-3', 'review-4', 'review-2'], nested: [] },
   { id: 'decide', prefixed: ['decide-1', 'decide-2'], nested: ['decide-4'] },
-  { id: 'dev', prefixed: ['dev-1'], nested: ['dev-2', 'dev-3', 'dev-4', 'dev-5', 'dev-6'] },
+  { id: 'dev', prefixed: ['dev-1'], nested: ['dev-5', 'dev-3', 'dev-4', 'dev-2', 'dev-6'] },
   { id: 'branch', prefixed: ['branch-1'], nested: [] },
   { id: 'pr', prefixed: ['pr-1'], nested: ['pr-3'] },
 ] as const;
@@ -72,11 +72,12 @@ function relayFirst(gears: string, ids: readonly string[]): string {
     let end = index;
     while (end < lines.length && lines[end].startsWith('>')) end++;
     const quote = lines.slice(index, end);
+    // Every relay block after the last instruction line moves, in its order.
     let relay = quote.length;
-    while (relay > 0 && quote[relay - 1].startsWith('> > ')) relay--;
+    while (relay > 0 && /^>(?: >.*)?$/.test(quote[relay - 1])) relay--;
     out.push(
-      ...(relay > 1 && relay < quote.length && quote[relay - 1] === '>'
-        ? [...quote.slice(relay), '>', ...quote.slice(0, relay - 1)]
+      ...(relay > 0 && relay + 1 < quote.length
+        ? [...quote.slice(relay + 1), '>', ...quote.slice(0, relay)]
         : quote),
     );
     index = end;
@@ -344,7 +345,7 @@ describe('prefix-first prompts share their instructions as a cache prefix (compi
       const { text } = prefix(dir, gears);
       const compose = (prompt: readonly string[], callerInput: string) =>
         defaultComposePlayerPrompt({
-          stateId: 'fixFindings',
+          stateId: 'disposition',
           role: 'coder',
           sourceItem: 'REVIEW-2',
           prompt: prompt.join('\n'),
@@ -490,7 +491,7 @@ describe('fidelity checker reads the prefix-first layout from each prompt (compi
         after: '> > Coder output: <coder-output>\n>\n> > IR number: <ir-number>\n',
         block: [
           '> > Original intent: <caller-input>',
-          '> > Review scope: all requested work, including <code-commits> and the resulting repository state.',
+          '> > Review scope: all requested work, including the commits after <base-commit> up to <check-result>, and the resulting repository state.',
           '> > Coder output: <coder-output>',
           '',
         ].join('\n'),
@@ -507,7 +508,7 @@ describe('fidelity checker reads the prefix-first layout from each prompt (compi
     }
   });
 
-  it('holds a script item to Source order where a prompted item may take the prefix-first layout', () => {
+  it('accepts the prefix-first layout of a player or Captain item', () => {
     const source = [
       ...FLOW_HEAD,
       'When step 1 starts, Captain shall relay the request in quotes (`>`):',
@@ -516,15 +517,9 @@ describe('fidelity checker reads the prefix-first layout from each prompt (compi
       '', '```markdown', 'Act on the request.', '```', '',
     ].join('\n');
     const acting = (clause: string, prompt: readonly string[]) =>
-      oneItem(prompt).replace('Captain shall prompt Coder:', clause);
-    const authored = ['> Request: <caller-input>', '', 'Act on the request.'];
+      oneItem(prompt).replace('Captain shall prompt Coder:', clause) +
+      '- `failed`: The step failed.\n';
     const prefixFirst = ['Act on the request.', '', '> Request: <caller-input>'];
-    // The script item stands in Source order, but not in the layout the
-    // pass leaves a prompted item, which a player or Captain item may take.
-    expect(checkSourceGearsContract(source, acting('Captain shall run:', authored))).toEqual([]);
-    expect(checkSourceGearsContract(source, acting('Captain shall run:', prefixFirst))).toEqual([
-      'FLOW-1: authored prompt fragments are out of Source order',
-    ]);
     for (const clause of ['Captain shall prompt Coder:', 'Captain shall decide how to act:']) {
       expect(checkSourceGearsContract(source, acting(clause, prefixFirst)), clause).toEqual([]);
     }

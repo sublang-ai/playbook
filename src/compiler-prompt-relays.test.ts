@@ -55,7 +55,7 @@ it("keeps a conditional delegated input line whole in one call template", () => 
   expect(calls[0].prompt.filter(line => line.includes("<design-findings>"))).toEqual(authored);
   const condition = gearsItemBodies(gears).find(({ id }) => id === "dev-36")!;
   expect(condition.statement).toContain("[[dev-4](#dev-4)]");
-  expect(condition.body).toContain("On ready-with-findings success include the complete Reviewer output as the design corrections in the ordinary request. Omit that line on clean success.");
+  expect(condition.statement).toContain("include the `Design corrections:` line only for ready-with-findings [[dev-35](#dev-35)], with the complete report");
   expect(condition.body).not.toMatch(/^>/m);
 });
 
@@ -199,7 +199,7 @@ it("derives a Source-defined labelled section wherever the relayed text is store
   // compiler-prompt-relays-9: the rule, cited where placeholder binding is
   // described.
   expect(fsm).toContain(
-    "a created-commit or labelled-section placeholder binds as [Context and prompts](#context-and-prompts) states",
+    "a labelled-section placeholder binds as [Context and prompts](#context-and-prompts) states",
   );
   for (const clause of [
     "A placeholder the GEARS defines as a labelled section of another relayed text binds to a typed context field named by its canonical mapping.",
