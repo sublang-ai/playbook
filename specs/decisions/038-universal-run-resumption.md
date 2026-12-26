@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted (2026-08-27); revised (2026-12-24).
+Accepted (2026-08-27); revised (2026-12-25).
 Amends [DR-034](034-durable-failure-retry-continuity.md).
-Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
+Amended by [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md), [DR-119](119-player-conversations-belong-to-the-root-call.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -23,7 +23,8 @@ Final states cannot host this recovery: terminal actors export no snapshot, a fi
 Resumption is a machine property synthesized below GEARS; authored sources continue to describe only the normal procedure, and no per-playbook resume outcome is added.
 
 1. **Adoption is an optional public runtime capability.**
-   Like the optional control-surface pair, a runtime may implement snapshot adoption — constructing a fresh runtime from a retained snapshot under a new engagement — and the shared linked-runtime factory implements it for every artifact it hosts.
+   Like the optional control-surface pair, a runtime may implement snapshot adoption — constructing a fresh runtime from a retained snapshot under a new engagement — and the shared linked-runtime factory implements it for every flat machine.
+   A machine that declares a parallel state, such as DECIDE's, has no such capability ([DR-067](067-parallel-proposals-through-the-shared-factory.md)).
    A runtime without the capability retains nothing and advertises nothing, and the shell degrades exactly as it does for a capability-less control surface.
 
 2. **Retention captures the last unfinished pre-terminal generation, atomically with its nested stack.**
@@ -36,7 +37,7 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
    The linked artifact declares its unfinished final-state ids as link-time metadata beside the resumable-state registry — mechanical metadata, not procedure text.
    A later settlement that retains a generation for the same root playbook replaces it in place.
    Clean runtime completion clears retention, and a successful host-selected close as delivered clears the closed run’s retained generation ([DR-117](117-close-a-delivered-run.md)).
-   Host settlement of lost progress clears only the retained generations containing a runtime that owns the changed evidence, never attributing session-level evidence to a workflow merely because it was active earlier ([DR-073](073-durable-step-progress.md)).
+   Host settlement of a lost position clears none ([DR-073](073-durable-step-progress.md)).
 
 3. **A retained generation may cross sessions under an exact structural envelope and single-transfer ownership.**
    A fresh session's launch may adopt the retained generation from its predecessor: the newest settled session record with the same working directory, read under the store's lease discipline; adoption moves the generation into the adopting record and clears it at the source in the same guarded exchange, so no generation is adopted twice.
@@ -49,6 +50,7 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
    A store-owned record that fresh discovery cannot validate leaves its working directory and predecessor order unproved, so the launch diagnoses and preserves it, publishes an empty target after every valid settled same-working-directory predecessor boundary it can observe, and does not fall through to older work.
    A nominated predecessor that disappears or is superseded by another newest valid boundary during authoritative reread likewise declines adoption without retrying or falling through.
    Adoption validates an exact envelope: working directory, root playbook id and its complete catalog-entry structure — registry module identity, manifest command, options, and role set — and the artifact schema of every frame in the generation.
+   A generation saved under the earlier repository contract declines adoption ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)).
    Deterministic envelope drift declines adoption and starts with an empty map rather than blocking unrelated fresh work.
    A referenced player's own structural members may differ, and tuning may change as ordinary continuation allows.
 
@@ -63,20 +65,19 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
    Arbitration is fixed: headless uncertain retry precedes all host work; a live engagement's advertised actions precede adoption; adoption precedes fresh start; explicit Boss intent overrides, and a bare continuation request for a playbook with a retained generation selects resumption.
    An adopted state advances through its class's existing affordances — a Boss question awaits its answer, a failure advertises retry per [DR-034](034-durable-failure-retry-continuity.md), a suspended parent continues through its restored child — with no initial-state classification anywhere.
 
-7. **Unresolved effects fence adoption.**
-   An adopted generation preserves and reenters an unresolved reconciliation state; adopted work neither resumes nor exposes ordinary actions until every outstanding effect boundary resolves, no duplicate-effect replay runs from an unresolved generation, and explicit unresolved abandonment clears the root's prior retained generation rather than preserve a dismissal candidate ([DR-040](040-outcome-authority-effect-reconciliation.md)).
-   The shell's own investigation stays available behind that fence, and an adoption records the point at which its source's retained generation was captured ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
+7. **An adoption records where its source stood.**
+   An adoption records the point at which its source's retained generation was captured ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 
 8. **Durable facts belong to the world, not to conversations.**
    A procedure whose effects are externalized (commits, records, files) resumes losslessly; this is the stated authoring principle rather than a per-procedure corner case.
 
 ## Consequences
 
-- Author burden is unchanged; interruption recovery becomes uniform across playbooks, front ends, and sessions, and no longer depends on outcome classification or the acting model's report style.
+- Author burden is unchanged; interruption recovery becomes uniform across flat playbooks, front ends, and sessions, and no longer depends on outcome classification or the acting model's report style.
 - A resumed run re-enters mid-procedure states directly, so an interrupted review re-runs from its own state and half-settled work needs no Boss-side instructions.
 - The session record grows by at most one retained generation per enabled root playbook id, bounded and replaced in place; nested descendants ride inside their root's generation and cannot dangle.
 - A root that reaches an unfinished terminal before it has a work-bearing generation still settles and preserves its terminal meaning; the absent retention update leaves any earlier generation untouched.
 - A capability-less descendant can prevent the current stack from becoming a retained generation but does not itself erase an earlier complete generation or block ordinary same-session snapshot continuation; clean completion still clears retention.
-- Runtimes without the adoption capability keep today's behavior; universality is the mechanism and its gating, not a claim about bespoke runtimes.
+- An unfinished run of a playbook without the adoption capability, one with a parallel state among them, is not kept once it leaves the session's stack; universality is the mechanism and its gating, not a claim about every runtime.
 - A retained generation can be stale against a world that moved on; the resumed state's own first act observes the world, so staleness surfaces through normal review and failure paths rather than silently.
 - Like uncertain retry, resumption may duplicate external effects attempted in the interrupted span, and the shell's warnings say so; the runtime's at-most-once apply semantics are unchanged.

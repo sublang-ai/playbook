@@ -5,8 +5,9 @@
 
 ## Status
 
-Accepted (2026-11-14).
-Amends [DR-016](016-script-actors-and-optimize-pass.md), [DR-018](018-gears-grammar-provenance-from-spex.md), [DR-050](050-pull-request-delivery.md), [DR-065](065-prompt-prefix-pass.md), [DR-068](068-labelled-section-placeholders.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-102](102-code-reviews-the-intent-once.md).
+Accepted (2026-11-14); revised (2026-12-25).
+Amends [DR-016](016-script-actors.md), [DR-018](018-gears-grammar-provenance-from-spex.md), [DR-050](050-pull-request-delivery.md), [DR-065](065-prompt-prefix-pass.md), [DR-068](068-labelled-section-placeholders.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-102](102-code-reviews-the-intent-once.md).
+Amended by [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -16,15 +17,15 @@ Amends [DR-016](016-script-actors-and-optimize-pass.md), [DR-018](018-gears-gram
 - The dependency ran the wrong way: the shape of the requirements followed the shape of the machine, so a requirement could not be restated, split or cited without touching the item-to-state mapping, and two references hand-edited on 2026-11-08 left the compiler's grammar unnoticed.
 - The mechanical binding is narrow: the compiler's conformance check binds an action item's acting clause, prompt and `Results:`, and its ID where a state cites one, to one state, and reads no requirement prose.
 - The maintained machines are verified and are not to be recompiled for a change of form.
-- This record has compiled GEARS follow the cited definition's package form, not only the statement pattern of [DR-018](018-gears-grammar-provenance-from-spex.md); drops the `## Optimizations` section of [DR-016](016-script-actors-and-optimize-pass.md), [DR-050](050-pull-request-delivery.md) and [DR-065](065-prompt-prefix-pass.md); makes the derived-placeholder definition of [DR-068](068-labelled-section-placeholders.md) and the input-owned retention of [DR-082](082-retain-input-owned-boss-replies.md) requirement items; and counts CODE's three GEARS items of [DR-102](102-code-reviews-the-intent-once.md) as action items.
+- This record has compiled GEARS follow the cited definition's package form, not only the statement pattern of [DR-018](018-gears-grammar-provenance-from-spex.md); drops the `## Optimizations` section of [DR-016](016-script-actors.md), [DR-050](050-pull-request-delivery.md) and [DR-065](065-prompt-prefix-pass.md); makes the derived-placeholder definition of [DR-068](068-labelled-section-placeholders.md) and the input-owned retention of [DR-082](082-retain-input-owned-boss-replies.md) requirement items; and counts CODE's three GEARS items of [DR-102](102-code-reviews-the-intent-once.md) as action items.
   It leaves [DR-039](039-cohesive-concern-spec-item-boundary.md) as it is: that record governs this repository's own `specs/`, not compiler output.
 - Considered and declined:
   - recording that compiled GEARS is a compiler dialect exempt from the package rules: it keeps the file unreviewable;
   - one item per requirement with no action items, the machine reading prompts from a generated text module: it changes every machine;
   - a routing list per item checked against the machine's transitions: it states routing twice and still checks neither conditions nor bounds;
-  - links from one playbook's package into another's: a package compiles without its peers' packages, and the interface of a call is already bound where the machine is built, by the workflow-contracts catalog for a builtin;
+  - links from one playbook's package into another's: a package compiles without its peers' packages, and a caller's own Source names what it reads of a child's output ([DR-066](066-a-playbook-states-its-own-output.md));
   - renaming `sourceItem` in the maintained machines to the lowercase IDs: it edits verified artifacts and the records of parked sessions for no behavior;
-  - restating a called playbook's success contract in its caller, read from the workflow-contracts catalog: it repeats what the called playbook's own package states, goes stale when that contract changes, and names the builtin's contract for a call a Source or dependency binding gives another target; [DR-048](048-typed-terminal-outcomes.md) already takes a child's failure from the outcome the child declares and has a caller enforce on a delivered result only what its own Source states.
+  - restating a called playbook's success contract in its caller: it repeats what the called playbook's own package states and goes stale when that contract changes; [DR-048](048-typed-terminal-outcomes.md) already takes a child's failure from the outcome the child declares and has a caller enforce on a delivered result only what its own Source states.
 
 ## Decision
 
@@ -36,7 +37,7 @@ A compiled GEARS file shall be a spec package in the form of [[1]], departing fr
 
 - Sections `Intent`, `External Behavior`, `Internal Behavior`, `Verification`, in that order and no other; `Roles:` stands under `Intent`.
 - Item headings are lowercase `<pack>-<N>`; `<pack>` is derived from the Source's basename — ASCII letters lowercased, every other run of characters but digits made one hyphen, `pack` put first where nothing or a digit would lead — so a dotted or non-ASCII Source name such as `workflow.zh` yields a valid identifier, and no artifact name, playbook id or registry entry changes.
-- Recompiling over a prior package keeps an item's number where its prior ID is `<pack>-<N>` in any letter case; an item with another prior prefix, or a number already held, takes the lowest unused number, so no legacy ID survives in another form and no two items share a heading; a machine built earlier keeps resolving an ID that changed only in case and is rebuilt when an ID a state cites changes otherwise, which conformance reports; an item no state cites, a requirement or test item or a call whose state carries no citation, leaves nothing in the machine to repair.
+- Recompiling over a prior package keeps an item's number where its prior ID is `<pack>-<N>` in any letter case; a new item, one with another prior prefix, or one whose number is already held takes the next number above every number of the prior package, so no legacy ID survives in another form, no two items share a heading and no number of the prior package passes to another item; a machine built earlier keeps resolving an ID that changed only in case and is rebuilt when an ID a state cites changes otherwise, which conformance reports; an item no state cites, a requirement or test item or a call whose state carries no citation, leaves nothing in the machine to repair.
 - IDs released before this record change once, the one exception this record makes to the permanence of a released ID; the IDs of this form are permanent. Every ID changes in letter case, which leaves its anchor as it was; an ID whose prefix is not the package identifier also changes in prefix and may change in number — the released `WORKFLOW-1` to `WORKFLOW-7` of `workflow.zh` become `workflow-zh-1` to `workflow-zh-7` — so a link to that earlier anchor breaks.
 - Every item is exactly one GEARS statement followed only by the attachments its colon introduces; a `Parallel group:` label line alone may precede an action item's statement.
 - Three item kinds:
@@ -78,7 +79,7 @@ Its other defect, CODE-3's acting clause, was returned to the exact nested-call 
 
 ### 6. No `## Optimizations` section
 
-A script item is its own provenance, because text2gears never emits one; the optimize pass appends nothing, and the PR reference carries no such section.
+A script item is its own provenance: text2gears emits it from a command the Source states ([DR-016](016-script-actors.md)), and no package carries such a section.
 
 ## Consequences
 

@@ -15,7 +15,7 @@ Implement [DR-018](../decisions/018-gears-grammar-provenance-from-spex.md): cite
 
 - [x] [DR-018](../decisions/018-gears-grammar-provenance-from-spex.md), [[release-22](../packages/release.md#release-22)], [[release-23](../packages/release.md#release-23)], and their `map.md` rows landed.
 - [x] [`slc/text2gears.md`](../../slc/text2gears.md) cites the spex-shipped GEARS definition (English and Chinese, with the two canonical URLs) and carries the unified language rule.
-- [x] [`slc/optimize.md`](../../slc/optimize.md) repoints its fixed-English script-clause note to the same authority.
+- [x] `slc/optimize.md` repoints its fixed-English script-clause note to the same authority.
 - [x] `package.json` declares `@sublang/spex` `^0.3.0` as a regular dependency with `pnpm-lock.yaml` updated, and the package-surface tests pin the specifier and resolution.
 
 ## Tasks

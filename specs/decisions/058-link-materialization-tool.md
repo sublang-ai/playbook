@@ -5,13 +5,14 @@
 
 ## Status
 
-Accepted (2026-09-12); revised (2026-09-14).
+Accepted (2026-09-12); revised (2026-12-25).
 Amended by [DR-067](067-parallel-proposals-through-the-shared-factory.md).
 
 ## Context
 
 The shared factory already owns interpretation under [DR-019](019-shared-linked-runtime-factory.md), but the linking agent still generates repetitive types, option validation, and factory wiring.
-The measured minimal baseline spent 158 seconds in linking; [DR-060](060-compact-link-definition.md)'s input-only split demonstrated no gain.
+The measured minimal baseline spent 158 seconds in linking.
+Two shorter link definitions, one with its normative text moved to a companion and one reduced to a recipe for this tool, were each compared with the whole definition and showed no gain, so the definition stays whole.
 Some required metadata disappears under TypeScript erasure or belongs to authored policy, so runtime inspection cannot replace semantic linking.
 The tool was accepted for the measured flat single-player/script workflow with standalone quoted relays and then for one labelled CODE comparison; isolated linking gains outside those observations remain unproven.
 
@@ -21,7 +22,7 @@ An optional Playbook-owned tool materializes the existing thin module from the l
 Its initial domain is flat ordinary player/script workflows using shared default strategies and primitive options.
 An explicit `flat-quoted-relays` profile extends that domain only with deterministic string substitution for standalone `> <token>` lines, keeping shared continuation behavior and the same descriptor keys.
 An explicit `flat-labelled-relays` profile extends that domain only for flat player/script/nested-call machines with literal string relays, exact optional-line declarations, and source-declared local-role identity tokens; its descriptor additionally names the exact exported player-input type, the shared factory still owns the nested bridge, and the tool never derives child semantics or changes the FSM.
-Under [DR-067](067-parallel-proposals-through-the-shared-factory.md), every profile also accepts root `type: 'parallel'` states in the compiled shape, so a DECIDE link is the same deterministic step as every other maintained link: the tool derives role states from each player-invoking state, region working leaves included, by stable state id, and declares nothing new, since the factory derives the regions and the cohort from the machine and the FSM's own `concurrentRoleSets` stay its only cohort declaration; the factory preflight alone validates that shape, and other compound states remain unsupported.
+Under [DR-067](067-parallel-proposals-through-the-shared-factory.md), every profile also accepts root `type: 'parallel'` states in the compiled shape, so a DECIDE link is the same deterministic step as every other maintained link: the tool derives role states from each player-invoking state, region working leaves included, by stable state id, and declares nothing new, since the factory derives the regions and the group from the machine and the FSM's own `concurrentRoleSets` stay its only declaration of concurrent roles; the factory preflight alone validates that shape, and other compound states remain unsupported.
 The linker selects a materializer profile only when the source needs that exact supported convention; identity-specific composition outside the labelled profile, structured renderers, and other custom strategies still require ordinary linking.
 The agent remains responsible for exact erased and authored metadata and every requirement of the complete link definition.
 Unsupported workflows retain ordinary normative linking; invalid descriptors and preflight failures produce diagnostics without replacing the target.
@@ -37,7 +38,7 @@ The default profile remains byte-compatible with v2, but this pair measures only
 
 An isolated materializer comparison holds compiler behavior, FSM input, full runtime contract and independent correctness fixes constant while removing only optional helper instructions from the control entry.
 The comparison may retain identical unused helper and companion files in the control's conservative semantic-input closure, provided the control definition neither cites nor instructs use of that tool.
-Both entries place the existing construction-boundary guidance in their common introduction: the shared factory checks linked metadata and construction shape [[playbook-runtime-50](../packages/playbook-runtime.md#playbook-runtime-50)], while the Captain host validates the registry manifest and its live authority envelope before runtime construction [[playbook-captain-5](../packages/playbook-captain.md#playbook-captain-5)].
+Both entries place the existing construction-boundary guidance in their common introduction: the shared factory checks linked metadata and construction shape [[playbook-runtime-50](../packages/playbook-runtime.md#playbook-runtime-50)], while the Captain host validates the registry manifest before runtime construction [[playbook-captain-5](../packages/playbook-captain.md#playbook-captain-5)].
 This common placement prevents the comparison from conflating mechanical emission with guidance against auditing host-owned validation at the bare factory; it changes no validation responsibility or runtime behavior.
 
 The [recorded comparison](../../scripts/experiments/materializer-v3-pair-evidence.json) used the same valid FSM, compiler and verification-harness member hashes, dependency lock, GPT-6 low settings, disabled reviewer, and native tool policy; the baseline finished 22,171 ms before the helper run started.

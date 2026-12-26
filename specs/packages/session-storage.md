@@ -51,24 +51,34 @@ Where the host runs on native Windows, every private-entry check shall admit an 
 
 ### session-storage-2
 
-The store shall represent its logical manifest as a closed schema-version-7 JSON object with these common fields and exactly one state variant:
+The store shall represent its logical manifest as a closed schema-version-8 JSON object with these common fields and exactly one state variant:
 
 | Field | Content |
 | --- | --- |
-| `schemaVersion`, `kind` | `7`, `"captain-session"` |
+| `schemaVersion`, `kind` | `8`, `"captain-session"` |
 | `sessionId`, `cwd` | Canonical UUID matching the filename; normalized absolute working directory |
 | `createdAt`, `updatedAt` | Canonical ISO UTC timestamps; creation time stays fixed, each forward update has a later time |
 | `replay` | Exactly `{seq,sha256,incomplete}` under the checkpoint rule [[session-storage-4](#session-storage-4)] |
 | `assets` (optional) | Exactly `{version:1,entries}`; unique asset references naming the complete owned immutable assets [[session-storage-18](#session-storage-18)] |
 | `contextSeq` | Positive safe integer no greater than `replay.seq`, naming the applicable context [[session-storage-5](#session-storage-5)]; `null` only in history-only state lacking context |
-| `state: 'settled' \| 'uncertain'` | `structuralProjection`, `lastAppliedExecutionProjection`, `snapshot`, `effectLedger`, `unresolvedEffects`; optional `retainedGenerations` and `settledAbandonment`; `uncertain` present exactly in uncertain state |
+| `state: 'settled' \| 'uncertain'` | `structuralProjection`, `lastAppliedExecutionProjection`, `snapshot`; optional `retainedGenerations`; `uncertain` present exactly in uncertain state |
 | `state: 'history-only'` | Nonempty string `reason`; no executable recovery fields |
 
-- uncertain `progress` stores the runtime-owned position and immutable step starts/results, validated against the preceding settled controller and current ledger [[recovery-18](recovery.md#recovery-18)];
+- uncertain `progress` stores the runtime-owned position and immutable step starts/results, validated against the preceding settled controller [[recovery-18](recovery.md#recovery-18)];
 - configured skill locators remain mutable execution fields under [[playbook-cli-4](playbook-cli.md#playbook-cli-4)], with an omitted list interpreted as empty; persisted locators do not add skill content to the bundle;
-- executable fields preserve the structural/execution projections, uncertainty, settlement, snapshot and ledger relationships of the durable Captain contract [[playbook-cli-23](playbook-cli.md#playbook-cli-23)], in their token-free storage form [[session-storage-7](#session-storage-7)]; stored state never implies lease ownership.
-- these optional recovery extensions retain the current version numbers only under the coordinated host upgrade gate [[release-35](release.md#release-35)]; an older same-version host is unsupported and is not promised history or deletion support for them;
+- executable fields preserve the structural/execution projections, uncertainty, settlement and snapshot relationships of the durable Captain contract [[playbook-cli-23](playbook-cli.md#playbook-cli-23)], in their token-free storage form [[session-storage-7](#session-storage-7)]; stored state never implies lease ownership.
+- the version number is the whole promise of compatibility: a release restores what an earlier one saved under the current number, or takes a new number ([DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md)); all writers of one store upgrade together [[release-35](release.md#release-35)], and an older host of the same number is promised neither history nor deletion support;
+- a history-only session receives no execution lease; only the management lease that deletes it is granted [[session-storage-12](#session-storage-12)];
 - unknown manifest or nested recovery versions remain byte-for-byte unchanged; they allow history viewing and deletion with a lease, but no execution or silent downgrade.
+
+### session-storage-30
+
+When the store reads a logical manifest of schema version 7, it shall present it as a history-only manifest of the current version [[session-storage-2](#session-storage-2)] and leave its files byte-for-byte unchanged except by deletion [[session-storage-12](#session-storage-12)] ([DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md)):
+
+- the presented manifest carries the stored identity, working directory, times, `replay`, `contextSeq` and `assets`, and as `reason` the stored one of a history-only manifest or otherwise `This session was saved by an earlier Playbook. Its history can be read; it cannot be continued.`;
+- these members are validated as any manifest's are, and every other stored member is left unread;
+- the session is listed, read, validated and exported as history, an export carrying the stored bytes;
+- no execution lease is granted for it, as for no history-only session [[session-storage-2](#session-storage-2)], so continuing, retrying, discarding, adopting from it and every write to its replay, context or assets is refused with that reason, and its presence hinders no other session beyond its place in the predecessor order [[playbook-cli-53](playbook-cli.md#playbook-cli-53)].
 
 ### session-storage-3
 
@@ -129,12 +139,11 @@ The hint store shall write `<id>.hints.json` as exactly `{v:2,sessionId,checkpoi
 - before using a persisted hint, the lease owner removes and synchronizes only that job-player pair or the Captain hint; if a live root and its retained generation share a root UUID, they share the same consumable hint;
 - a successful same-session adoption moves the generation's eligible selections to the adopted root session UUID [[playbook-captain-47](playbook-captain.md#playbook-captain-47)]; clearing or replacing a generation drops any selections whose job is no longer live or retained;
 - hints are written only after their portable checkpoint, based on an acknowledged continuation or proof that execution never began; a failed hint write leaves its continuation unavailable after reopen, and capture, replacement, discard or adoption shall not restore a stale or consumed token from a saved snapshot or in-memory copy alone;
-- on upgrade the store shall reopen the token-free checkpoint, read a valid matching v1 sidecar (`{v:1,sessionId,checkpointSha256,players,captain?}`) for its Captain hint alone, and discard every unscoped player token even when the checkpoint has an active job;
 - hints are excluded from replay, portable manifests and Git; copying a session bundle copies neither hints nor leases.
 
 ### session-storage-7
 
-When saving recovery, the store shall remove provider tokens from the current checkpoint, uncertain progress record, retained recovery generations and every nested snapshot or ledger copy, using these schema-aware transformations:
+When saving recovery, the store shall remove provider tokens from the current checkpoint, uncertain progress record, retained recovery generations and every nested snapshot, using these schema-aware transformations:
 
 | Location | Portable form |
 | --- | --- |
@@ -142,38 +151,37 @@ When saving recovery, the store shall remove provider tokens from the current ch
 | Player ledger `resumeToken` | Omitted; fixed participant/settings identity retained |
 | Runtime `roleResumeTokens` | Empty map; role bindings retained |
 | Retained generation `playerResumeTokens` | Omitted |
-| Deferred logical operation `playerContinuation` | Exactly `{v:1,playerId}` naming the bound player, with operation/checkpoint/question/receipts unchanged [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)] |
 | Known observed/recovery payload token fields | Removed by the shared sanitizer [[playbook-cli-75](playbook-cli.md#playbook-cli-75)] |
 
-- all ledger copies and aliased role views agree after projection; logical operation IDs and action receipts are never replaced by provider tokens;
+- all aliased role views agree after projection, and call and step identities stay as they are;
 - the store shall attach valid Captain and job hints in memory under [[session-storage-6](#session-storage-6)]; only the active job supplies the current player ledger's token selections and live frame role projections, and retained job selections attach to their own generations [[playbook-captain-26](playbook-captain.md#playbook-captain-26)] [[playbook-captain-44](playbook-captain.md#playbook-captain-44)];
-- an unknown binding format or ambiguous player identity for a pending operation prevents recovery; deleting arbitrary JSON cannot make it resumable;
 - instructions, prompts and tool content remain history; token-free storage removes structured provider-continuation fields, not secrets embedded in user text.
 
 ### session-storage-8
 
-When a provider hint is absent or definitively rejected before execution, the host shall select `resume: false` for the same logical call, preserve its operation ID and effect authority, and handle the selection as follows:
+When a provider hint is absent or definitively rejected before execution, the host shall preserve the logical call's operation ID and handle the selection as follows, every fresh call running under `resume: false`:
 
 | Case | Fresh call and reset |
 | --- | --- |
 | No player hint, first exchange of a logical call | Use the full applicable player prompt without a reset, including in a restored job. |
 | No player hint, the same logical call already admitted an exchange (`continuedCall: true` [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)]) | Use the full applicable player prompt and record `missing_hint`, including for the exchange carrying Boss’s answer [[call-continuation-16](call-continuation.md#call-continuation-16)]. |
 | No hint for the durable Captain conversation | Follow its existing journal and seeding rules and record `missing_hint` [[playbook-captain-35](playbook-captain.md#playbook-captain-35)]. |
-| Cligent reports `SESSION_RESUME_REJECTED` before execution [[1]] | Record `rejected_hint` and make exactly one fresh attempt with the full player prompt or the Captain’s recovery journal [[playbook-captain-35](playbook-captain.md#playbook-captain-35)]. |
+| Cligent reports `SESSION_RESUME_REJECTED` before execution [[1]] for the session Captain | Record `rejected_hint` and make exactly one fresh attempt with the Captain’s recovery journal [[playbook-captain-35](playbook-captain.md#playbook-captain-35)]. |
+| Cligent reports it for a player exchange | Record `rejected_hint`, forget the refused token and return the failure without another attempt, so the run stops for Boss and that player's next call finds no hint ([DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md)). |
 
-- a fresh player call uses its `freshPrompt` when supplied, otherwise its complete call prompt, preserving the task and clarifications [[playbook-runtime-92](playbook-runtime.md#playbook-runtime-92)];
+- a fresh player call uses the complete call prompt, preserving the task and clarifications [[playbook-runtime-92](playbook-runtime.md#playbook-runtime-92)];
 - each reset emits exactly `{type:'continuity_reset',timestamp,contextSeq,participantId,reason}` with a finite timestamp and the reason above;
 - a second failure, an unrelated error, a timeout or ambiguous execution follows ordinary failure and uncertainty handling without repeating acknowledged actions;
 - recovery supplies only the context the host has stored.
 
 ### session-storage-9
 
-When opening a portable checkpoint on another device, the lifecycle shall allow continuation only if the recorded working directory, canonical module locators and repository/effect identities match the destination's validated execution context:
+When opening a portable checkpoint on another device, the lifecycle shall allow continuation only if the recorded working directory and canonical module locators match the destination's validated execution context:
 
 - recorded path syntax accepts normalized POSIX and fully qualified Windows paths on every reader; execution still requires a matching native path;
-- schema 7 permits no rewriting of repository/module paths inside checkpoints, opaque snapshots or effect receipts; changed paths permit history only;
+- no path inside a checkpoint or an opaque snapshot is rewritten; changed paths permit history only;
 - an application path alias associates history with a project; it cannot resolve a mismatch that prevents execution;
-- matching paths still require compatible runtimes, exact structural validation and repository/effect reconciliation;
+- matching paths still require compatible runtimes and exact structural validation;
 - checkpoint relocation requires a later versioned contract; hosts cannot add it by substituting path strings.
 
 ### session-storage-10
@@ -181,19 +189,21 @@ When opening a portable checkpoint on another device, the lifecycle shall allow 
 When run by hand on one sessions directory, or recursively on a directory under which it finds every directory named `sessions` holding a `<uuid>.json` root without following links or entering `.git`, `node_modules` or `.legacy-sessions`, the conversion command shall convert each schema 7 monolithic and schema 8 chunked session to schema 9 and report every session's outcome:
 
 - it skips a session already in schema 9, in another format or held by a lease, and in a dry run only lists what it would convert;
+- the reason it gives for skipping a schema 9 session is `already schema 9`, or, for one whose logical manifest has schema version 7, `This session was saved by an earlier Playbook. Its history can be read; it cannot be continued.` [[session-storage-30](#session-storage-30)];
 - under the session's lease it tightens the former files' permissions by the opening rules [[session-storage-1](#session-storage-1)], verifies the former representation completely with read-only decoders — the schema 7 manifest beside `<id>.records.jsonl`, or the schema 8 root, chunks and replay chain — and verifies every complete replay envelope and its sequence [[session-storage-3](#session-storage-3)], the checkpoint's replay prefix digest [[session-storage-4](#session-storage-4)] and its referenced assets [[session-storage-18](#session-storage-18)];
 - it writes the schema-9 log and manifest file [[session-persistence-1](session-persistence.md#session-persistence-1)] [[session-persistence-3](session-persistence.md#session-persistence-3)] from the exact former replay bytes, an unfinished final line included, and switches by replacing `<id>.json` only once the new manifest's logical content, the log's exact bytes and the checkpoint digest equal the former ones;
-- before the switch it copies the former root into `.legacy-sessions/<id>/` beside the sessions directory with a receipt naming both roots' digests, and after it moves the remaining former files there and rebinds eligible hints that matched the former root to the new manifest file under the v1 discard rule [[session-storage-6](#session-storage-6)];
+- before the switch it copies the former root into `.legacy-sessions/<id>/` beside the sessions directory with a receipt naming both roots' digests, and after it moves the remaining former files there;
+- it keeps the logical manifest as it was saved, so a converted session can be read and not continued [[session-storage-30](#session-storage-30)], and the command's help says so;
 - a failure before the switch leaves the former session unchanged, and running again rewrites its own residue or finishes a switched conversion from its receipt; it refuses to overwrite the backup of a completed conversion;
 - the store never loads it, and hosts using the sessions must stop first; it remains at least until the next major release ([DR-111](../decisions/111-a-session-is-a-manifest-and-a-replay-log.md)).
 
 ### session-storage-11
 
-The published session API shall offer applications the same create, open, begin-turn, recordProgress [[recovery-18](recovery.md#recovery-18)], settle, retry, discard, abandonment and release operations as both CLIs, using the same store, validators, writer leases and durable effect ledger [[playbook-cli-23](playbook-cli.md#playbook-cli-23)]:
+The published session API shall offer applications the same create, open, begin-turn, recordProgress [[recovery-18](recovery.md#recovery-18)], settle, retry, discard and release operations as both CLIs, using the same store, validators and writer leases [[playbook-cli-23](playbook-cli.md#playbook-cli-23)]:
 
-- opening validates required replay/context and destination compatibility before module imports, shell restoration, hint consumption or repository reconciliation [[session-storage-4](#session-storage-4)] [[session-storage-9](#session-storage-9)];
-- hosts supply agent calls, module loading, presentation and repository dependencies; they do not reimplement manifest writes, journal authority or recovery decisions;
-- create/open returns the session ID and a lease-bound lifecycle; begin/settle/retry/discard/abandonment preserve existing state-machine preconditions and durability boundaries;
+- opening validates required replay/context and destination compatibility before module imports, shell restoration or hint consumption [[session-storage-4](#session-storage-4)] [[session-storage-9](#session-storage-9)];
+- hosts supply agent calls, module loading and presentation; they do not reimplement manifest writes, journal authority or recovery decisions;
+- create/open returns the session ID and a lease-bound lifecycle; begin/settle/retry/discard preserve existing state-machine preconditions and durability boundaries;
 - release closes admission and drains earlier work before retiring ownership; an ended runtime does not imply a settled checkpoint;
 - read-only owner checks may overlap each other and record writes, so concurrent players can check the same lease; release rejects new checks and drains admitted checks before retiring ownership;
 - existing summary and replay reads remain available and never expose provider hints;
@@ -256,7 +266,7 @@ When a fresh session selects the session whose retained generations it takes ove
 
 ### session-storage-13
 
-The shared lifecycle shall use one version-aware codec for validation, projection and hint attachment across all hosts, preserving unknown versions unchanged and rejecting mismatched recovery mirrors before external effects.
+The shared lifecycle shall use one version-aware codec for validation, projection and hint attachment across all hosts, preserving unknown versions unchanged and rejecting invalid recovery before external work.
 
 ## Verification
 
@@ -292,21 +302,31 @@ When the integration suite records Captain/player work and reopens it with modul
 
 ### session-storage-16
 
-When the integration suite checkpoints a session with current and retained player continuations and a pending operation, it shall verify:
+When the integration suite checkpoints a session with current and retained player continuations and a pending question, it shall verify:
 
 - exact v2 hints tied to the published checkpoint and session, with same-player hints in distinct jobs isolated and eligible child-only players retained; reopening and same-session adoption recover only that job's selections under the appropriate root UUID [[session-storage-6](#session-storage-6)];
 - synchronized removal of only the selected pair before calling, shared consumption by a live and retained copy of one job, and no stale or consumed hint recovered after a crash, capture, replacement, discard or adoption [[session-storage-6](#session-storage-6)];
-- an exact v1 sidecar restoring its valid Captain hint and no player hints even for an active job, and stale or mismatched sidecars leaving history readable [[session-storage-6](#session-storage-6)];
-- token-free current, nested and retained storage with unchanged operation and external-action IDs, and role-token projection only for the active job on reopen [[session-storage-7](#session-storage-7)];
+- stale, mismatched and otherwise invalid sidecars supplying no hint and leaving history readable [[session-storage-6](#session-storage-6)];
+- token-free current, nested and retained storage with unchanged call and step identities, and role-token projection only for the active job on reopen [[session-storage-7](#session-storage-7)];
 - after reopening without player hints, `resume: false` and the full applicable prompt for both the next exchange of an admitted call carrying Boss's answer and an initial exchange of a new call; only the admitted call emits `missing_hint` [[session-storage-8](#session-storage-8)];
-- Captain reseeding with `missing_hint`, and `rejected_hint` with one fresh attempt using full clarification context after a compact prompt on definite pre-execution rejection, with no repeated actions after ambiguous failure [[session-storage-8](#session-storage-8)].
+- Captain reseeding with `missing_hint`, and `rejected_hint` on definite pre-execution rejection, with one fresh attempt for the Captain and none, its refused token forgotten, for a player exchange, with no repeated actions after ambiguous failure [[session-storage-8](#session-storage-8)].
 
 ### session-storage-17
 
 When the integration suite opens copied bundles in another storage directory and runs the conversion command on schema 7 and 8 fixtures the earlier writers produced, it shall verify:
 
-- history-only access for unsupported path changes, portable POSIX/Windows recorded paths, and reconciliation for matching native paths [[session-storage-9](#session-storage-9)];
-- each converted session's logical manifest and exact replay bytes equal to what the earlier store read from its fixture, the former files byte-identical in `.legacy-sessions/`, eligible Captain hints rebound with v1 player tokens discarded, and a resumable continuation; recursive discovery past links and skipped directories; skips of converted, unknown and leased sessions; a dry run changing nothing; a damaged complete replay envelope, missing declared asset, or written representation that does not verify leaving the former root in place; runs interrupted before and after the switch or during hint rebinding completed when run again; unrelated temporary files preserved and colliding backups refused before the switch; and the configured directory converted through the executable [[session-storage-10](#session-storage-10)].
+- history-only access for unsupported path changes, portable POSIX/Windows recorded paths, and continuation for matching native paths [[session-storage-9](#session-storage-9)];
+- each converted session's logical manifest and exact replay bytes equal to what the earlier store read from its fixture, the former files byte-identical in `.legacy-sessions/`, and the converted session read as history with its continuation refused [[session-storage-30](#session-storage-30)]; recursive discovery past links and skipped directories; skips of converted, unknown and leased sessions, a converted one with the reason that it can be read and not continued and one of the current manifest version as already schema 9, in a dry run too; a dry run changing nothing; a damaged complete replay envelope, missing declared asset, or written representation that does not verify leaving the former root in place; runs interrupted before and after the switch completed when run again; unrelated temporary files preserved and colliding backups refused before the switch; and the configured directory converted through the executable [[session-storage-10](#session-storage-10)].
+
+### session-storage-31
+
+When the integration suite holds a settled, an uncertain, a retained and a history-only session of manifest version 7 beside a current one in the same working directory, it shall verify for each earlier session, comparing every byte of its files before and after ([integration checks](../../reference/sdlc/code.playbook/earlier-sessions.integration.test.ts)):
+
+- its summary, validation and exported bundle present history alone with the stated reason, and its history holds every complete record its release wrote [[session-storage-30](#session-storage-30)];
+- selection, continuation, recovery, retry, discard and adoption from it, through the public session host too, and the execution lease that every other write needs, are refused with that reason, also where its replay ends in an unfinished line, while acquiring and releasing its management lease changes no byte [[session-storage-30](#session-storage-30)];
+- the current session is found by an implicit continuation, and a fresh session starts [[session-storage-30](#session-storage-30)];
+- a manifest of version 7 with invalid identity, times, replay binding or assets is refused as invalid [[session-storage-30](#session-storage-30)];
+- a session whose manifest has an unknown version is refused the execution lease, also where its replay ends in an unfinished line [[session-storage-2](#session-storage-2)].
 
 ### session-storage-20
 

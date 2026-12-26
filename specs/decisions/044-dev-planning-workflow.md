@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-09-01).
-Amended by [DR-050](050-pull-request-delivery.md), [DR-053](053-seeding-picks-a-ready-adapter.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-074](074-seeds-name-the-latest-models.md), [DR-116](116-end-to-end-development.md), [DR-125](125-reference-playbooks-are-spec-packages.md).
+Amended by [DR-050](050-pull-request-delivery.md), [DR-053](053-seeding-picks-a-ready-adapter.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-074](074-seeds-name-the-latest-models.md), [DR-116](116-end-to-end-development.md), [DR-125](125-reference-playbooks-are-spec-packages.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -17,10 +17,10 @@ The authored source `reference/dev/playbooks/dev/dev.md` defines that planner: o
 
 ## Decision
 
-DEV joins CODE, REVIEW, and DECIDE as a maintained workflow compiled from `reference/dev/playbooks/dev/dev.md` into the `dev.playbook` folder beside it under artifact schema 3 and the shared flat runtime factory.
+DEV joins CODE, REVIEW, and DECIDE as a maintained workflow compiled from `reference/dev/playbooks/dev/dev.md` into the `dev.playbook` folder beside it under the current artifact schema ([DR-022](022-runtime-compatibility-contract.md)) and the shared flat runtime factory.
 
 - DEV declares exactly one local role, `Analyst`, and no concurrent role set.
-- DEV owns no repository commit: every delegated Analyst state is governed with the `unchanged` repository disposition, so planning that mutates the repository fails authority instead of being adopted.
+- DEV owns no repository commit: its Analyst is told to change nothing, and no step checks that ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)).
 - The planning result has six semantic outcomes — needs Boss reply, discussion complete, code, decide then code, code via pull request, and decide then code via pull request — each requiring affirmative support in the Analyst’s result under [DR-116](116-end-to-end-development.md).
 - The Analyst returns a path and a bounded planning note or asks one question to settle whether work is wanted, the path, the delivery destination or the commits to publish under [DR-061](061-dev-analyst-plans-the-path.md). The called playbooks own analysis, design and implementation. Boss-question suspension and reentry follow [DR-005](005-boss-reply-suspension-path.md) within one Analyst conversation.
 - DEV acts on the accepted outcome itself: it calls playbook `code`, or playbook `decide` and then `code`, preceded by `branch` and followed by `pr` on a pull-request outcome ([DR-050](050-pull-request-delivery.md)), as function-style nested literal calls through the shared bridge per [DR-011](011-composable-playbook-execution.md), consumes commit and revision identities only from each child's canonical structured result, and never returns to the session Captain for another routing decision.
@@ -35,4 +35,4 @@ Recompiling CODE, REVIEW, and DECIDE artifacts to their current authored sources
 - The conformance, registry, CLI, and release specs extend their maintained-workflow sets to include DEV.
 - Boss reaches the entire development workflow as `/dev`.
   Its registry intent describes delivery as well as the initial planning choice.
-- DEV inherits every schema-3 authority, suspension, resumption, and settlement guarantee without new runtime machinery.
+- DEV inherits every authority, suspension, resumption, and settlement guarantee without new runtime machinery.

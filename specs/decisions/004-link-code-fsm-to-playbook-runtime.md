@@ -23,7 +23,7 @@ Its public module shall use the shared runtime types and six ports and shall con
 ### 2. Player and entry bindings
 
 Source role `Coder` shall map to local role `coder`, which the shell resolves to the frame's effective host binding.
-A fresh nonempty input shall enter through deterministic event `START_CODE` with the exact text in `callerInput`, without a classifier call.
+A fresh nonempty input shall enter through deterministic event `BOSS_INTENT` with the exact text, without a classifier call.
 CODE shall declare only the Coder player because review work belongs to the nested REVIEW workflow.
 
 ### 3. Nested REVIEW boundary

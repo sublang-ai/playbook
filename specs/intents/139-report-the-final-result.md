@@ -18,7 +18,7 @@ In the reported DEV run, Boss should learn which pull request merged and whether
 ## Deliverables
 
 - [x] Closing prompts distinguish the root's result, bounded child returns and earlier player observations [[playbook-captain-20](../packages/playbook-captain.md#playbook-captain-20)] [[playbook-captain-104](../packages/playbook-captain.md#playbook-captain-104)] [[playbook-captain-79](../packages/playbook-captain.md#playbook-captain-79)].
-- [x] Model and fallback replies identify completed delivery without creating a stop or changing ledger accounting [[delivered-runs-9](../packages/delivered-runs.md#delivered-runs-9)] [[playbook-captain-97](../packages/playbook-captain.md#playbook-captain-97)].
+- [x] Model and fallback replies identify completed delivery without creating a stop or changing ledger accounting [[delivered-runs-9](../packages/delivered-runs.md#delivered-runs-9)].
 - [x] Integration coverage and rebuilt shipping files pass the checks below.
 
 ## Tasks

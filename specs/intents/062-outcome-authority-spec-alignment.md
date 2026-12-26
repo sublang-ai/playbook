@@ -9,7 +9,7 @@ Done (2026-09-12)
 
 ## Intent
 
-Remove stale pre-extension effect-field restrictions from the canonical package so it agrees with accepted [DR-045](../decisions/045-unchanged-receipt-revision-authority.md), the full link contract and the existing reconciler.
+Remove stale pre-extension effect-field restrictions from the canonical package so it agrees with the accepted revision-authority decision, since replaced by [DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md), the full link contract and the existing reconciler.
 
 ## Deliverables
 
