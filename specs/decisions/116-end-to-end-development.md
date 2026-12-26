@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted (2026-12-08); revised (2026-12-22).
-Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-036](036-coherent-abort-settlement.md), [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-063](063-failures-explain-themselves.md), [DR-102](102-code-reviews-the-intent-once.md).
-Amended by [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md).
+Accepted (2026-12-08); revised (2026-12-25).
+Amends [DR-044](044-dev-planning-workflow.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-102](102-code-reviews-the-intent-once.md).
+Amended by [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -40,22 +40,13 @@ A review fix that changes test inputs requires fresh evidence within that REVIEW
 DEV requests DECIDE's independent design review for the next implementation task and permits that task to take on remaining nonblocking corrections whose intent is settled under [DR-118](118-review-at-the-round-bound.md).
 Local and PR delivery require that clean whole-change assessment and passing verification for the exact revision delivered under [DR-118](118-review-at-the-round-bound.md).
 
-### Repository entry
+### The first commit
 
-Each packaged workflow that needs Git entry declares its player states and their modes in the registry manifest's optional `repositoryEntry` map.
-The shell binds preparation from the loaded manifest for direct and nested workflows alike, including when an environment supplies the module by path.
-An undeclared state runs with ordinary governance.
-The shared runtime requests entry at the first authorized exchange of that state, with its position saved and before taking the player's baseline.
-Before the first authorized CODE authoring phase or DECIDE synthesis in a folder without a commit, the host establishes an empty root commit, initializing Git at the prospective root only when there is no enclosing worktree.
-Host setup has its own attribution and precedes the player's baseline.
-It preserves the real index and files, including staged content in an unborn repository.
+In a folder without a commit, CODE and DECIDE establish an empty first commit by their own steps at their start ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)).
+They initialize Git only when there is no enclosing worktree, and preserve the real index and files, including staged content in an unborn repository.
 Planning, discussion and inspection need no commit.
-Host entry for BRANCH, REVIEW and PR requires an existing committed HEAD.
+BRANCH, REVIEW and PR require an existing commit and check for it themselves.
 REVIEW resolves the requested scope and PR confirms the reviewed branch and revision against delivery evidence.
-An operational entry failure parks the frame at its saved step with the phase and reason under [DR-063](063-failures-explain-themselves.md).
-A distinct entry failure takes precedence over a coincident cancellation. Rejection with the active abort reason uses the existing aborted cause.
-Before the first exchange starts, retry re-enters just that step with its original prompt and a fresh call under [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
-It can finish partial setup before the player takes its baseline.
 
 ### Pre-existing work
 
@@ -63,7 +54,8 @@ BRANCH and PR can operate with staged, unstaged and untracked changes.
 BRANCH starts at the current commit.
 PR publishes the exact reviewed commit.
 Both preserve the local changes.
-A player builds on those changes only as the task requires and Boss sees what a commit carried under [DR-062](062-pre-existing-changes-are-context.md).
+A player builds on those changes only as the task requires.
+A step that must commit is told to leave each as it is, or to commit it where the work builds on it and name it, and no check judges what became of it ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)).
 When inclusion or displacement requires a choice of scope, ask one question naming the affected work and alternatives.
 
 ### Checks and merge
@@ -72,7 +64,7 @@ On every PR entry the attached non-default branch and its HEAD are candidates fo
 Before pushing, PR resolves the merge method from Boss's instructions and repository requirements, asking one question if they conflict.
 PR identifies the intended pull request and recognizes work already done under [DR-122](122-pr-follows-github.md).
 The accepted opening result supplies the GitHub destination and branch, with a merge policy where submission is authorized.
-Its unchanged receipt supplies the head under [DR-045](045-unchanged-receipt-revision-authority.md).
+PR's own step reads the head before the opening ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)).
 An actionable check failure goes to CODE with the original delivery scope and verification obligations.
 PR requires a clean implementation assessment and passing verification at CODE's exact `finalEvaluatedRevision` under [DR-118](118-review-at-the-round-bound.md).
 Only that revision, once pushed and confirmed by GitHub, replaces the published head.

@@ -9,7 +9,7 @@ Done (2026-09-12)
 
 ## Intent
 
-Remove a stale closed-member clause from the link definition that conflicts with the existing canonical completion-mapper contract [[playbook-runtime-69](../packages/playbook-runtime.md#playbook-runtime-69)].
+Remove a stale closed-member clause from the link definition that conflicts with the existing canonical completion-mapper contract.
 
 ## Deliverables
 

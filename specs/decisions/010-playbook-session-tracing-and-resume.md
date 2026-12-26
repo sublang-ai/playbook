@@ -54,7 +54,7 @@ Every trace payload shall carry:
 | `callId` | Stable id shared by matching call-started and call-finished events. |
 | `payload` | JSON-safe event data. |
 
-The base trace types and payloads below are extended by [DR-011](011-composable-playbook-execution.md) §5 with structured state, suspended settlement, causal session fields, and nested-call pairs, by [DR-032](032-explicit-roles-session-players.md) with distinct local role and resolved player identities, and by [DR-040](040-outcome-authority-effect-reconciliation.md) with governed transition evidence.
+The base trace types and payloads below are extended by [DR-011](011-composable-playbook-execution.md) §5 with structured state, suspended settlement, causal session fields, and nested-call pairs, by [DR-032](032-explicit-roles-session-players.md) with distinct local role and resolved player identities, and by [DR-040](040-outcome-authority-effect-reconciliation.md) with accepted-outcome evidence.
 
 The base trace types shall be `session.started`, `boss.input.received`, `judge.call.started`, `judge.call.finished`, `player.call.started`, `player.call.finished`, `fsm.transition`, `status.emitted`, `boss.input.settled`, and `session.disposed`.
 

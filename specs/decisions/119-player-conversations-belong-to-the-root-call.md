@@ -32,10 +32,9 @@ Releasing the last live or retained reference ends ownership [[playbook-captain-
 The root start and parent links identify the call tree, and adoption lineage links the resumed execution to its source.
 Player traces record the explicit resume selection, and portable replay keeps the fresh selection and strips token values [[playbook-runtime-37](../packages/playbook-runtime.md#playbook-runtime-37)] [[playbook-cli-75](../packages/playbook-cli.md#playbook-cli-75)].
 
-Provider hints stay private to one Captain session and its exact checkpoint.
+Provider hints stay private to one Captain session and its exact checkpoint [[session-storage-6](../packages/session-storage.md#session-storage-6)].
 A run adopted into a different Captain session carries its saved work and starts its provider conversations fresh.
-Hosts sharing a store upgrade together.
-They reopen the token-free checkpoint, accept a matching legacy Captain hint and drop unscoped legacy player hints, whose player IDs alone cannot establish a job even when a root is parked [[session-storage-6](../packages/session-storage.md#session-storage-6)] [[release-35](../packages/release.md#release-35)].
+Hosts sharing a store upgrade together [[release-35](../packages/release.md#release-35)].
 
 ## Consequences
 
@@ -43,4 +42,4 @@ A second DEV starts its players with the new request.
 Resuming the first DEV after other work recovers its usable conversations.
 Clearing one session-wide ledger on each start would lose a stopped job’s conversations.
 Reconstructing them from surviving frames would lose players used only by a returned child.
-An upgraded or transferred run whose hint is unavailable continues from its saved step, clarifications and effect evidence, with only the context those records preserve [[session-storage-8](../packages/session-storage.md#session-storage-8)].
+An upgraded or transferred run whose hint is unavailable continues from its saved step and clarifications, with only the context those records preserve [[session-storage-8](../packages/session-storage.md#session-storage-8)].

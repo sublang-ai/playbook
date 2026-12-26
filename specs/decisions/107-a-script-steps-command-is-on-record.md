@@ -7,13 +7,14 @@
 
 Accepted (2026-11-15).
 Amends [DR-106](106-a-script-step-records-its-output.md).
-Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
+Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
 - A host could show what a failed check printed but not the command that printed it, and the session Captain could tell the Boss neither [[1]].
 - This record extends DR-106 §3's event with the command and §4's Captain with the facts below; every other DR-106 decision stands.
-- DR-106 records what a script step printed, and the event names the step only by `stateId` and `sourceItem`.
+- DR-106 records what a script step printed for diagnosis, the output this record speaks of; a standard output the step keeps as a value is the workflow's ([DR-016](016-script-actors.md) §1).
+- DR-106's event names the step only by `stateId` and `sourceItem`.
 - A script's command may carry a placeholder the machine binds at run time ([DR-050](050-pull-request-delivery.md)), so a host reading the artifact's source finds the authored command, not the one that ran.
 - The session Captain closes a failed run from the terminal's authored description alone; asked which command ran and how it exited, it can only answer that its report holds neither.
 - The command is the playbook's own text with values the machine already retains bound in as data; the exit status is a number the runtime measured: neither is what a command printed.
@@ -38,10 +39,10 @@ It is the playbook's text for hosts and people, shown as inert text like the out
 
 - Where a root playbook ends at a failure terminal, and the last script step to complete in that Boss turn — the root's or a nested playbook's — exited nonzero, the shell adds one settlement fact after the completion fact.
 - The fact names the playbook the step belongs to by its command, the exit status, and the command as executed, quoted and bounded as the shell quotes every text it did not author.
-- The fact says that the command's output is on the session's record for the host and was not given to the Captain.
+- The fact says that the command's recorded output is on the session's record for the host and was not given to the Captain.
 - The fact names no state id, and it claims no cause: it states what ran and how it exited beside the terminal's authored meaning.
 - A later Boss question reads the fact as every settlement fact is read: from the Captain's remembered conversation, or from the outcome journal where that conversation was replaced.
-- The output still enters no judge or player call, and a routing decision only as a quote within a diagnosis; an investigation and a preparation read it ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
+- The recorded output still enters no judge or player call, and a routing decision only as a quote within a diagnosis; an investigation and a preparation read it ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 
 ## Consequences
 

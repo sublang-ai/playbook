@@ -32,7 +32,7 @@ The compiled default Captain runtime shall compose its `captain-output-adjudicat
 
 When an adjudication reply fails structural validation — no recoverable JSON object, a missing or undeclared `guard`, an undeclared field, or a missing or malformed required structural field — the compiled default Captain runtime shall issue exactly one corrective judge call that appends the rejection reason and the restated reply shape to the same prompt, then adjudicate the second reply.
 A second malformed reply shall keep the existing semantics: the control error latches and the machine parks in its recoverable `failed` state.
-The same single correction applies to the session Captain's interactive decision call ([DR-029](029-session-scoped-conversational-captain.md)), to the generic factory's direct-Captain adjudication, whose second structural error parks the step as a `judge-failed` failure ([DR-089](089-judge-replies-take-the-machines-shapes.md)), and to delegated-player adjudication, whose durable one-call budget lives in the host-owned write-ahead ledger ([DR-040](040-outcome-authority-effect-reconciliation.md)).
+The same single correction applies to the session Captain's interactive decision call ([DR-029](029-session-scoped-conversational-captain.md)), to the generic factory's direct-Captain adjudication, whose second structural error parks the step as a `judge-failed` failure ([DR-089](089-judge-replies-take-the-machines-shapes.md)), and to delegated-player adjudication ([DR-040](040-outcome-authority-effect-reconciliation.md)).
 A rejected or aborted judge transport call shall not trigger the corrective re-ask.
 Each judge call, initial or corrective, shall trace its own paired `judge.call.started` / `judge.call.finished` boundaries.
 

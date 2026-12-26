@@ -5,8 +5,9 @@
 
 ## Status
 
-Accepted (2026-12-14), revised (2026-12-14).
+Accepted (2026-12-14), revised (2026-12-25).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-063](063-failures-explain-themselves.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
+Amended by [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -16,15 +17,14 @@ Boss then saw a generic error with no useful account of what remained.
 
 ## Decision
 
-- For a governed outcome marked in a player completion arm's declared actions, check the fully reconciled result against the invocation's guards before acceptance or delivery.
-  In a live exchange, selecting no arm for that outcome is a validation error within the existing single durable judge correction.
+- For an outcome marked in a player completion arm's declared actions, check the complete result against the invocation's guards before acceptance or delivery.
+  Where a reply is judged, live or again when saved, selecting no arm for that outcome is a validation error within the existing single judge correction.
   A corrected reading may say that no outcome fits.
   A second invalid candidate is a judge failure.
-- The same guard decides admission on saved assessment, replay of an undelivered result and reconciliation that would deliver an outcome.
-  A refusal leaves the result parked without a corrective call.
+- The same guard decides admission on replay of an undelivered result.
+  A refusal leaves the result parked as a judge failure, without a corrective call.
   Returning to an existing checkpoint delivers no new outcome.
-- Guard selection proves no effect or acceptance.
-  Receipt checks, the executed transition's marker, the unresolved-effect fence and restoration retain their authority.
+- Guard selection proves no acceptance: the executed transition's marker does.
   Neither the player nor its external work is repeated to correct a judge reply.
 - When the innermost cause of a stop is `no-outcome` or `judge-failed`, tell Boss what stands, what could not be established and what to do next, including when the closing model is unavailable.
   A fixed explanation precedes the prose, separate from the marks of [DR-090](090-every-role-hears-the-boss.md).
@@ -32,7 +32,6 @@ Boss then saw a generic error with no useful account of what remained.
   Distinguish the player's report from the run's proof both immediately and in a later diagnosis.
   A refused candidate alone cannot establish a defect in the playbook.
   Keep delivery first and recommend closing eligible delivered work under [DR-117](117-close-a-delivered-run.md).
-  Ledger facts keep their existing attribution and reporting rules under [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
 ## Consequences
 

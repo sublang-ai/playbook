@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-05-21).
-Amended by [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-079](079-topology-selects-question-storage.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
+Amended by [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-032](032-explicit-roles-session-players.md), [DR-079](079-topology-selects-question-storage.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-119](119-player-conversations-belong-to-the-root-call.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
 ## Context
 
@@ -38,14 +38,13 @@ Where Source requires the reply retained, the generated FSM retains the exact ca
 A fresh directive may leave the wait through an artifact-declared interrupt or entry path and shall clear every pending question owned by the exited scalar state or parallel group.
 Every non-`needsBossReply` exit from a player state and every non-reply exit from a wait shall clear its pending reply context.
 No timeout shall expire a Boss question because a human pause has no workflow deadline.
-An effect-authorized question binds to one cumulative repository operation: only a checkpoint-identical authored continuation resumes it, and any other exit goes to unresolved reconciliation, while read-only question calls keep their `unchanged` predicate ([DR-040](040-outcome-authority-effect-reconciliation.md)).
 
 ### 4. Runtime and host boundary
 
 The runtime shall treat a Boss-reply wait as quiescent, drain its ordered emissions, return control to the host, and expose each pending question in its structured result and telemetry.
 On entering the wait, the runtime shall surface the full question as player-attributed Captain speech and a separate routing marker without truncating the question.
 The next Boss turn shall reach the active leaf runtime, and only the selected pending branch or scalar state shall resume.
-A Boss message that the Captain routes to an open call that asked nothing shall continue that call, wherever its repository check allows, as his answer continues a waiting one ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+A Boss message that the Captain routes to an open call that asked nothing shall continue that call as his answer continues a waiting one ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 
 ### 5. Player continuity
 
