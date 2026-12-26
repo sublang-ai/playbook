@@ -1,11 +1,7 @@
-import { type XStatePromptIdentity, type PlaybookPlayerInput, type XStatePlaybookRuntimeConstruction, type XStatePlaybookRuntimeFactory } from '@sublang/playbook/xstate-runtime';
+import { type XStatePromptIdentity, type PlaybookPlayerInput, type XStatePlaybookRuntimeFactory } from '@sublang/playbook/xstate-runtime';
 export type { PlayerResult, PlayerCallOptions, PlayerSessionStore, CaptainResult, CaptainCallOptions, JsonValue, NormalizedError, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookStateValue, PlaybookState, PlaybookPendingCall, PlaybookRunResult, PlaybookRuntime, PlaybookRuntimeFactory, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookPorts, PlaybookTraceEvent, PlaybookTraceType, PlaybookControlReceipt, PlaybookControlView, } from '@sublang/playbook/runtime';
 export interface PlaybookRuntimeOptions {
-    readonly "cwd"?: string;
 }
-export type PlaybookHostCapabilities = XStatePlaybookRuntimeConstruction<PlaybookRuntimeOptions, {
-    readonly authority: object;
-}>['hostCapabilities'];
 export declare function validateOptions(value: unknown): PlaybookRuntimeOptions;
 export declare const _internal: {
     composePlayerPrompt: (input: PlaybookPlayerInput, promptIdentity: XStatePromptIdentity, resuming?: boolean) => string;
@@ -13,5 +9,5 @@ export declare const _internal: {
     UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string>;
     VERBATIM_PAYLOAD_FIELDS: ReadonlySet<string>;
 };
-declare const createPlaybookRuntime: XStatePlaybookRuntimeFactory<XStatePlaybookRuntimeConstruction<PlaybookRuntimeOptions, PlaybookHostCapabilities>, 3>;
+declare const createPlaybookRuntime: XStatePlaybookRuntimeFactory<PlaybookRuntimeOptions, 4>;
 export default createPlaybookRuntime;

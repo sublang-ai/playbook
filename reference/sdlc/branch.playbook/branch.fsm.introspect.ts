@@ -120,10 +120,31 @@ export function enumerateAwaitBossReply(
   };
 }
 
-export function enumerateRootEvents(machine: typeof branchMachine): {
-  readonly startBranch: { readonly target: string };
-} {
-  const on = rawConfig(machine).states?.ready?.on ?? {};
-  const start = arms(on.START_BRANCH)[0];
-  return { startBranch: { target: targetName(start?.target) } };
+/** What each parked state takes a request with, and where it leads. */
+export function enumerateRequestEvents(
+  machine: typeof branchMachine,
+): Readonly<Record<string, { readonly event: string; readonly target: string }>> {
+  return Object.fromEntries(
+    Object.entries(rawConfig(machine).states ?? {}).flatMap(([stateId, state]) =>
+      Object.entries(state.on ?? {})
+        .filter(([event]) => event !== 'BOSS_REPLY')
+        .map(([event, value]) => [
+          stateId,
+          { event, target: targetName(arms(value)[0]?.target) },
+        ]),
+    ),
+  );
+}
+
+/**
+ * The state that cites `item`. A compile may name its states anew while the
+ * item numbers stay, so the suites tell calls apart by item.
+ */
+export function stateOf(machine: typeof branchMachine, item: string): string {
+  const found = [
+    ...enumeratePlayerStates(machine),
+    ...enumerateScriptStates(machine),
+  ].filter(({ sourceItem }) => sourceItem.toLowerCase() === item);
+  if (found.length !== 1) throw new Error(`${found.length} states cite ${item}`);
+  return found[0]!.stateId;
 }

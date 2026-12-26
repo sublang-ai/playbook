@@ -1,5 +1,4 @@
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
-import { type PlaybookHostCapabilities, type PlaybookRuntime } from './dev.playbook.js';
+import { type PlaybookRuntime } from './dev.playbook.js';
 export interface PlaybookSummaryPolicy {
     stateCountLabels: Readonly<Record<string, string>>;
     copyPasteGuardNames: readonly string[];
@@ -13,11 +12,11 @@ export interface DevPlaybookRegistryEntry {
     id: 'dev';
     command: 'dev';
     intent: string;
-    artifactSchema: 3;
+    artifactSchema: 4;
     runtimeProfile: {
         readonly kind: 'shared-factory';
         readonly compat: {
-            readonly artifactSchema: 3;
+            readonly artifactSchema: 4;
             readonly runtimeAbi: number;
         };
     };
@@ -25,10 +24,10 @@ export interface DevPlaybookRegistryEntry {
     concurrentRoleSets: readonly [];
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): DevOptions;
-    createRuntime(options: DevOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;
+    createRuntime(options: DevOptions): PlaybookRuntime;
 }
 export declare const devStateCountLabels: {
-    readonly planAnalysis: "planning round";
+    readonly planning: "planning round";
 };
 export declare const devCopyPasteGuardNames: readonly ["code", "decideThenCode", "codeViaPullRequest", "decideThenCodeViaPullRequest"];
 export declare function devSavedCountsLine(counts: {

@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import createPlaybookRuntime, {
-  type PlaybookHostCapabilities,
-  type PlaybookRuntime,
-} from './review.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import createPlaybookRuntime, { type PlaybookRuntime } from './review.playbook.js';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -22,34 +18,25 @@ export interface ReviewPlaybookRegistryEntry {
   id: 'review';
   command: 'review';
   intent: string;
-  artifactSchema: 3;
+  artifactSchema: 4;
   runtimeProfile: {
     readonly kind: 'shared-factory';
     readonly compat: {
-      readonly artifactSchema: 3;
+      readonly artifactSchema: 4;
       readonly runtimeAbi: number;
     };
   };
   requiredRoleIds: readonly ['coder', 'reviewer'];
   concurrentRoleSets: readonly [];
-  readonly repositoryEntry: Readonly<{
-    firstReview: 'existing-work';
-  }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): ReviewOptions;
-  // The linked module types live authority as opaque (link-materialization);
-  // the Captain entry binds its own construction capabilities here.
-  createRuntime(
-    options: ReviewOptions,
-    hostCapabilities: PlaybookHostConstructionCapabilities &
-      PlaybookHostCapabilities,
-  ): PlaybookRuntime;
+  createRuntime(options: ReviewOptions): PlaybookRuntime;
 }
 
 export const reviewStateCountLabels = {
   firstReview: 'review round',
-  reviewAfterFix: 'review round',
-  reviewAfterRejection: 'rebuttal',
+  fixReview: 'review round',
+  rebuttalReview: 'rebuttal',
 } as const;
 
 export const reviewCopyPasteGuardNames = [
@@ -113,23 +100,17 @@ export const reviewPlaybookRegistryEntry: ReviewPlaybookRegistryEntry = {
   command: 'review',
   intent:
     'assess committed changes against the requested intent, criteria, required checks and intended use',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
   }),
   requiredRoleIds: ['coder', 'reviewer'],
   concurrentRoleSets: [],
-  repositoryEntry: Object.freeze({
-    firstReview: 'existing-work',
-  }),
   summaryPolicy: reviewSummaryPolicy,
   validateOptions: validateReviewOptions,
-  createRuntime(options, hostCapabilities) {
-    return createPlaybookRuntime({
-      configuredOptions: options,
-      hostCapabilities,
-    });
+  createRuntime(options) {
+    return createPlaybookRuntime(options);
   },
 };
 

@@ -19,7 +19,7 @@ import {
 } from '../../branch/playbooks/branch/branch.playbook/branch.fsm.js';
 import {
   enumeratePlayerStates,
-  enumerateRootEvents,
+  enumerateRequestEvents,
   enumerateScriptStates,
 } from './branch.fsm.introspect.js';
 import branchRegistry from '../../branch/playbooks/branch/branch.playbook/branch.registry.js';
@@ -85,8 +85,8 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     expect(checkSourceGearsContract(source, gearsText)).toEqual([]);
   });
 
-  it('maps the naming call and all three script actions once in source order', () => {
-    expect(gears.map(({ id }) => id)).toEqual(['branch-1', 'branch-14', 'branch-15', 'branch-16']);
+  it('maps the naming call and all four script actions once in source order', () => {
+    expect(gears.map(({ id }) => id)).toEqual(['branch-20', 'branch-1', 'branch-14', 'branch-15', 'branch-16']);
     // Every other item is a requirement or test item: no prompt, no result
     // contract.
     for (const { id, body } of itemBodies) {
@@ -96,7 +96,7 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     }
     expect(
       enumeratePlayerStates(branchMachine).map(({ sourceItem }) => sourceItem),
-    ).toEqual(['BRANCH-1']);
+    ).toEqual(['branch-1']);
   });
 
   it('declares exactly the one Coder role with no alias', () => {
@@ -106,17 +106,17 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     expect(branchRegistry.requiredRoleIds).toEqual(['coder']);
     expect(branchRegistry.concurrentRoleSets).toEqual([]);
     expect(concurrentRoleSets).toEqual(branchRegistry.concurrentRoleSets);
-    expect(branchRegistry.artifactSchema).toBe(3);
+    expect(branchRegistry.artifactSchema).toBe(4);
     expect(branchRegistry.runtimeProfile).toEqual({
       kind: 'shared-factory',
-      compat: { artifactSchema: 3, runtimeAbi: 1 },
+      compat: { artifactSchema: 4, runtimeAbi: 1 },
     });
   });
 
   it('keeps the Coder prompt and result contract verbatim', () => {
     const playerStates = enumeratePlayerStates(branchMachine);
     expect(playerStates.map(({ stateId }) => stateId)).toEqual([
-      'createBranch',
+      'nameBranch',
     ]);
     for (const state of playerStates) {
       // A state cites its item ignoring ASCII letter case (DR-108 §4).
@@ -135,7 +135,7 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     expect([...verbatimFieldsFromGears(gearsText)]).toEqual(['coderOutput']);
   });
 
-  it('keeps the naming decision read-only and separates all three script actions', () => {
+  it('keeps the naming decision read-only and separates all four script actions', () => {
     const naming = byId.get('branch-1')!;
     expect(naming.results.map(({ guard }) => guard)).toEqual(['newBranch', 'continueBranch', 'refused']);
     expect(naming.prompt[0]).toBe('Name the delivery branch in a short, read-only reply.');
@@ -146,21 +146,19 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     expect(gearsText).not.toContain('## Optimizations');
     const scripts = enumerateScriptStates(branchMachine);
     expect(scripts.map(({ stateId, sourceItem }) => [stateId, sourceItem])).toEqual([
-      ['checkNewBranch', 'BRANCH-14'],
-      ['switchNewBranch', 'BRANCH-15'],
-      ['checkContinuation', 'BRANCH-16'],
+      ['readHead', 'branch-20'],
+      ['checkNewBranch', 'branch-14'],
+      ['createBranch', 'branch-15'],
+      ['verifyContinuation', 'branch-16'],
     ]);
     for (const script of scripts) {
       const item = gearsItemFor(gears, script.sourceItem)!;
       expect(item.script).toBe(true);
       expect(item.delegated).toBe(false);
-      expect(script.getInput({}).command).toBe(item.prompt.join('\n'));
-      const invalid = script.getInput({ ...CONTEXT, deliveryRemote: 'bad\0remote' });
-      expect(invalid.command).not.toContain('\0');
-      expect(invalid.command).toContain("''");
-      const quoted = script.getInput({ ...CONTEXT, deliveryRemote: "origin'<branch>" });
-      expect(quoted.command).toContain("'origin'\\''<branch>'");
       const input = script.getInput(CONTEXT);
+      // The runtime binds the values; the machine hands over the authored
+      // command and exactly the values it names.
+      expect(input.command).toBe(item.prompt.join('\n'));
       const bindings = {
         'branch': CONTEXT.branch,
         'base-revision': CONTEXT.baseRevision,
@@ -169,10 +167,11 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
         'delivery-repository': CONTEXT.deliveryRepository,
         'delivery-base': CONTEXT.deliveryBase,
       };
-      expect(input.command).toBe(Object.entries(bindings).reduce(
-        (command, [placeholder, value]) => command.replaceAll(`'<${placeholder}>'`, `'${value}'`),
-        item.prompt.join('\n'),
+      expect(input.values).toEqual(Object.fromEntries(
+        Object.entries(bindings).filter(([placeholder]) => input.command.includes(`'<${placeholder}>'`)),
       ));
+      expect(Object.keys(input.values)).toHaveLength({ 'branch-20': 0, 'branch-16': 5 }[item.id] ?? 6);
+      expect(input.keepStdout).toBe(item.id === 'branch-20' ? true : undefined);
       expect(input).not.toHaveProperty('prompt');
       expect(input).not.toHaveProperty('role');
       expect(input.result).not.toHaveProperty('needsBossReply');
@@ -182,66 +181,31 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     }
   });
 
-  it('requires the receipt-observed base revision before checking a new name', () => {
-    const branched = {
-      guard: 'newBranch',
-      issueNumber: '12',
-      deliveryRemote: 'origin',
-      deliveryRepository: 'github.com/acme/widgets',
-      deliveryBase: ':default',
-      branch: 'issue-12-fix-retry',
-      issueSummary: 'Issue #12 asks for backoff.',
-    };
-    expect(
-      guards.isNewBranch({ context: CONTEXT, event: done(branched) }, undefined),
-    ).toBe(false);
-    expect(
-      guards.isNewBranch(
-        { context: CONTEXT, event: done({ ...branched, baseRevision: '   ' }) },
-        undefined,
-      ),
-    ).toBe(false);
-    expect(
-      guards.isNewBranch(
-        {
-          context: CONTEXT,
-          event: done({ ...branched, baseRevision: CONTEXT.baseRevision }),
-        },
-        undefined,
-      ),
-    ).toBe(true);
-    expect(
-      guards.isRefused(
-        { context: CONTEXT, event: done({ guard: 'refused' }) },
-        undefined,
-      ),
-    ).toBe(false);
-  });
-
-  it('requires all retained script identities and receipt evidence on accepted naming outcomes', () => {
+  it('accepts a choice only with every value the checks need and the revision read at entry', () => {
     const fresh = {
-      guard: 'newBranch', branch: CONTEXT.branch, baseRevision: CONTEXT.baseRevision,
+      guard: 'newBranch', branch: CONTEXT.branch,
       issueSummary: CONTEXT.issueSummary, issueNumber: CONTEXT.issueNumber,
       deliveryRemote: CONTEXT.deliveryRemote, deliveryRepository: CONTEXT.deliveryRepository,
       deliveryBase: CONTEXT.deliveryBase,
     };
     for (const [guard, candidate] of [
-      ['isNewBranch', fresh],
-      ['isContinueBranch', {
-        guard: 'continueBranch', branch: CONTEXT.branch, baseRevision: CONTEXT.baseRevision,
+      ['newBranchChosen', fresh],
+      ['continuationChosen', {
+        guard: 'continueBranch', branch: CONTEXT.branch,
         issueSummary: CONTEXT.issueSummary, deliveryRemote: CONTEXT.deliveryRemote,
         deliveryRepository: CONTEXT.deliveryRepository, deliveryBase: CONTEXT.deliveryBase,
       }],
     ] as const) {
       expect(guards[guard]({ context: CONTEXT, event: done(candidate) }, undefined)).toBe(true);
-      for (const field of ['branch', 'baseRevision', 'issueSummary', 'deliveryRemote', 'deliveryRepository', 'deliveryBase']) {
+      expect(guards[guard]({ context: { ...CONTEXT, baseRevision: undefined }, event: done(candidate) }, undefined)).toBe(false);
+      for (const field of ['branch', 'issueSummary', 'deliveryRemote', 'deliveryRepository', 'deliveryBase']) {
         for (const missing of [undefined, '', '  ']) {
           expect(guards[guard]({ context: CONTEXT, event: done({ ...candidate, [field]: missing }) }, undefined), `${guard}: ${field}`).toBe(false);
         }
       }
     }
     const acceptsIssueNumber = (issueNumber: unknown) =>
-      guards.isNewBranch({ context: CONTEXT, event: done({ ...fresh, issueNumber }) }, undefined);
+      guards.newBranchChosen({ context: CONTEXT, event: done({ ...fresh, issueNumber }) }, undefined);
     for (const value of [0, 12, Number.MAX_SAFE_INTEGER, '0', '12', '000', '0012']) {
       expect(acceptsIssueNumber(value), JSON.stringify(value)).toBe(true);
     }
@@ -251,65 +215,23 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     ]) {
       expect(acceptsIssueNumber(value), JSON.stringify(value)).toBe(false);
     }
+    expect(guards.coderRefused({ context: CONTEXT, event: done({ guard: 'refused' }) }, undefined)).toBe(false);
   });
 
-  it('derives the terminal result from typed context only', () => {
-    const output = (
-      branchMachine as unknown as {
-        config: { output: (args: { context: BranchContext }) => unknown };
-      }
-    ).config.output;
-    expect(output({ context: { ...CONTEXT, completion: 'branched' } })).toEqual({
-      status: 'branched',
-      branch: 'issue-12-fix-retry',
-      baseRevision: '1111111111111111111111111111111111111111',
-      issueSummary: 'Issue #12 asks for exponential backoff with jitter.',
-    });
-    expect(
-      output({
-        context: {
-          callerInput: CONTEXT.callerInput,
-          coderOutput: 'The delivery remote points to a different GitHub repository.',
-          completion: 'refused',
-        },
-      }),
-    ).toEqual({
-      status: 'refused',
-      coderOutput: 'The delivery remote points to a different GitHub repository.',
-    });
-    // DR-045: completion without a receipt-observed base revision is guarded
-    // out; the output derivation refuses to fabricate one.
-    expect(() =>
-      output({
-        context: {
-          ...CONTEXT,
-          baseRevision: undefined,
-          completion: 'branched',
-        },
-      }),
-    ).toThrow(/without the exact branch name, base revision, and issue summary/);
-    expect(() => output({ context: { callerInput: 'Fix #12.' } })).toThrow(
-      /without a recorded completion/,
-    );
-  });
-
-  it('publishes a distinct truthful terminal and exact output for each exit', () => {
+  it('publishes a distinct truthful terminal for each exit', () => {
     expect(Object.entries(states).filter(([, state]) => state.type === 'final').map(([id]) => id).sort()).toEqual([
-      'branched', 'checkoutUnconfirmed', 'checksRefused', 'continued', 'refused',
+      'branched', 'checkoutUnconfirmed', 'continuationChecksFailed', 'continued', 'newBranchChecksFailed', 'refusedByCoder',
     ]);
-    expect(states.branched?.description).toMatch(/created.*checked out/i);
-    expect(states.continued?.description).toMatch(/continu|existing|attached/i);
-    expect(states.refused?.description).toMatch(/refus|no branch/i);
-    expect(states.checksRefused?.description).toMatch(/check|verif/i);
-    expect(states.checkoutUnconfirmed?.description).toMatch(/confirm/i);
-    expect(new Set(Object.values(states).filter(state => state.type === 'final').map(state => state.description)).size).toBe(5);
+    expect(states.branched?.description).toMatch(/created.*attached/i);
+    expect(states.continued?.description).toMatch(/continuation.*existing/i);
+    expect(states.refusedByCoder?.description).toMatch(/Coder refused/);
+    expect(states.newBranchChecksFailed?.description).toMatch(/new branch check failed/i);
+    expect(states.continuationChecksFailed?.description).toMatch(/continuation check failed/i);
+    expect(states.checkoutUnconfirmed?.description).toMatch(/unconfirmed/i);
+    expect(new Set(Object.values(states).filter(state => state.type === 'final').map(state => state.description)).size).toBe(6);
+    // Only a step that established a result publishes one.
     const output = branchMachine.config.output as (args: { context: BranchContext }) => unknown;
-    expect(output({ context: { ...CONTEXT, completion: 'continued' } })).toEqual({
-      status: 'continued', branch: CONTEXT.branch, baseRevision: CONTEXT.baseRevision, issueSummary: CONTEXT.issueSummary,
-    });
-    expect(output({ context: { ...CONTEXT, completion: 'checkoutUnconfirmed' } })).toEqual({
-      status: 'checkout-unconfirmed', branch: CONTEXT.branch,
-    });
+    expect(() => output({ context: CONTEXT })).toThrow(/without a terminal result/);
   });
 
   it('publishes stable descriptions and the correct runtime tags', () => {
@@ -319,8 +241,9 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     const terminalKinds: Readonly<Record<string, 'success' | 'failure'>> = {
       branched: 'success',
       continued: 'success',
-      refused: 'failure',
-      checksRefused: 'failure',
+      refusedByCoder: 'failure',
+      newBranchChecksFailed: 'failure',
+      continuationChecksFailed: 'failure',
       checkoutUnconfirmed: 'failure',
     };
     expect(
@@ -329,7 +252,7 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
         .map(([id]) => id)
         .sort(),
     ).toEqual(Object.keys(terminalKinds).sort());
-    expect(states.createBranch?.tags).toContain('playbook.busy');
+    expect(states.nameBranch?.tags).toContain('playbook.busy');
     for (const id of ['ready', 'awaitBossReply', 'failed']) {
       expect(states[id]?.tags).toContain('playbook.parked');
     }
@@ -356,8 +279,6 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
         },
       });
     }
-    expect(enumerateRootEvents(branchMachine).startBranch.target).toBe(
-      'createBranch',
-    );
+    expect(enumerateRequestEvents(branchMachine).ready).toEqual({ event: 'BOSS_INTENT', target: 'readHead' });
   });
 });

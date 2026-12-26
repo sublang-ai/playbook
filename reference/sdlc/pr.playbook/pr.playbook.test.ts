@@ -17,13 +17,10 @@ import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
 
 import type { PlaybookDeliveryMilestone } from '../../../src/runtime.js';
 import {
   assertJsonSafe,
-  assertPlaybookEffectLedger,
-  emptyPlaybookEffectLedger,
   PLAYER_FINISH_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 import createPlaybookRuntime, {
@@ -42,7 +39,7 @@ import prPlaybookRegistryEntry, {
   prStateCountLabels,
   validatePrOptions,
 } from '../../pr/playbooks/pr/pr.playbook/pr.registry.js';
-import { createRepositoryEffectCapabilities } from '../code.playbook/bin/repository-effects.js';
+import { stateOf } from '../code.playbook/test-support/machine-items.js';
 
 // Every test drives the real linked runtime against a fresh temporary Git
 // repository with a bare "origin" remote. Git uses that repository through
@@ -63,6 +60,15 @@ const OPENED = {
   deliveryBranch: BRANCH,
   mergePolicy: 'repository',
 } as const;
+const of = (item: string) => stateOf(prMachine, item);
+const OPENING = of('pr-1');
+const HEAD_READ = of('pr-129');
+const CHECK_WAIT = of('pr-2');
+const DIAGNOSIS = of('pr-40');
+const REPAIR = of('pr-3');
+const FIX_PUBLICATION = of('pr-4');
+const CONFIRMATION = of('pr-6');
+const LOCAL_UPDATE = of('pr-7');
 const CALLER_INPUT = [
   'Original request: fix #12 — the retry loop gives up after one attempt.',
   'Issue summary: retries must back off three times before failing.',
@@ -77,7 +83,11 @@ const ORIGINAL_IR = 'specs/intents/042-retry-with-backoff.md';
 const VERIFICATION_COMMAND = 'test -s retry.txt';
 const VERIFICATION_RESULT = `Verification: ${VERIFICATION_COMMAND} PASS`;
 
-const OPENING_ACCEPTED = 'PR opening reported and accepted';
+// A report is known by the pull request's address alone until a script confirms more.
+const OPENING_REPORTED: PlaybookDeliveryMilestone = {
+  key: 'pr/pr', meaning: 'PR opening reported and accepted', complete: false,
+  identifiers: [{ name: 'pullRequestUrl', value: PULL_REQUEST_URL }],
+};
 
 function prMilestone(publishedHead: string, meaning: string, complete: boolean): PlaybookDeliveryMilestone {
   return {
@@ -110,7 +120,7 @@ function merged(localDefaultUpdated = true) {
   };
 }
 
-type RepositoryEffect = 'publish' | 'unchanged' | 'commit' | 'worktree';
+type RepositoryEffect = 'publish' | 'unchanged';
 
 type PlayerFixture = PlayerResult & {
   readonly repositoryEffect?: RepositoryEffect;
@@ -305,82 +315,6 @@ async function initRepository(): Promise<{
   await git(repo, 'add', '--all');
   await git(repo, 'commit', '--quiet', '-m', 'Retry three times before failing');
   return { root, repo, remote };
-}
-
-function effectLedgerService() {
-  let ledger = emptyPlaybookEffectLedger();
-  return {
-    snapshot: () => ledger,
-    async writeAhead(_authority: unknown, commands: any[]) {
-      const boundaries = [...ledger.boundaries] as any[];
-      const logicalOperations = [...ledger.logicalOperations] as any[];
-      for (const command of commands) {
-        if (command.kind === 'start-boundaries') {
-          const attemptId = '10000000-0000-4000-8000-000000000001';
-          for (const seed of command.boundaries) {
-            boundaries.push({
-              sequence: boundaries.length + 1,
-              ...seed,
-              attemptId,
-              attemptNumber: 1,
-            });
-          }
-          continue;
-        }
-        if (command.kind === 'replace-boundaries') {
-          for (const replacement of command.replacements) {
-            const index = boundaries.findIndex(
-              (boundary) =>
-                boundary.boundaryId === replacement.expected.boundaryId,
-            );
-            if (
-              index < 0 ||
-              JSON.stringify(boundaries[index]) !==
-                JSON.stringify(replacement.expected)
-            ) {
-              throw new Error('PR test effect-ledger replacement is stale');
-            }
-            boundaries[index] = replacement.next;
-          }
-          continue;
-        }
-        if (command.kind === 'append-logical-operations') {
-          for (const operation of command.operations) {
-            logicalOperations.push({
-              sequence: logicalOperations.length + 1,
-              ...operation,
-            });
-          }
-          continue;
-        }
-        if (command.kind === 'replace-logical-operations') {
-          for (const replacement of command.replacements) {
-            const index = logicalOperations.findIndex(
-              (operation) =>
-                operation.operationId === replacement.expected.operationId,
-            );
-            if (
-              index < 0 ||
-              JSON.stringify(logicalOperations[index]) !==
-                JSON.stringify(replacement.expected)
-            ) {
-              throw new Error('PR test logical-operation replacement is stale');
-            }
-            logicalOperations[index] = replacement.next;
-          }
-          continue;
-        }
-        throw new Error(`unsupported PR test ledger command ${command.kind}`);
-      }
-      ledger = assertPlaybookEffectLedger({
-        ...ledger,
-        revision: ledger.revision + 1,
-        boundaries,
-        logicalOperations,
-      });
-      return ledger;
-    },
-  };
 }
 
 type MergeMethod = 'MERGE' | 'SQUASH' | 'REBASE';
@@ -751,7 +685,6 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
   process.env.GIT_SSH_VARIANT = 'simple';
   await git(repo, 'remote', 'set-url', 'origin', 'git@github.com:acme/widgets.git');
 
-  const ledgerService = effectLedgerService();
   const players = [...(fixtures.players ?? [])];
   const judges = [...(fixtures.judges ?? [])];
   const children = [...(fixtures.children ?? [])];
@@ -768,29 +701,14 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
   }> = [];
   const statuses: string[] = [];
   const telemetry: Array<{ topic: string; payload: unknown }> = [];
-  const applyRepositoryEffect = async (
-    effect: RepositoryEffect,
-  ): Promise<void> => {
-    if (effect === 'unchanged') return;
-    if (effect === 'publish') {
-      // What PR-1 asks of Coder: push the branch with its upstream set. That
-      // moves remote-tracking refs and branch configuration only.
-      await git(repo, 'push', '--quiet', '-u', 'origin', BRANCH);
-      return;
-    }
-    if (effect === 'worktree') {
-      await writeFile(join(repo, 'stray.txt'), 'changed\n', 'utf8');
-      return;
-    }
-    await git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'publication');
-  };
   const ports: PlaybookPorts = {
     async callPlayer(playerId, prompt, _signal, options) {
       playerCalls.push({ playerId, prompt, resume: options.resume });
       const fixture = players.shift();
       if (fixture === undefined) throw new Error('missing player fixture');
       const { repositoryEffect = 'publish', ...result } = fixture;
-      await applyRepositoryEffect(repositoryEffect);
+      // What PR asks of Coder first: push the branch with its upstream set.
+      if (repositoryEffect === 'publish') await git(repo, 'push', '--quiet', '-u', 'origin', BRANCH);
       return result;
     },
     async callCaptain() {
@@ -816,24 +734,6 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       telemetry.push(event);
     },
   };
-  const capabilities = await createRepositoryEffectCapabilities({
-    cwd: repo,
-    catalog: {
-      pr: {
-        id: 'pr',
-        artifactSchema: 3,
-        requiredRoleIds: ['coder'],
-        concurrentRoleSets: [],
-      },
-    },
-    sessionId: '20000000-0000-4000-8000-000000000001',
-    sessionLease: {
-      sessionId: '20000000-0000-4000-8000-000000000001',
-      ownerToken: '30000000-0000-4000-8000-000000000001',
-      assertOwner: async () => undefined,
-    },
-    createWriteAhead: () => ledgerService,
-  });
   return {
     repo,
     remote,
@@ -844,8 +744,6 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
     childRequests,
     statuses,
     telemetry,
-    effectLedger: ledgerService,
-    hostCapabilities: capabilities.pr,
     setChecks,
     setMergeAction,
     setMergeObservations,
@@ -863,11 +761,8 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
 
 type PrHarness = Awaited<ReturnType<typeof harness>>;
 
-function linkedRuntime(host: PrHarness): PlaybookRuntime {
-  return createPlaybookRuntime({
-    configuredOptions: { cwd: host.repo },
-    hostCapabilities: host.hostCapabilities,
-  });
+function linkedRuntime(): PlaybookRuntime {
+  return createPlaybookRuntime({});
 }
 
 function acceptedOutcomes(host: PrHarness): unknown[] {
@@ -879,17 +774,14 @@ function acceptedOutcomes(host: PrHarness): unknown[] {
 }
 
 // Which script ran and how it exited. The duration and output each event also
-// records (DR-106) are the shared factory's concern, verified there.
+// records (DR-106) are the shared factory's concern, verified there. The read
+// of HEAD that starts every delivery has its own cases.
 function scriptEvents(host: PrHarness): unknown[] {
   return host.telemetry
     .filter(({ topic }) => topic === 'playbook.script')
-    .map(({ payload }) => {
-      const { stateId, sourceItem, exitStatus } = payload as Record<
-        string,
-        unknown
-      >;
-      return { stateId, sourceItem, exitStatus };
-    });
+    .map(({ payload }) => payload as { sourceItem: string; exitStatus: number })
+    .filter(({ sourceItem }) => sourceItem !== 'pr-129')
+    .map(({ sourceItem, exitStatus }) => ({ sourceItem, exitStatus }));
 }
 
 // The gh log records `<pwd>\t<args>`; the commands each script ran, in order.
@@ -905,8 +797,9 @@ async function mergeSubmissions(host: PrHarness): Promise<string[]> {
   return (await ghCommands(host)).filter((command) => !command.startsWith('api graphql'));
 }
 
-function rootSession(ports: PlaybookPorts): PlaybookSession {
+function rootSession(host: PrHarness, ports: PlaybookPorts = host.ports): PlaybookSession {
   return {
+    cwd: host.repo,
     sessionId: '40000000-0000-4000-8000-000000000001',
     playbookId: 'pr',
     rootSessionId: '40000000-0000-4000-8000-000000000001',
@@ -927,7 +820,6 @@ const publishedCoder: PlayerFixture = {
 type Diagnosis = {
   guard: 'actionable' | 'waitAgain' | 'blocked';
   report: string;
-  effect?: RepositoryEffect;
 };
 
 const actionable = { guard: 'actionable', report: ACTIONABLE_REPORT } as const;
@@ -937,11 +829,11 @@ function diagnose(...diagnoses: Diagnosis[]): Pick<Fixtures, 'players' | 'judges
   return {
     players: [
       publishedCoder,
-      ...diagnoses.map(({ report, effect = 'unchanged' }, index): PlayerFixture => ({
+      ...diagnoses.map(({ report }, index): PlayerFixture => ({
         status: 'ok',
         finalText: report,
         resumeToken: `diagnosis-${index + 1}`,
-        repositoryEffect: effect,
+        repositoryEffect: 'unchanged',
       })),
     ],
     judges: [OPENED, ...diagnoses.map(({ guard }) => ({ guard }))],
@@ -1003,14 +895,14 @@ function remoteBranchHead(host: PrHarness) {
 
 async function interruptScript(
   host: PrHarness,
-  stateId: 'waitForChecks' | 'waitForFixChecks' | 'publishFix' | 'mergePullRequest',
+  stateId: string,
   { occurrence = 1, afterEffect = false, duringEffect }: {
     occurrence?: number;
     afterEffect?: boolean;
     duringEffect?: (signal: AbortSignal, runtime: PlaybookRuntime) => Promise<void>;
   } = {},
 ): Promise<PlaybookRuntimeSnapshot> {
-  const runtime = linkedRuntime(host);
+  const runtime = linkedRuntime();
   const controller = new AbortController();
   let saved: PlaybookRuntimeSnapshot | undefined;
   let interruptedStep: string | undefined;
@@ -1018,7 +910,7 @@ async function interruptScript(
     controller.abort();
     controller.signal.throwIfAborted();
   };
-  await runtime.init(rootSession({
+  await runtime.init(rootSession(host, {
     ...host.ports,
     async recordStep(step, position) {
       if (step.kind !== 'script' || step.stateId !== stateId) return;
@@ -1060,15 +952,14 @@ async function interruptScript(
 
 function terminalOf(result: Awaited<ReturnType<PlaybookRuntime['handleBossInput']>>, host: PrHarness) {
   expect(result.outcome).toBe('terminal');
-  assertWorkflowTerminal('pr', result);
   if (result.outcome !== 'terminal') throw new Error('expected a terminal result');
-  const stateId = result.terminal.stateId as keyof typeof prMachine.config.states;
-  expect(result.stateDescription).toBe(prMachine.config.states[stateId].description);
+  const { stateId } = result.terminal!;
+  expect(result.stateDescription).toBe(prMachine.config.states![stateId as keyof typeof prMachine.config.states]!.description);
   const meaning: Record<string, RegExp> = {
     notPublished: /publication.*refused|not published/i,
     checksFailed: /check(?:s| diagnosis).*(?:blocked|fail|stopped delivery)/i,
-    fixFailed: /CODE.*(?:fail|did not).*repair/i,
-    fixNotPublished: /repair.*not.*publish/i,
+    fixFailed: /code repair failed/i,
+    fixNotPublished: /fix was not published/i,
     mergeUnconfirmed: /merge.*not.*confirm/i,
     mergedLocalUpdated: /merged.*local.*default.*updated/i,
     mergedLocalNotUpdated: /merged.*local.*default.*not.*(?:updated|confirmed)/i,
@@ -1079,7 +970,7 @@ function terminalOf(result: Awaited<ReturnType<PlaybookRuntime['handleBossInput'
     const confirmations = host.telemetry
       .filter(({ topic }) => topic === 'playbook.script')
       .map(({ payload }) => payload as { stateId: string; command: string; exitStatus: number })
-      .filter(({ stateId }) => stateId === 'mergePullRequest');
+      .filter(({ stateId }) => stateId === CONFIRMATION);
     expect(confirmations).toHaveLength(1);
     expect(confirmations[0]).toMatchObject({ exitStatus: 1 });
     expect(confirmations[0]?.command).toContain("'confirm-only'");
@@ -1088,8 +979,8 @@ function terminalOf(result: Awaited<ReturnType<PlaybookRuntime['handleBossInput'
 }
 
 async function runDelivery(host: PrHarness, ports = host.ports) {
-  const runtime = linkedRuntime(host);
-  await runtime.init(rootSession(ports));
+  const runtime = linkedRuntime();
+  await runtime.init(rootSession(host, ports));
   try {
     return terminalOf(await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
@@ -1100,8 +991,8 @@ async function runDelivery(host: PrHarness, ports = host.ports) {
 }
 
 async function retryMerge(host: PrHarness, saved: PlaybookRuntimeSnapshot) {
-  const runtime = linkedRuntime(host);
-  await runtime.restore!(rootSession(host.ports), saved);
+  const runtime = linkedRuntime();
+  await runtime.restore!(rootSession(host), saved);
   try {
     const replay = await runtime.apply!({ actionId: 'retry:step', key: 'retry-merge', signal: new AbortController().signal });
     if (replay.disposition !== 'executed') throw new Error('expected a retried merge');
@@ -1112,11 +1003,11 @@ async function retryMerge(host: PrHarness, saved: PlaybookRuntimeSnapshot) {
 }
 
 async function runThroughCaller(host: PrHarness) {
-  const child = linkedRuntime(host);
+  const child = linkedRuntime();
   const caller = await createPrCaller(child, {
-    ...rootSession(host.ports),
+    ...rootSession(host),
     rootSessionId: '40000000-0000-4000-8000-000000000002',
-  }, host.hostCapabilities);
+  });
   try {
     const result = await caller.send(CALLER_INPUT, new AbortController().signal);
     const terminal = terminalOf(result.child, host);
@@ -1163,7 +1054,7 @@ async function openingIdentifierFixture(guard: OpeningArm, judges: unknown[]) {
 
 describe('linked PR runtime', () => {
   describe.each<OpeningArm>(['opened', 'reportedMerged'])('opening identifier (%s)', (guard) => {
-    const target = guard === 'opened' ? 'waitForChecks' : 'mergePullRequest';
+    const target = guard === 'opened' ? CHECK_WAIT : CONFIRMATION;
 
     async function assertAcceptedOpening(
       fixture: Awaited<ReturnType<typeof openingIdentifierFixture>>,
@@ -1171,27 +1062,20 @@ describe('linked PR runtime', () => {
       initialCandidate?: ReturnType<typeof openingCandidate>,
     ) {
       const { host, head, pushes, report } = fixture;
-      const runtime = linkedRuntime(host);
+      const runtime = linkedRuntime();
       let firstScriptPosition: PlaybookRuntimeSnapshot | undefined;
-      await runtime.init(rootSession({
+      await runtime.init(rootSession(host, {
         ...host.ports,
         async callJudge(prompt, signal) {
           if (host.judgePrompts.length === 1) {
-            // Guard admission and its durable correction happen before either
-            // script, with the original report and repository receipt intact.
+            // Guard admission and its correction happen before either script.
             expect(scriptEvents(host)).toEqual([]);
             expect(await host.ghLog()).toEqual([]);
-            expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({
-              semanticCandidate: initialCandidate,
-              finalText: report,
-              correctionBudget: { limit: 1, spent: true },
-              physicalReceipt: { classification: 'unchanged', after: { head } },
-            });
           }
           return host.ports.callJudge(prompt, signal);
         },
         async recordStep(step, position) {
-          if (step.kind === 'script' && step.result === undefined && firstScriptPosition === undefined) {
+          if (step.kind === 'script' && step.stateId !== HEAD_READ && step.result === undefined && firstScriptPosition === undefined) {
             expect(step.stateId).toBe(target);
             expect(position).toBeDefined();
             firstScriptPosition = JSON.parse(JSON.stringify(position));
@@ -1208,17 +1092,7 @@ describe('linked PR runtime', () => {
         });
         expect(host.judgePrompts).toHaveLength(initialCandidate === undefined ? 1 : 2);
         expect(host.playerCalls).toHaveLength(1);
-        const ledger = host.effectLedger.snapshot();
-        expect(ledger.boundaries).toHaveLength(1);
-        expect(ledger.logicalOperations).toEqual([]);
-        expect(ledger.boundaries[0]).toMatchObject({
-          semanticCandidate: candidate,
-          finalText: report,
-          correctionBudget: { limit: 1, spent: initialCandidate !== undefined },
-          physicalReceipt: { classification: 'unchanged', after: { head } },
-        });
         if (initialCandidate !== undefined) {
-          expect(ledger.boundaries[0]?.initialSemanticCandidate).toEqual(initialCandidate);
           expect(host.judgePrompts[1]).toContain(host.judgePrompts[0]!);
           expect(host.judgePrompts[1]).toContain(JSON.stringify(initialCandidate));
         }
@@ -1236,18 +1110,19 @@ describe('linked PR runtime', () => {
         expect(firstScriptPosition?.recoveryCheckpoint).toMatchObject({ stateId: target, machine: { context } });
         const commands = host.telemetry
           .filter(({ topic }) => topic === 'playbook.script')
-          .map(({ payload }) => payload as { stateId: string; command: string });
+          .map(({ payload }) => payload as { stateId: string; command: string })
+          .filter(({ stateId }) => stateId !== HEAD_READ);
         expect(commands[0]?.stateId).toBe(target);
         expect(commands[0]?.command).toMatch(/(?:^|[\s=])'108'(?:[\s;]|$)/);
         expect(commands[0]?.command).not.toContain("'00108'");
-        expect(acceptedOutcomes(host)).toEqual([{ source: 'openPullRequest', target, acceptedOutcome: guard }]);
+        expect(acceptedOutcomes(host)).toEqual([{ source: OPENING, target, acceptedOutcome: guard }]);
         expect(host.statuses).toContain(`→ ${guard}`);
         expect(scriptEvents(host)).toEqual(guard === 'opened'
           ? [
-              { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-              { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+              { sourceItem: 'pr-2', exitStatus: 0 },
+              { sourceItem: 'pr-6', exitStatus: 1 },
             ]
-          : [{ stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 }]);
+          : [{ sourceItem: 'pr-6', exitStatus: 1 }]);
         if (guard === 'reportedMerged') {
           expect(commands[0]?.command).toContain("'confirm-only'");
           expect((firstScriptPosition?.recoveryCheckpoint?.machine as { context?: Record<string, unknown> })?.context?.mergePolicy)
@@ -1281,9 +1156,9 @@ describe('linked PR runtime', () => {
     it.each(invalidNumbers)('parks two refused identifiers starting with %j before the malformed-output fallback', async (pullRequest) => {
       const refused = openingCandidate(guard, pullRequest);
       const second = openingCandidate(guard, pullRequest === '#108' ? 0 : '#108');
-      const { host, head, pushes, report } = await openingIdentifierFixture(guard, [refused, second]);
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
+      const { host, pushes } = await openingIdentifierFixture(guard, [refused, second]);
+      const runtime = linkedRuntime();
+      await runtime.init(rootSession(host));
       try {
         expect(await runtime.handleBossInput({ text: CALLER_INPUT, signal: new AbortController().signal }))
           .toMatchObject({
@@ -1292,11 +1167,6 @@ describe('linked PR runtime', () => {
           });
         expect(host.judgePrompts).toHaveLength(2);
         expect(host.playerCalls).toHaveLength(1);
-        expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({
-          initialSemanticCandidate: refused, semanticCandidate: second,
-          finalText: report, correctionBudget: { limit: 1, spent: true },
-          physicalReceipt: { classification: 'unchanged', after: { head } },
-        });
         expect(acceptedOutcomes(host)).toEqual([]);
         expect(host.statuses.filter((status) => status.startsWith('→ '))).toEqual([]);
         expect(scriptEvents(host)).toEqual([]);
@@ -1310,9 +1180,9 @@ describe('linked PR runtime', () => {
     it.each(['not-yet', 'none-can-fit'] as const)('parks a correction read as %s without running a delivery script', async (reading) => {
       const refused = openingCandidate(guard, '#108');
       const account = 'The report does not identify an admissible pull request number.';
-      const { host, head, pushes, report } = await openingIdentifierFixture(guard, [refused, { reading, account }]);
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
+      const { host, pushes } = await openingIdentifierFixture(guard, [refused, { reading, account }]);
+      const runtime = linkedRuntime();
+      await runtime.init(rootSession(host));
       try {
         expect(await runtime.handleBossInput({ text: CALLER_INPUT, signal: new AbortController().signal }))
           .toMatchObject({
@@ -1321,10 +1191,6 @@ describe('linked PR runtime', () => {
           });
         expect(host.judgePrompts).toHaveLength(2);
         expect(host.playerCalls).toHaveLength(1);
-        expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({
-          finalText: report, correctionBudget: { limit: 1, spent: true },
-          physicalReceipt: { classification: 'unchanged', after: { head } },
-        });
         expect(acceptedOutcomes(host)).toEqual([]);
         expect(scriptEvents(host)).toEqual([]);
         expect(await host.ghLog()).toEqual([]);
@@ -1351,8 +1217,8 @@ describe('linked PR runtime', () => {
     expect(await mergeSubmissions(host)).toEqual([]);
     expect(await host.pushLog()).toEqual(pushes);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 0 },
-      { stateId: 'updateLocalDefault', sourceItem: 'PR-7', exitStatus: 0 },
+      { sourceItem: 'pr-6', exitStatus: 0 },
+      { sourceItem: 'pr-7', exitStatus: 0 },
     ]);
   });
 
@@ -1366,41 +1232,40 @@ describe('linked PR runtime', () => {
     const main = await git(host.repo, 'rev-parse', 'main');
     await host.setMergeAction('acknowledge');
     await host.setMergeObservations({}, observation);
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
     try {
       const result = terminalOf(await runtime.handleBossInput({
         text: CALLER_INPUT, signal: new AbortController().signal,
       }), host);
       expect(result.output).toEqual(mergeUnconfirmed);
       // delivered-runs-6: a submitted mutation and a different merged head leave opening proof partial.
-      expect(runtime.describeDelivery!().record.milestones).toEqual([prMilestone(head, OPENING_ACCEPTED, false)]);
+      expect(runtime.describeDelivery!().record.milestones).toEqual([OPENING_REPORTED]);
     } finally {
       await runtime.dispose();
     }
     expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${head} MERGE`]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 0 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
     expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
   });
 
   it('labels only the publication round PR itself owns', () => {
-    expect(prStateCountLabels).toEqual({ openPullRequest: 'publication round' });
+    expect(prStateCountLabels).toEqual({ [OPENING]: 'publication round' });
     expect(prCopyPasteGuardNames).toEqual(['opened']);
   });
 
-  it('advertises the schema-3 local-role manifest', async () => {
-    const host = await harness();
+  it('advertises the schema-4 local-role manifest', () => {
     expect(prPlaybookRegistryEntry).toMatchObject({
       id: 'pr',
       command: 'pr',
-      artifactSchema: 3,
+      artifactSchema: 4,
       runtimeProfile: {
         kind: 'shared-factory',
-        compat: { artifactSchema: 3, runtimeAbi: 1 },
+        compat: { artifactSchema: 4, runtimeAbi: 1 },
       },
       requiredRoleIds: ['coder'],
       concurrentRoleSets: [],
@@ -1414,28 +1279,19 @@ describe('linked PR runtime', () => {
       'captain.options.playbooks.pr.options.cwd',
     );
     expect(() =>
-      createPlaybookRuntime({
-        configuredOptions: { extra: 1 },
-        hostCapabilities: host.hostCapabilities,
-      }),
+      createPlaybookRuntime({ extra: 1 } as never),
     ).toThrow('PR runtime options.extra is not declared');
-    expect(
-      prPlaybookRegistryEntry.createRuntime(
-        validatePrOptions({}),
-        host.hostCapabilities,
-      ),
-    ).toBeDefined();
   });
 
-  it('publishes under an unchanged receipt and delivers with a numeric Judge reply', async () => {
+  it('publishes once and delivers with a numeric Judge reply', async () => {
     const opened = { ...OPENED, pullRequest: 12 };
     const host = await harness({
       players: [publishedCoder],
       judges: [opened],
     });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -1445,7 +1301,7 @@ describe('linked PR runtime', () => {
       host,
     );
 
-    expect(result.stateDescription).toBe(prMachine.config.states.mergedLocalUpdated.description);
+    expect(result.stateDescription).toBe(prMachine.config.states!.mergedLocalUpdated.description);
     expect(result.output).toEqual(merged());
     // The port receives the canonical local role id; the host binding maps
     // it to the stable `dev.coder` player. The whole caller input is quoted.
@@ -1457,46 +1313,37 @@ describe('linked PR runtime', () => {
       `> Original request: ${CALLER_INPUT.replaceAll('\n', '\n> ')}`,
     );
     expect(host.playerCalls[0]?.prompt).toContain('never force-push.');
-    // The judge retains exact delivery identities and policy. The receipt owns the head.
+    // The judge reads the exact delivery identities and policy. PR reads the head itself.
     expect(host.judgePrompts).toHaveLength(1);
     for (const field of Object.keys(opened).filter((key) => key !== 'guard')) {
       expect(host.judgePrompts[0]).toContain(field);
     }
-    expect(host.judgePrompts[0]).toContain('`publishedHead` (effect-owned)');
+    expect(host.judgePrompts[0]).not.toContain('publishedHead');
     expect(host.childRequests).toEqual([]);
 
-    // Pushing the branch changed neither HEAD nor the worktree projection:
-    // the one governed boundary proves `unchanged`, and the scripts hold none.
-    const ledger = host.effectLedger.snapshot();
-    expect(ledger.boundaries).toHaveLength(1);
-    expect(ledger.boundaries[0]).toMatchObject({
-      correctionBudget: { limit: 1, spent: false },
-      physicalReceipt: { classification: 'unchanged', after: { head: branchHead } },
-    });
-    expect(ledger.boundaries[0]?.semanticCandidate).toEqual(opened);
-    expect(ledger.logicalOperations).toEqual([]);
     expect(host.statuses).toContain('→ opened');
     expect(acceptedOutcomes(host)).toEqual([
       {
-        source: 'openPullRequest',
-        target: 'waitForChecks',
+        source: OPENING,
+        target: CHECK_WAIT,
         acceptedOutcome: 'opened',
       },
     ]);
 
-    // The three mechanical steps ran as scripts: one status line and one
+    // The four mechanical steps ran as scripts: one status line and one
     // telemetry event each, no agent call, no adjudication.
     expect(
       host.statuses.filter((line) => line.startsWith('Executed script')),
     ).toEqual([
-      'Executed script for waitForChecks (exit 0).',
-      'Executed script for mergePullRequest (exit 0).',
-      'Executed script for updateLocalDefault (exit 0).',
+      `Executed script for ${HEAD_READ} (exit 0).`,
+      `Executed script for ${CHECK_WAIT} (exit 0).`,
+      `Executed script for ${CONFIRMATION} (exit 0).`,
+      `Executed script for ${LOCAL_UPDATE} (exit 0).`,
     ]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 0 },
-      { stateId: 'updateLocalDefault', sourceItem: 'PR-7', exitStatus: 0 },
+      { sourceItem: 'pr-2', exitStatus: 0 },
+      { sourceItem: 'pr-6', exitStatus: 0 },
+      { sourceItem: 'pr-7', exitStatus: 0 },
     ]);
     expect(await ghCommands(host)).toEqual([
       'api graphql',
@@ -1517,20 +1364,17 @@ describe('linked PR runtime', () => {
     expect(await remoteBranchHead(host)).toBe(branchHead);
     const view = runtime.describe!();
     expect(view.state.stateId).toBe('mergedLocalUpdated');
-    expect(view.stateDescription).toBe(prMachine.config.states.mergedLocalUpdated.description);
+    expect(view.stateDescription).toBe(prMachine.config.states!.mergedLocalUpdated.description);
     await runtime.dispose();
   });
 
-  it('runs its scripts in the host authority working directory when created through the registry', async () => {
+  it('runs its scripts in the session working directory when created through the registry', async () => {
     const host = await harness({
       players: [publishedCoder],
       judges: [OPENED],
     });
-    const runtime = prPlaybookRegistryEntry.createRuntime(
-      validatePrOptions(undefined),
-      host.hostCapabilities,
-    );
-    await runtime.init(rootSession(host.ports));
+    const runtime = prPlaybookRegistryEntry.createRuntime(validatePrOptions(undefined));
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -1558,8 +1402,8 @@ describe('linked PR runtime', () => {
     await writeFile(join(host.repo, 'retry.txt'), 'unstaged change\n');
     await writeFile(join(host.repo, '.ide-notes'), 'untracked work\n');
     const before = await git(host.repo, 'status', '--porcelain');
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -1570,12 +1414,11 @@ describe('linked PR runtime', () => {
     );
 
     expect(result.stateDescription).toBe(
-      prMachine.config.states.mergedLocalNotUpdated.description,
+      prMachine.config.states!.mergedLocalNotUpdated.description,
     );
     expect(result.output).toEqual(merged(false));
     expect(scriptEvents(host).at(-1)).toMatchObject({
-      stateId: 'updateLocalDefault',
-      sourceItem: 'PR-7',
+      sourceItem: 'pr-7',
     });
     expect((scriptEvents(host).at(-1) as { exitStatus: number }).exitStatus).not.toBe(0);
     expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
@@ -1596,8 +1439,8 @@ describe('linked PR runtime', () => {
     });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setChecks({ rollup: null });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -1622,8 +1465,8 @@ describe('linked PR runtime', () => {
     const host = await harness({ players: [publishedCoder], judges: [OPENED] });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setChecks({ rollup: 'PENDING' }, { rollup: 'SUCCESS' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
@@ -1649,8 +1492,8 @@ describe('linked PR runtime', () => {
       ...diagnose(blocked),
     });
     await host.setChecks(observation);
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
@@ -1659,8 +1502,8 @@ describe('linked PR runtime', () => {
     expect(terminalOf(result, host).output).toEqual(checksFailed(BLOCKED_REPORT));
     expect(host.childRequests).toEqual([]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await ghCommands(host)).toEqual(['api graphql', 'api graphql (merge observation)']);
     expect(await host.sleepLog()).toEqual([]);
@@ -1673,8 +1516,8 @@ describe('linked PR runtime', () => {
     });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setChecks({ rollup, requiredCheck, ...(rollup ? { checks: [{ name: 'early', isRequired: false }] } : {}) });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
@@ -1683,8 +1526,8 @@ describe('linked PR runtime', () => {
     expect(terminalOf(result, host).output).toEqual(checksFailed(BLOCKED_REPORT));
     expect(host.childRequests).toEqual([]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await ghCommands(host)).toEqual([...Array.from({ length: 6 }, () => 'api graphql'), 'api graphql (merge observation)']);
     expect(await host.waitLog()).toEqual([
@@ -1700,8 +1543,8 @@ describe('linked PR runtime', () => {
       { requiredCheck: 'branch protection', checks: [{ name: 'early', isRequired: false }] },
       { requiredCheck: 'ruleset', integrationId: 17, checks: [{ context: 'ci', creator: { __typename: 'Bot', login: 'ci' }, isRequired: true }] },
     );
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
@@ -1744,15 +1587,15 @@ describe('linked PR runtime', () => {
       checkCount: 101,
       after: 'checksAfter=next-checks',
     });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
     });
 
     expect(result).toMatchObject(expectedOutcome);
-    expect(scriptEvents(host)[0]).toEqual({ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus });
+    expect(scriptEvents(host)[0]).toEqual({ sourceItem: 'pr-2', exitStatus });
     expect(await host.waitLog()).toEqual([`poll ${branchHead}`, `poll ${branchHead} checksAfter=next-checks`]);
     await runtime.dispose();
   });
@@ -1768,8 +1611,8 @@ describe('linked PR runtime', () => {
       requiredCheck: 'ruleset' as const,
       after: 'rulesAfter=next-rules',
     }]).flat());
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
@@ -1778,8 +1621,8 @@ describe('linked PR runtime', () => {
     expect(terminalOf(result, host).output).toEqual(checksFailed(BLOCKED_REPORT));
     expect(host.childRequests).toEqual([]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await host.waitLog()).toEqual([
       ...Array.from({ length: 6 }, (_, index) => [
@@ -1803,8 +1646,8 @@ describe('linked PR runtime', () => {
       ],
       judges: [{ guard: 'notPublished' }],
     });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -1815,7 +1658,7 @@ describe('linked PR runtime', () => {
     );
 
     expect(result.stateDescription).toBe(
-      prMachine.config.states.notPublished.description,
+      prMachine.config.states!.notPublished.description,
     );
     expect(result.output).toEqual({
       status: 'not-merged',
@@ -1826,7 +1669,7 @@ describe('linked PR runtime', () => {
     expect(host.statuses).toContain('→ notPublished');
     expect(acceptedOutcomes(host)).toEqual([
       {
-        source: 'openPullRequest',
+        source: OPENING,
         target: 'notPublished',
         acceptedOutcome: 'notPublished',
       },
@@ -1838,47 +1681,6 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  // Under PR's all-`unchanged` authority, any repository delta during the
-  // publication call — a commit or a bare worktree edit alike — is change the
-  // declared disposition cannot own, so it classifies as foreign and no
-  // mechanical step runs on an unproven publication.
-  it.each([
-    ['commit', 'concurrent-or-foreign-change'],
-    ['worktree', 'concurrent-or-foreign-change'],
-  ] as const)(
-    'parks a publication that mutates the repository (%s) as unresolved',
-    async (repositoryEffect, classification) => {
-      const host = await harness({
-        players: [{ ...publishedCoder, repositoryEffect }],
-        judges: [OPENED],
-      });
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
-
-      const result = await runtime.handleBossInput({
-        text: CALLER_INPUT,
-        signal: new AbortController().signal,
-      });
-
-      expect(result).toMatchObject({
-        outcome: 'failed',
-        state: { stateId: 'failed' },
-      });
-      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-        ...(repositoryEffect === 'worktree' ? ['retry:restored-step'] : []),
-        'reconcile:unresolved-effect',
-        'abandon:unresolved-effect',
-      ]);
-      expect(
-        host.effectLedger.snapshot().boundaries[0]?.physicalReceipt,
-      ).toMatchObject({ classification });
-      expect(host.statuses).not.toContain('→ opened');
-      expect(await host.ghLog()).toEqual([]);
-      expect(scriptEvents(host)).toEqual([]);
-      await runtime.dispose();
-    },
-  );
-
   it.each([
     { ...OPENED, pullRequestRepository: undefined },
     { ...OPENED, publishedHead: 'f'.repeat(40) },
@@ -1887,8 +1689,8 @@ describe('linked PR runtime', () => {
       players: [publishedCoder],
       judges: [candidate, OPENED],
     });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -1905,7 +1707,6 @@ describe('linked PR runtime', () => {
     });
     expect(host.judgePrompts).toHaveLength(2);
     expect(host.playerCalls).toHaveLength(1);
-    expect(host.effectLedger.snapshot().boundaries[0]?.semanticCandidate).toEqual(OPENED);
     await runtime.dispose();
   });
 
@@ -1914,8 +1715,8 @@ describe('linked PR runtime', () => {
       players: [publishedCoder],
       judges: [{ ...OPENED, mergePolicy: 'fast-forward' }],
     });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = await runtime.handleBossInput({
       text: CALLER_INPUT,
@@ -1942,8 +1743,8 @@ describe('linked PR runtime', () => {
       ],
       judges: [{ guard: 'needsBossReply' }, { type: 'BOSS_REPLY' }, OPENED],
     });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const parked = await runtime.handleBossInput({
       text: CALLER_INPUT,
@@ -1951,9 +1752,6 @@ describe('linked PR runtime', () => {
     });
     expect(parked.outcome).toBe('quiescent');
     expect(parked.state.stateId).toBe('awaitBossReply');
-    // The Coder question is governed `unchanged`, not `deferred`: no
-    // checkpoint-bound logical operation opens for it.
-    expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
     expect(await host.ghLog()).toEqual([]);
 
     const result = terminalOf(
@@ -1975,17 +1773,16 @@ describe('linked PR runtime', () => {
     expect(prompt.split(CALLER_INPUT.split('\n')[0]!)).toHaveLength(2);
     expect(acceptedOutcomes(host)).toEqual([
       {
-        source: 'openPullRequest',
+        source: OPENING,
         target: 'awaitBossReply',
         acceptedOutcome: 'needsBossReply',
       },
       {
-        source: 'openPullRequest',
-        target: 'waitForChecks',
+        source: OPENING,
+        target: CHECK_WAIT,
         acceptedOutcome: 'opened',
       },
     ]);
-    expect(host.effectLedger.snapshot().boundaries).toHaveLength(2);
     await runtime.dispose();
   });
 
@@ -2041,9 +1838,9 @@ describe('linked PR runtime', () => {
     ].join('\n');
     await host.setChecks(...Array<CheckObservation>(6).fill('network failure'), { rollup: 'FAILURE', checks: [{ name: 'retry-integration', isRequired: true }] });
 
-    const runtime = linkedRuntime(host);
+    const runtime = linkedRuntime();
     const deliveryAtScriptStart: Array<[string, readonly PlaybookDeliveryMilestone[]]> = [];
-    await runtime.init(rootSession({
+    await runtime.init(rootSession(host, {
       ...host.ports,
       async recordStep(step) {
         if (step.kind === 'script' && step.result === undefined) {
@@ -2055,7 +1852,7 @@ describe('linked PR runtime', () => {
       text: input, signal: new AbortController().signal,
     }), host);
 
-    expect(result.stateDescription).toBe(prMachine.config.states.mergedLocalUpdated.description);
+    expect(result.stateDescription).toBe(prMachine.config.states!.mergedLocalUpdated.description);
     expect(result.output).toEqual({
       status: 'merged',
       pullRequest: '12',
@@ -2063,20 +1860,21 @@ describe('linked PR runtime', () => {
       localDefaultUpdated: true,
     });
     // delivered-runs-6: each accepted arm replaces the proof before its next script starts.
-    const opened = [prMilestone(originalHead, OPENING_ACCEPTED, false)];
+    const opened = [OPENING_REPORTED];
     const firstRepair = [prMilestone(firstReviewedHead, 'Repaired PR head confirmed', false)];
     const secondRepair = [prMilestone(secondReviewedHead, 'Repaired PR head confirmed', false)];
     const confirmedMerge = [prMilestone(secondReviewedHead, 'Pull request merged', true)];
     expect(deliveryAtScriptStart).toEqual([
-      ['waitForChecks', opened],
-      ['waitForChecks', opened],
-      ['publishFix', opened],
-      ['waitForFixChecks', firstRepair],
-      ['waitForChecks', firstRepair],
-      ['publishFix', firstRepair],
-      ['waitForFixChecks', secondRepair],
-      ['mergePullRequest', secondRepair],
-      ['updateLocalDefault', confirmedMerge],
+      [HEAD_READ, []],
+      [CHECK_WAIT, opened],
+      [CHECK_WAIT, opened],
+      [FIX_PUBLICATION, opened],
+      [CHECK_WAIT, firstRepair],
+      [CHECK_WAIT, firstRepair],
+      [FIX_PUBLICATION, firstRepair],
+      [CHECK_WAIT, secondRepair],
+      [CONFIRMATION, secondRepair],
+      [LOCAL_UPDATE, confirmedMerge],
     ]);
     expect(runtime.describeDelivery!().record.milestones).toEqual(confirmedMerge);
     expect(host.playerCalls).toHaveLength(5);
@@ -2106,27 +1904,22 @@ describe('linked PR runtime', () => {
     }
     expect(host.statuses).toEqual(expect.arrayContaining(['→ opened', '→ waitAgain', '→ actionable']));
     expect(acceptedOutcomes(host)).toEqual([
-      { source: 'openPullRequest', target: 'waitForChecks', acceptedOutcome: 'opened' },
-      { source: 'diagnoseChecks', target: 'waitForChecks', acceptedOutcome: 'waitAgain' },
-      { source: 'diagnoseChecks', target: 'fixChecks', acceptedOutcome: 'actionable' },
-      { source: 'diagnoseChecks', target: 'waitForChecks', acceptedOutcome: 'waitAgain' },
-      { source: 'diagnoseChecks', target: 'fixChecks', acceptedOutcome: 'actionable' },
+      { source: OPENING, target: CHECK_WAIT, acceptedOutcome: 'opened' },
+      { source: DIAGNOSIS, target: CHECK_WAIT, acceptedOutcome: 'waitAgain' },
+      { source: DIAGNOSIS, target: REPAIR, acceptedOutcome: 'actionable' },
+      { source: DIAGNOSIS, target: CHECK_WAIT, acceptedOutcome: 'waitAgain' },
+      { source: DIAGNOSIS, target: REPAIR, acceptedOutcome: 'actionable' },
     ]);
-    expect(host.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt)).toEqual(
-      [originalHead, originalHead, originalHead, firstReviewedHead, firstReviewedHead].map((head) =>
-        expect.objectContaining({ classification: 'unchanged', after: expect.objectContaining({ head }) }),
-      ),
-    );
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 0 },
-      { stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 1 },
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 0 },
-      { stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 0 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 0 },
-      { stateId: 'updateLocalDefault', sourceItem: 'PR-7', exitStatus: 0 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-4', exitStatus: 0 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-4', exitStatus: 0 },
+      { sourceItem: 'pr-2', exitStatus: 0 },
+      { sourceItem: 'pr-6', exitStatus: 0 },
+      { sourceItem: 'pr-7', exitStatus: 0 },
     ]);
     expect(firstReviewedHead).not.toBe(firstCodeCommit);
     expect(await host.waitLog()).toEqual(
@@ -2149,8 +1942,8 @@ describe('linked PR runtime', () => {
       children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
     });
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const suspended = await runtime.handleBossInput({
       text: CALLER_INPUT,
@@ -2176,7 +1969,6 @@ describe('linked PR runtime', () => {
     });
 
     expect(resumed.outcome).toBe('terminal');
-    assertWorkflowTerminal('pr', resumed);
     expect(resumed.outcome === 'terminal' ? resumed.output : undefined).toEqual({
       status: 'merged',
       pullRequest: '12',
@@ -2204,8 +1996,8 @@ describe('linked PR runtime', () => {
     });
     await host.setChecks({ rollup: 'FAILURE' });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -2216,7 +2008,7 @@ describe('linked PR runtime', () => {
     );
 
     expect(result.stateDescription).toBe(
-      prMachine.config.states.fixFailed.description,
+      prMachine.config.states!.fixFailed.description,
     );
     expect(result.output).toEqual({
       status: 'not-merged',
@@ -2266,8 +2058,8 @@ describe('linked PR runtime', () => {
       ],
     });
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -2285,8 +2077,8 @@ describe('linked PR runtime', () => {
       childResult: { playbookId: 'code', status: 'ok', output: insufficient },
     });
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     await runtime.dispose();
   });
@@ -2301,8 +2093,8 @@ describe('linked PR runtime', () => {
       children: [settledCode(1, insufficient)],
     });
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -2352,8 +2144,8 @@ describe('linked PR runtime', () => {
       });
       const originalHead = await git(host.repo, 'rev-parse', 'HEAD');
       await host.setChecks({ rollup: 'FAILURE' });
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
+      const runtime = linkedRuntime();
+      await runtime.init(rootSession(host));
       try {
         const result = terminalOf(await runtime.handleBossInput({
           text: CALLER_INPUT, signal: new AbortController().signal,
@@ -2370,11 +2162,11 @@ describe('linked PR runtime', () => {
         expect(await host.waitLog()).toEqual([`poll ${originalHead}`]);
         expect(await mergeSubmissions(host)).toEqual([]);
         expect(scriptEvents(host)).toEqual([
-          { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-          { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+          { sourceItem: 'pr-2', exitStatus: 1 },
+          { sourceItem: 'pr-6', exitStatus: 1 },
         ]);
         expect(runtime.describeDelivery!().record.milestones).toEqual([
-          prMilestone(originalHead, OPENING_ACCEPTED, false),
+          OPENING_REPORTED,
         ]);
       } finally {
         await runtime.dispose();
@@ -2395,8 +2187,8 @@ describe('linked PR runtime', () => {
     });
     const priorHead = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -2407,7 +2199,7 @@ describe('linked PR runtime', () => {
     );
 
     expect(result.stateDescription).toBe(
-      prMachine.config.states.fixNotPublished.description,
+      prMachine.config.states!.fixNotPublished.description,
     );
     expect(result.output).toEqual({
       status: 'not-merged',
@@ -2416,9 +2208,9 @@ describe('linked PR runtime', () => {
       pullRequestUrl: PULL_REQUEST_URL,
     });
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-4', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await host.pushLog()).toHaveLength(2);
     expect(await remoteBranchHead(host)).toBe(priorHead);
@@ -2442,8 +2234,8 @@ describe('linked PR runtime', () => {
     });
     const publishedHead = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -2460,7 +2252,7 @@ describe('linked PR runtime', () => {
       pullRequestUrl: PULL_REQUEST_URL,
     });
     // delivered-runs-6: a pushed candidate without GitHub confirmation leaves the prior proof intact.
-    expect(runtime.describeDelivery!().record.milestones).toEqual([prMilestone(publishedHead, OPENING_ACCEPTED, false)]);
+    expect(runtime.describeDelivery!().record.milestones).toEqual([OPENING_REPORTED]);
     const commands = await ghCommands(host);
     // The initial pin check precedes twelve confirmation queries.
     expect(commands.filter((command) => command === 'api graphql (publication)')).toHaveLength(13);
@@ -2493,8 +2285,8 @@ describe('linked PR runtime', () => {
     });
     priorHead = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -2509,13 +2301,13 @@ describe('linked PR runtime', () => {
     expect(host.playerCalls[2]?.prompt).toContain(ACTIONABLE_REPORT);
     expect(host.playerCalls[2]?.prompt).toContain(fixHead);
     expect(acceptedOutcomes(host).at(-1)).toEqual({
-      source: 'diagnoseChecks', target: 'mergePullRequest', acceptedOutcome: 'blocked',
+      source: DIAGNOSIS, target: CONFIRMATION, acceptedOutcome: 'blocked',
     });
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 0 },
-      { stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-4', exitStatus: 0 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await host.waitLog()).toEqual([`poll ${priorHead}`, `poll ${fixHead}`]);
     expect(await mergeSubmissions(host)).toEqual([]);
@@ -2531,16 +2323,16 @@ describe('linked PR runtime', () => {
     ));
     await host.setChecks('network failure');
     const head = await git(host.repo, 'rev-parse', 'HEAD');
-    const saved = await interruptScript(host, 'waitForChecks', { occurrence: 2 });
+    const saved = await interruptScript(host, CHECK_WAIT, { occurrence: 2 });
     expect(saved.recoveryCheckpoint?.machine).toMatchObject({ context: { publishedHead: head, waitedHead: head } });
     const pushes = await host.pushLog();
     const failedWait = [`poll ${head}`, ...Array.from({ length: 5 }, () => ['sleep 5', `poll ${head}`]).flat()];
     expect(await host.waitLog()).toEqual(failedWait);
 
-    const runtime = linkedRuntime(host);
-    await runtime.restore!(rootSession(host.ports), saved);
+    const runtime = linkedRuntime();
+    await runtime.restore!(rootSession(host), saved);
     try {
-      expect(runtime.describe!().actions).toContainEqual(expect.objectContaining({ id: 'retry:step', standing: 'ready' }));
+      expect(runtime.describe!().actions).toContainEqual(expect.objectContaining({ id: 'retry:step' }));
       const receipt = await runtime.apply!({
         actionId: 'retry:step', key: 'resume-wait', signal: new AbortController().signal,
       });
@@ -2553,7 +2345,7 @@ describe('linked PR runtime', () => {
       expect(await mergeSubmissions(host)).toEqual([]);
       expect(await host.pushLog()).toEqual(pushes);
       expect(acceptedOutcomes(host).at(-1)).toEqual({
-        source: 'diagnoseChecks', target: 'mergePullRequest', acceptedOutcome: 'waitAgain',
+        source: DIAGNOSIS, target: CONFIRMATION, acceptedOutcome: 'waitAgain',
       });
       expect(await readFile(join(host.control, 'pr.state'), 'utf8')).toBe('OPEN\n');
     } finally {
@@ -2575,7 +2367,7 @@ describe('linked PR runtime', () => {
       await host.setChecks({ rollup: 'FAILURE' });
       const priorHead = await git(host.repo, 'rev-parse', 'HEAD');
       const afterEffect = scenario === 'confirmed candidate' || scenario === 'lagging PR head';
-      const saved = await interruptScript(host, 'publishFix', { afterEffect });
+      const saved = await interruptScript(host, FIX_PUBLICATION, { afterEffect });
       expect(await remoteBranchHead(host)).toBe(afterEffect ? candidate : priorHead);
       expect(saved.recoveryCheckpoint?.machine).toMatchObject({
         context: { publishedHead: priorHead, reviewedFixHead: candidate },
@@ -2591,12 +2383,12 @@ describe('linked PR runtime', () => {
       const pushesBeforeRetry = (await host.pushLog()).length;
       const queriesBeforeRetry = (await ghCommands(host)).filter((command) => command === 'api graphql (publication)').length;
       const controller = new AbortController();
-      const runtime = linkedRuntime(host);
+      const runtime = linkedRuntime();
       let nextWait: PlaybookRuntimeSnapshot | undefined;
-      await runtime.restore!(rootSession({
+      await runtime.restore!(rootSession(host, {
         ...host.ports,
         async recordStep(step, position) {
-          if (step.kind !== 'script' || step.stateId !== 'waitForFixChecks' || !position) return;
+          if (step.kind !== 'script' || step.stateId !== CHECK_WAIT || !position) return;
           nextWait = position;
           controller.abort();
           controller.signal.throwIfAborted();
@@ -2626,7 +2418,7 @@ describe('linked PR runtime', () => {
         }
         expect(await remoteBranchHead(host)).toBe(candidate);
         expect(nextWait?.recoveryCheckpoint).toMatchObject({
-          stateId: 'waitForFixChecks',
+          stateId: CHECK_WAIT,
           machine: { context: { publishedHead: candidate, pullRequestUrl: PULL_REQUEST_URL, pullRequestBase: 'main' } },
         });
         expect(commands.filter((command) => command === 'api graphql (publication)')).toHaveLength(
@@ -2638,40 +2430,16 @@ describe('linked PR runtime', () => {
     },
   );
 
-  it.each(['commit', 'worktree'] as const)('holds a diagnosis that mutates the repository (%s)', async (effect) => {
-    const host = await harness(diagnose({ ...actionable, effect }));
-    await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-    try {
-      const result = await runtime.handleBossInput({ text: CALLER_INPUT, signal: new AbortController().signal });
-      expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
-      expect(host.effectLedger.snapshot().boundaries.at(-1)?.physicalReceipt).toMatchObject({
-        classification: 'concurrent-or-foreign-change',
-      });
-      expect(acceptedOutcomes(host)).toEqual([
-        { source: 'openPullRequest', target: 'waitForChecks', acceptedOutcome: 'opened' },
-      ]);
-      expect(host.statuses).not.toContain('→ actionable');
-      expect(host.childRequests).toEqual([]);
-      expect(await ghCommands(host)).toEqual(['api graphql']);
-      expect(await host.pushLog()).toHaveLength(1);
-    } finally {
-      await runtime.dispose();
-    }
-  });
-
   it('leaves the pinned pull request open when diagnosis finds a stale local checkout', async () => {
     const report = 'The pinned retry-integration check failed. The checkout moved to main, so the delivery branch must be restored before a repair.';
     const host = await harness(diagnose({ guard: 'blocked', report }));
     const publishedHead = await git(host.repo, 'rev-parse', 'HEAD');
-    const localMain = await git(host.repo, 'rev-parse', 'main');
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession({
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host, {
       ...host.ports,
       async recordStep(step) {
-        if (step.kind === 'script' && step.stateId === 'waitForChecks' && step.result !== undefined) {
+        if (step.kind === 'script' && step.stateId === CHECK_WAIT && step.result !== undefined) {
           await git(host.repo, 'switch', '--quiet', 'main');
         }
       },
@@ -2682,9 +2450,6 @@ describe('linked PR runtime', () => {
       }), host);
       expect(result.output).toEqual(checksFailed(report));
       expect(host.playerCalls[1]?.prompt).toContain(publishedHead);
-      expect(host.effectLedger.snapshot().boundaries.at(-1)?.physicalReceipt).toMatchObject({
-        classification: 'unchanged', after: { head: localMain },
-      });
       expect(host.childRequests).toEqual([]);
       expect(await ghCommands(host)).toEqual(['api graphql', 'api graphql (merge observation)']);
       expect(await remoteBranchHead(host)).toBe(publishedHead);
@@ -2702,8 +2467,8 @@ describe('linked PR runtime', () => {
     await host.setMergeAction('refuse');
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = terminalOf(
       await runtime.handleBossInput({
@@ -2713,7 +2478,7 @@ describe('linked PR runtime', () => {
       host,
     );
 
-    expect(result.stateDescription).toBe(prMachine.config.states.mergeUnconfirmed.description);
+    expect(result.stateDescription).toBe(prMachine.config.states!.mergeUnconfirmed.description);
     expect(result.output).toEqual(mergeUnconfirmed);
     expect(await ghCommands(host)).toEqual([
       'api graphql',
@@ -2722,8 +2487,8 @@ describe('linked PR runtime', () => {
       'api graphql (merge observation)',
     ]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 0 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
     expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(branchHead);
@@ -2852,7 +2617,7 @@ describe('linked PR runtime', () => {
       expect(await mergeSubmissions(host)).toEqual([enable(initial), enable(repaired)]);
       expect(await remoteBranchHead(host)).toBe(repaired);
       expect(await host.sleepLog()).toEqual(['10']);
-      expect(scriptEvents(host)).toContainEqual({ stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 0 });
+      expect(scriptEvents(host)).toContainEqual({ sourceItem: 'pr-2', exitStatus: 0 });
     });
   });
 
@@ -2911,7 +2676,7 @@ describe('linked PR runtime', () => {
         expect(await mergeSubmissions(host)).toEqual([]);
         expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(repair ? ['code'] : []);
         expect(scriptEvents(host)).toContainEqual({
-          stateId: repair ? 'waitForFixChecks' : 'waitForChecks', sourceItem: repair ? 'PR-5' : 'PR-2',
+          sourceItem: 'pr-2',
           exitStatus: succeeds ? 0 : 1,
         });
       }
@@ -2988,7 +2753,7 @@ describe('linked PR runtime', () => {
         ]);
         expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(repair ? ['code'] : []);
         expect(scriptEvents(host)).toContainEqual({
-          stateId: repair ? 'waitForFixChecks' : 'waitForChecks', sourceItem: repair ? 'PR-5' : 'PR-2', exitStatus: 0,
+          sourceItem: 'pr-2', exitStatus: 0,
         });
       });
 
@@ -3018,8 +2783,8 @@ describe('linked PR runtime', () => {
           expect(await mergeSubmissions(host)).toEqual([]);
           expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(repair ? ['code'] : []);
           expect(scriptEvents(host).slice(-2)).toEqual([
-            { stateId: repair ? 'waitForFixChecks' : 'waitForChecks', sourceItem: repair ? 'PR-5' : 'PR-2', exitStatus: 1 },
-            { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+            { sourceItem: 'pr-2', exitStatus: 1 },
+            { sourceItem: 'pr-6', exitStatus: 1 },
           ]);
         },
       );
@@ -3074,7 +2839,7 @@ describe('linked PR runtime', () => {
         expect(await mergeSubmissions(host)).toEqual(scenario === 'lost enable reply' ? [enable(head)] : []);
         expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(repair ? ['code'] : []);
         expect(scriptEvents(host)).toContainEqual({
-          stateId: repair ? 'waitForFixChecks' : 'waitForChecks', sourceItem: repair ? 'PR-5' : 'PR-2', exitStatus: exhausted ? 1 : 0,
+          sourceItem: 'pr-2', exitStatus: exhausted ? 1 : 0,
         });
         expect(await git(host.repo, 'rev-parse', 'main')).toBe(exhausted ? localMain : await git(host.remote, 'rev-parse', 'main'));
       },
@@ -3134,8 +2899,8 @@ describe('linked PR runtime', () => {
       expect(await mergeSubmissions(host)).toEqual([]);
       expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(repair ? ['code'] : []);
       expect(scriptEvents(host).slice(-2)).toEqual([
-        { stateId: repair ? 'waitForFixChecks' : 'waitForChecks', sourceItem: repair ? 'PR-5' : 'PR-2', exitStatus: 1 },
-        { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+        { sourceItem: 'pr-2', exitStatus: 1 },
+        { sourceItem: 'pr-6', exitStatus: 1 },
       ]);
       expect(await host.sleepLog()).toEqual(['10']);
     });
@@ -3156,8 +2921,8 @@ describe('linked PR runtime', () => {
     expect(await mergeSubmissions(host)).toEqual([]);
     expect(host.childRequests).toEqual([]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 0 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await host.sleepLog()).toEqual(['10']);
     expect(await ghCommands(host)).not.toContain('api graphql (local update)');
@@ -3189,7 +2954,8 @@ describe('linked PR runtime', () => {
       const hold = join(host.control, 'hold-10');
       const ready = join(host.control, 'merge.waiting');
       await execFileAsync('mkfifo', [hold, ready]);
-      const saved = await interruptScript(host, repair ? 'waitForFixChecks' : 'waitForChecks', {
+      const saved = await interruptScript(host, CHECK_WAIT, {
+        occurrence: repair ? 2 : 1,
         async duringEffect(signal) {
           await execFileAsync('cat', [ready], { signal });
         },
@@ -3201,8 +2967,8 @@ describe('linked PR runtime', () => {
       expect(saved.recoveryCheckpoint?.machine).toMatchObject({ context: { publishedHead: head } });
       await host.setChecks(standing);
       await host.setMergeObservations(standing, queued, { complete: 'MERGE' });
-      const runtime = linkedRuntime(host);
-      await runtime.restore!(rootSession(host.ports), saved);
+      const runtime = linkedRuntime();
+      await runtime.restore!(rootSession(host), saved);
       try {
         const replay = await runtime.apply!({ actionId: 'retry:step', key: 'resume-wait', signal: new AbortController().signal });
         if (replay.disposition !== 'executed') throw new Error('expected a retried check wait');
@@ -3305,23 +3071,23 @@ describe('linked PR runtime', () => {
       }],
     });
     await host.setChecks(failed);
-    const saved = await interruptScript(host, 'publishFix', { afterEffect: true });
+    const saved = await interruptScript(host, FIX_PUBLICATION, { afterEffect: true });
     expect(await remoteBranchHead(host)).toBe(repaired);
     const pushes = await host.pushLog();
     await host.confirmMerge(repaired);
     await git(host.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`, repaired);
     await host.setChecks({ state: 'MERGED', ...enabled });
-    const runtime = linkedRuntime(host);
-    await runtime.restore!(rootSession(host.ports), saved);
+    const runtime = linkedRuntime();
+    await runtime.restore!(rootSession(host), saved);
     try {
       const replay = await runtime.apply!({ actionId: 'retry:step', key: 'repair-merged', signal: new AbortController().signal });
       if (replay.disposition !== 'executed') throw new Error('expected repair publication retry');
       expect(terminalOf(replay.run, host).output).toEqual(merged());
       expect(scriptEvents(host).slice(-4)).toEqual([
-        { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 0 },
-        { stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 0 },
-        { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 0 },
-        { stateId: 'updateLocalDefault', sourceItem: 'PR-7', exitStatus: 0 },
+        { sourceItem: 'pr-4', exitStatus: 0 },
+        { sourceItem: 'pr-2', exitStatus: 0 },
+        { sourceItem: 'pr-6', exitStatus: 0 },
+        { sourceItem: 'pr-7', exitStatus: 0 },
       ]);
       expect(runtime.describeDelivery!().record.milestones).toEqual([prMilestone(repaired, 'Pull request merged', true)]);
       expect(await mergeSubmissions(host)).toEqual([]);
@@ -3371,8 +3137,8 @@ describe('linked PR runtime', () => {
     expect(await mergeSubmissions(host)).toEqual([`enqueuePullRequest ${PULL_REQUEST_ID} ${head}`]);
     expect(await host.sleepLog()).toEqual(['5']);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 0 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
   });
@@ -3401,11 +3167,11 @@ describe('linked PR runtime', () => {
         const hold = join(host.control, 'hold-5');
         const ready = join(host.control, 'merge.waiting');
         await execFileAsync('mkfifo', [hold, ready]);
-        saved = await interruptScript(host, 'mergePullRequest', {
+        saved = await interruptScript(host, CONFIRMATION, {
           async duringEffect(signal, runtime) {
             await execFileAsync('cat', [ready], { signal });
             // delivered-runs-6: a live queue entry for the exact head leaves opening proof partial.
-            expect(runtime.describeDelivery!().record.milestones).toEqual([prMilestone(head, OPENING_ACCEPTED, false)]);
+            expect(runtime.describeDelivery!().record.milestones).toEqual([OPENING_REPORTED]);
           },
         });
         await rm(hold);
@@ -3419,7 +3185,7 @@ describe('linked PR runtime', () => {
       } else {
         const lostAcknowledgement = scenario === 'merge with acknowledgement lost';
         if (lostAcknowledgement) await host.setMergeAction('acknowledgement lost');
-        saved = await interruptScript(host, 'mergePullRequest', { afterEffect: lostAcknowledgement });
+        saved = await interruptScript(host, CONFIRMATION, { afterEffect: lostAcknowledgement });
         expect(await mergeSubmissions(host)).toEqual(lostAcknowledgement ? [mutation] : []);
         if (scenario === 'already merged') {
           await host.confirmMerge(head);
@@ -3434,8 +3200,8 @@ describe('linked PR runtime', () => {
       expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
       expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
 
-      const runtime = linkedRuntime(host);
-      await runtime.restore!(rootSession(host.ports), saved);
+      const runtime = linkedRuntime();
+      await runtime.restore!(rootSession(host), saved);
       try {
         const replay = await runtime.apply!({
           actionId: 'retry:step', key: 'resume-merge', signal: new AbortController().signal,
@@ -3449,7 +3215,7 @@ describe('linked PR runtime', () => {
         expect(host.playerCalls).toHaveLength(1);
         expect((await ghCommands(host)).filter((command) => command === 'api graphql')).toHaveLength(1);
         if (unconfirmed) {
-          expect(scriptEvents(host)).not.toContainEqual(expect.objectContaining({ stateId: 'updateLocalDefault' }));
+          expect(scriptEvents(host)).not.toContainEqual(expect.objectContaining({ stateId: LOCAL_UPDATE }));
           expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
         } else {
           expect(await git(host.repo, 'rev-parse', 'main')).toBe(await git(host.remote, 'rev-parse', 'main'));
@@ -3466,8 +3232,8 @@ describe('linked PR runtime', () => {
       children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
     });
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const suspended = await runtime.handleBossInput({
       text: CALLER_INPUT,
@@ -3503,9 +3269,9 @@ describe('linked PR runtime', () => {
     });
     expect(await mergeSubmissions(host)).toEqual([]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-4', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     await git(host.repo, 'fetch', '--quiet', 'origin');
     expect(await git(host.repo, 'rev-parse', 'origin/' + BRANCH)).toBe(branchHead);
@@ -3527,7 +3293,7 @@ describe('linked PR runtime', () => {
     const result = await runDelivery(host, {
       ...host.ports,
       async recordStep(step) {
-        if (step.kind === 'script' && step.stateId === 'mergePullRequest' && step.result === undefined) {
+        if (step.kind === 'script' && step.stateId === CONFIRMATION && step.result === undefined) {
           await git(host.repo, 'switch', '--quiet', 'side');
         }
       },
@@ -3555,8 +3321,8 @@ describe('linked PR runtime', () => {
     });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     const result = await runtime.handleBossInput({
       text: CALLER_INPUT,
@@ -3568,8 +3334,8 @@ describe('linked PR runtime', () => {
     expect(terminalOf(result, host).output).toEqual({ ...checksFailed(BLOCKED_REPORT), pullRequestUrl: hostile });
     expect(host.childRequests).toEqual([]);
     expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      { sourceItem: 'pr-2', exitStatus: 1 },
+      { sourceItem: 'pr-6', exitStatus: 1 },
     ]);
     expect(await ghCommands(host)).toEqual([]);
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
@@ -3609,8 +3375,8 @@ describe('linked PR runtime', () => {
     await host.setMergeObservations(observation);
     const head = await git(host.repo, 'rev-parse', 'HEAD');
     const main = await git(host.repo, 'rev-parse', 'main');
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
     try {
       const result = terminalOf(await runtime.handleBossInput({
         text: CALLER_INPUT, signal: new AbortController().signal,
@@ -3619,8 +3385,8 @@ describe('linked PR runtime', () => {
       const count = typeof observation === 'object' && observation.mergeState === 'UNKNOWN' ? 6 : 1;
       expect(await ghCommands(host)).toEqual(['api graphql', ...Array(count).fill('api graphql (merge observation)')]);
       expect(scriptEvents(host)).toEqual([
-        { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-        { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+        { sourceItem: 'pr-2', exitStatus: 0 },
+        { sourceItem: 'pr-6', exitStatus: 1 },
       ]);
       expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
       expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(head);
@@ -3649,7 +3415,7 @@ describe('linked PR runtime', () => {
     const main = await git(host.repo, 'rev-parse', 'main');
     await host.setMergeObservations(observation);
     if (restore) {
-      const saved = await interruptScript(host, 'mergePullRequest');
+      const saved = await interruptScript(host, CONFIRMATION);
       expect(saved.recoveryCheckpoint?.machine).toMatchObject({ context: {
         mergeAction: 'confirm-only', publishedHead: head, openingReport: report,
       } });
@@ -3676,7 +3442,7 @@ describe('linked PR runtime', () => {
       judges: [OPENED, { guard }],
     });
     await host.setChecks({ rollup: 'FAILURE' });
-    const saved = await interruptScript(host, 'mergePullRequest');
+    const saved = await interruptScript(host, CONFIRMATION);
     const context = (saved.recoveryCheckpoint!.machine as { context: Record<string, unknown> }).context;
     expect(context).toMatchObject({ mergeAction: 'confirm-only', mergePolicy: 'repository', diagnosis: report });
     expect(context.retainedFailure).toBe(retainFailure ? 'checksFailed' : undefined);
@@ -3684,7 +3450,7 @@ describe('linked PR runtime', () => {
     expect((await retryMerge(host, saved)).output).toEqual(retainFailure ? checksFailed(report) : mergeUnconfirmed);
     const commands = host.telemetry.filter(({ topic }) => topic === 'playbook.script')
       .map(({ payload }) => payload as { stateId: string; command: string });
-    expect(commands.find(({ stateId }) => stateId === 'mergePullRequest')?.command).toContain("'confirm-only'");
+    expect(commands.find(({ stateId }) => stateId === CONFIRMATION)?.command).toContain("'confirm-only'");
     expect(await ghCommands(host)).toEqual(['api graphql', 'api graphql (merge observation)']);
     expect(await mergeSubmissions(host)).toEqual([]);
     expect(await host.sleepLog()).toEqual([]);
@@ -3698,9 +3464,10 @@ describe('linked PR runtime', () => {
         judges: [{ ...OPENED, mergePolicy }],
       });
       const head = await git(host.repo, 'rev-parse', 'HEAD');
-      const saved = await interruptScript(host, 'mergePullRequest');
+      const saved = await interruptScript(host, CONFIRMATION);
       expect(saved.recoveryCheckpoint?.machine).toMatchObject({ context: { mergePolicy, mergeAction: mergePolicy, publishedHead: head } });
-      expect(saved.recoveryCheckpoint?.prompt.trimEnd().endsWith(`'${head}' '${mergePolicy}'`)).toBe(true);
+      expect(saved.recoveryCheckpoint?.prompt).toContain(`'${head}'`);
+      expect(saved.recoveryCheckpoint?.prompt).toContain(`action='${mergePolicy}'`);
       expect(await mergeSubmissions(host)).toEqual([]);
       const result = await retryMerge(host, saved);
       expect(result.output).toEqual(merged());
@@ -3709,29 +3476,29 @@ describe('linked PR runtime', () => {
     },
   );
 
-  it.each([undefined, 'unknown-action'] as const)('confirmation matrix rejects an interrupted merge with action %s despite a valid policy', async (mergeAction) => {
+  it('confirmation matrix rejects an interrupted merge with an unknown action despite a valid policy', async () => {
+    const mergeAction = 'unknown-action';
     const host = await harness({ players: [publishedCoder], judges: [OPENED] });
-    const saved = await interruptScript(host, 'mergePullRequest');
+    const saved = await interruptScript(host, CONFIRMATION);
     const context = (saved.recoveryCheckpoint!.machine as { context: Record<string, unknown> }).context;
     expect(context).toMatchObject({ mergeAction: 'repository', mergePolicy: 'repository' });
-    if (mergeAction === undefined) delete context.mergeAction;
-    else context.mergeAction = mergeAction;
-    // Rebind the persisted script input through the shipped FSM. Changing
-    // context alone would leave the original, valid invocation intact.
+    context.mergeAction = mergeAction;
+    // The saved invocation carries its own values, so changing the context
+    // alone would leave the original, valid one intact.
     const { children } = saved.recoveryCheckpoint!.machine as {
-      children: Record<string, { snapshot: { input: { stateId: string; command: string } } }>;
+      children: Record<string, { snapshot: { input: { stateId: string; values: Record<string, string | undefined> } } }>;
     };
-    const invocation = Object.values(children).find(({ snapshot }) => snapshot.input?.stateId === 'mergePullRequest');
+    const invocation = Object.values(children).find(({ snapshot }) => snapshot.input?.stateId === CONFIRMATION);
     if (!invocation) throw new Error('missing interrupted merge invocation');
-    const binding = prMachine.config.states.mergePullRequest.invoke.input;
-    invocation.snapshot.input = binding({ context });
-    expect(invocation.snapshot.input.command.trimEnd()).toMatch(mergeAction ? /'unknown-action'$/ : /'<merge-action>'$/);
+    const { values } = invocation.snapshot.input;
+    expect(values['merge-action']).toBe('repository');
+    values['merge-action'] = mergeAction;
     const main = await git(host.repo, 'rev-parse', 'main');
     expect((await retryMerge(host, saved)).output).toEqual(mergeUnconfirmed);
     expect(await ghCommands(host)).toEqual(['api graphql']);
     expect(await mergeSubmissions(host)).toEqual([]);
     expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
-    expect(scriptEvents(host)).toContainEqual({ stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 });
+    expect(scriptEvents(host)).toContainEqual({ sourceItem: 'pr-6', exitStatus: 1 });
   });
 
   it.each(['blocked', 'reportedMerged'] as const)('confirmation matrix honors an exact merge observed during a %s diagnosis', async (guard) => {
@@ -3789,7 +3556,7 @@ describe('linked PR runtime', () => {
     await host.setChecks({ rollup: 'FAILURE' });
     // Open cases lose the confirmation result after the read completed;
     // the other cases stop before the independent observation starts.
-    const saved = await interruptScript(host, 'mergePullRequest', { afterEffect: observed === 'open' });
+    const saved = await interruptScript(host, CONFIRMATION, { afterEffect: observed === 'open' });
     const retainedFailure = failure === 'blocked diagnosis' ? 'checksFailed'
       : failure === 'rejected repair push' ? 'fixNotPublished' : 'fixFailed';
     const childResult = failure === 'insufficient repair' ? { playbookId: 'code', status: 'ok', output: childOutput }
@@ -3814,13 +3581,12 @@ describe('linked PR runtime', () => {
       // The exact merge remains authoritative even with a deleted head ref.
       await git(host.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`, publishedHead);
     }
-    const runtime = linkedRuntime(host);
-    await runtime.restore!(rootSession(host.ports), saved);
+    const runtime = linkedRuntime();
+    await runtime.restore!(rootSession(host), saved);
     try {
       const replay = await runtime.apply!({ actionId: 'retry:step', key: 'retained-failure-confirmation', signal: new AbortController().signal });
       expect(replay.disposition).toBe('executed');
       if (replay.disposition !== 'executed') throw new Error('expected retained-failure confirmation');
-      assertWorkflowTerminal('pr', replay.run);
       expect(replay.run).toMatchObject({
         outcome: 'terminal',
         stateDescription: prMachine.config.states[observed === 'original' ? 'mergedLocalUpdated' : retainedFailure].description,
@@ -3853,8 +3619,8 @@ describe('linked PR runtime', () => {
       children: [child],
     });
     await host.setChecks({ rollup: 'FAILURE' });
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = linkedRuntime();
+    await runtime.init(rootSession(host));
 
     try {
       await expect(runtime.handleBossInput({
@@ -3868,7 +3634,7 @@ describe('linked PR runtime', () => {
         name: child instanceof Error ? 'Error' : 'TypeError', message: expect.stringContaining(message),
       });
       expect(context.terminalOutput).toBeUndefined();
-      expect(scriptEvents(host)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 }]);
+      expect(scriptEvents(host)).toEqual([{ sourceItem: 'pr-2', exitStatus: 1 }]);
     } finally {
       await runtime.dispose();
     }
@@ -3896,8 +3662,8 @@ describe('linked PR runtime', () => {
           if (message.startsWith('◆ workflow failed')) failedStatusData.push(data);
         },
       };
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(ports));
+      const runtime = linkedRuntime();
+      await runtime.init(rootSession(host, ports));
 
       const settled = await runtime
         .handleBossInput({
@@ -3950,8 +3716,8 @@ describe('Boss jumps during PR confirmation', () => {
   async function interruptForJump(
     host: PrHarness,
     throughCaller: boolean,
-    stopAt: 'publishFix' | 'waitForFixChecks' | 'mergePullRequest',
-    afterResult = false,
+    stopAt: string,
+    occurrence = 1,
   ) {
     const initial = new AbortController();
     const mergeContexts: Record<string, unknown>[] = [];
@@ -3971,30 +3737,28 @@ describe('Boss jumps during PR confirmation', () => {
         if (step.kind !== 'script' && step.kind !== 'player') return;
         if (step.result === undefined && position?.recoveryCheckpoint) {
           const { context } = position.recoveryCheckpoint.machine as { context: Record<string, unknown> };
-          if (step.stateId === 'mergePullRequest') mergeContexts.push(structuredClone(context));
-          if (step.stateId === 'waitForFixChecks') waitContexts.push(structuredClone(context));
-          if (step.stateId === 'openPullRequest' && initial.signal.aborted) openingContexts.push(structuredClone(context));
+          if (step.stateId === CONFIRMATION) mergeContexts.push(structuredClone(context));
+          if (step.stateId === CHECK_WAIT) waitContexts.push(structuredClone(context));
+          if (step.stateId === OPENING && initial.signal.aborted) openingContexts.push(structuredClone(context));
         }
-        if (!initial.signal.aborted && step.stateId === stopAt && (step.result !== undefined) === afterResult) {
+        if (!initial.signal.aborted && step.stateId === stopAt && step.result === undefined && --occurrence === 0) {
           initial.abort();
           initial.signal.throwIfAborted();
         }
       },
     };
-    const runtime = linkedRuntime(host);
+    const runtime = linkedRuntime();
     const caller = throughCaller ? await createPrCaller(runtime, {
-      ...rootSession(ports), rootSessionId: '40000000-0000-4000-8000-000000000002',
-    }, host.hostCapabilities) : undefined;
-    if (!caller) await runtime.init(rootSession(ports));
+      ...rootSession(host, ports), rootSessionId: '40000000-0000-4000-8000-000000000002',
+    }) : undefined;
+    if (!caller) await runtime.init(rootSession(host, ports));
     const stopped = caller
       ? (await caller.send(CALLER_INPUT, initial.signal)).child
       : await runtime.handleBossInput({ text: CALLER_INPUT, signal: initial.signal });
     expect(stopped.outcome).toBe('aborted');
-    // Script targets are reached by the shipped Boss classifier from a reply
-    // wait; the runtime's explicit jump controls advertise player states only.
     async function askAgain() {
       const parked = await runtime.apply!({
-        actionId: 'jump:diagnoseChecks', key: 'ask-again', signal: new AbortController().signal,
+        actionId: `jump:${DIAGNOSIS}`, key: 'ask-again', signal: new AbortController().signal,
       });
       expect(parked.disposition).toBe('executed');
       expect(runtime.describe!().state.stateId).toBe('awaitBossReply');
@@ -4026,11 +3790,13 @@ describe('Boss jumps during PR confirmation', () => {
     };
   }
 
-  async function retainedRepairFailure(
+  async function retainedFailure(
     throughCaller: boolean,
-    reportFrom?: 'openPullRequest' | 'diagnoseChecks' | 'directOpening',
+    next: 'opening' | 'diagnosis' | 'directOpening' | 'waitAgain' = 'waitAgain',
   ) {
-    const directOpening = reportFrom === 'directOpening';
+    const directOpening = next === 'directOpening';
+    // An actionable diagnosis closes the way back to the opening, so there only the wait failed.
+    const reopens = next === 'opening' || directOpening;
     const childOutput = {
       status: 'review-blocked', lastCodeCommit: 'f'.repeat(40),
       assessment: {
@@ -4038,7 +3804,7 @@ describe('Boss jumps during PR confirmation', () => {
         reviewerOutput: 'The repair still fails independent review.',
       },
     };
-    const diagnosis = diagnose(actionable);
+    const diagnosis = diagnose(reopens ? blocked : actionable);
     const question: PlayerFixture = {
       status: 'ok', finalText: 'Should I wait for the pinned checks again or stop this delivery?',
       repositoryEffect: 'unchanged',
@@ -4046,56 +3812,60 @@ describe('Boss jumps during PR confirmation', () => {
     const { mergePolicy: _policy, ...pins } = OPENED;
     const host = await harness({
       players: [...diagnosis.players, ...(directOpening ? [] : [question]), {
-        status: 'ok', finalText: 'GitHub now reports this exact PR merged.', repositoryEffect: 'unchanged',
+        status: 'ok', repositoryEffect: 'unchanged',
+        finalText: next === 'waitAgain' ? RETRY_REPORT : 'GitHub now reports this exact PR merged.',
       }],
-      judges: [...diagnosis.judges, ...(directOpening ? [] : [{ guard: 'needsBossReply' }]), {
-        ...(directOpening || reportFrom === 'openPullRequest' ? pins : {}), guard: 'reportedMerged',
-      }],
-      children: [settledCode(1, childOutput)],
+      judges: [...diagnosis.judges, ...(directOpening ? [] : [{ guard: 'needsBossReply' }]),
+        next === 'waitAgain' ? { guard: 'waitAgain' }
+          : { ...(next === 'diagnosis' ? {} : pins), guard: 'reportedMerged' }],
+      children: reopens ? [] : [settledCode(1, childOutput)],
     });
     await host.setChecks({ rollup: 'FAILURE' });
-    const h = await interruptForJump(host, throughCaller, 'mergePullRequest');
+    const h = await interruptForJump(host, throughCaller, CONFIRMATION);
     const { mergeContexts, runtime } = h;
     expect(mergeContexts).toHaveLength(1);
     expect(mergeContexts[0]).toMatchObject({
-      mergeAction: 'confirm-only', retainedFailure: 'fixFailed',
-      childResult: { playbookId: 'code', status: 'ok', output: childOutput },
+      mergeAction: 'confirm-only',
+      ...(reopens ? { retainedFailure: 'checksFailed' } : {
+        retainedFailure: 'fixFailed', childResult: { playbookId: 'code', status: 'ok', output: childOutput },
+      }),
     });
-    expect(runtime.describe!().actions.map(({ id }) => id)).toContain('retry:step');
+    const actions = runtime.describe!().actions.map(({ id }) => id);
+    expect(actions).toEqual(expect.arrayContaining(['retry:step', `jump:${DIAGNOSIS}`]));
+    expect(actions.includes(`jump:${OPENING}`)).toBe(reopens);
     expect(await mergeSubmissions(host)).toEqual([]);
     if (!directOpening) expect(await h.askAgain()).not.toHaveProperty('childResult');
     return h;
   }
 
-  it('directly applies an opening jump from a retained repair failure before the player runs', async () => {
-    const h = await retainedRepairFailure(false, 'directOpening');
+  it('directly applies an opening jump from a retained check failure before the player runs', async () => {
+    const h = await retainedFailure(false, 'directOpening');
     try {
       const commands = await ghCommands(h.host);
       const pushes = await h.host.pushLog();
       const receipt = await h.runtime.apply!({
-        actionId: 'jump:openPullRequest', key: 'reopen-directly', signal: new AbortController().signal,
+        actionId: `jump:${OPENING}`, key: 'reopen-directly', signal: new AbortController().signal,
       });
       expect(receipt.disposition).toBe('executed');
       if (receipt.disposition !== 'executed') throw new Error('expected the direct opening jump');
       expect(terminalOf(receipt.run, h.host).output).toEqual(mergeUnconfirmed);
       expect(h.openingContexts).toHaveLength(1);
-      for (const field of ['mergeAction', 'retainedFailure', 'childResult']) {
+      for (const field of ['mergeAction', 'retainedFailure']) {
         expect(h.openingContexts[0]).not.toHaveProperty(field);
       }
       expect(h.mergeContexts[1]).toMatchObject({ mergeAction: 'confirm-only' });
       expect(h.mergeContexts[1]).not.toHaveProperty('retainedFailure');
-      expect(h.mergeContexts[1]).not.toHaveProperty('childResult');
       expect(acceptedOutcomes(h.host)).toMatchObject([
-        { source: 'openPullRequest', acceptedOutcome: 'opened' },
-        { source: 'diagnoseChecks', acceptedOutcome: 'actionable' },
-        { source: 'openPullRequest', acceptedOutcome: 'reportedMerged' },
+        { source: OPENING, acceptedOutcome: 'opened' },
+        { source: DIAGNOSIS, acceptedOutcome: 'blocked' },
+        { source: OPENING, acceptedOutcome: 'reportedMerged' },
       ]);
       expect(await ghCommands(h.host)).toEqual([...commands, 'api graphql (merge observation)']);
       expect(await mergeSubmissions(h.host)).toEqual([]);
       expect(await h.host.pushLog()).toEqual(pushes);
       expect(scriptEvents(h.host)).toEqual([
-        { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
-        { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+        { sourceItem: 'pr-2', exitStatus: 1 },
+        { sourceItem: 'pr-6', exitStatus: 1 },
       ]);
     } finally {
       await h.dispose();
@@ -4103,80 +3873,45 @@ describe('Boss jumps during PR confirmation', () => {
   });
 
   describe.each([false, true])('through authored caller: %s', (throughCaller) => {
-    it.each(['before publication', 'lost publication reply', 'retained publication failure', 'confirmed publication'] as const)(
-      'allows a publication jump only for an unpublished reviewed candidate: %s', async scenario => {
-        let candidate = '';
-        const diagnosis = diagnose(actionable);
-        const host = await harness({
-          players: [...diagnosis.players, {
-            status: 'ok', finalText: 'Which step should delivery continue from?', repositoryEffect: 'unchanged',
-          }],
-          judges: [...diagnosis.judges, { guard: 'needsBossReply' }],
-          children: [async () => {
-            candidate = await simulateFix(host);
-            if (scenario === 'retained publication failure') await host.setPullRequestBase('release');
-            return settledCode(1, codeComplete(candidate));
-          }],
-        });
-        await host.setChecks({ rollup: 'FAILURE' });
-        const prior = await git(host.repo, 'rev-parse', 'HEAD');
-        const stopAt = scenario === 'confirmed publication' ? 'waitForFixChecks'
-          : scenario === 'retained publication failure' ? 'mergePullRequest' : 'publishFix';
-        const h = await interruptForJump(host, throughCaller, stopAt, scenario === 'lost publication reply');
-        const { runtime, waitContexts } = h;
-        try {
-          const { context } = runtime.exportSnapshot!()!.machine as { context: Record<string, unknown> };
-          expect(context).toMatchObject({
-            reviewedFixHead: candidate, publishedHead: scenario === 'confirmed publication' ? candidate : prior,
-            ...(scenario === 'retained publication failure' ? { retainedFailure: 'fixNotPublished', mergeAction: 'confirm-only' } : {}),
-          });
-          expect(await remoteBranchHead(host)).toBe(
-            scenario === 'confirmed publication' || scenario === 'lost publication reply' ? candidate : prior,
-          );
-          await host.setPullRequestBase('main');
-          await h.askAgain();
-          const pushes = await host.pushLog();
-          const commands = await ghCommands(host);
-          const result = await h.jump('publishFix');
-          if (scenario === 'confirmed publication') {
-            expect(result).toMatchObject({ outcome: 'no-action', state: { stateId: 'awaitBossReply' } });
-            const { context: refused } = runtime.exportSnapshot!()!.machine as { context: Record<string, unknown> };
-            expect(refused).toMatchObject({ publishedHead: candidate, reviewedFixHead: candidate,
-              pendingBossQuestion: { resumeStateId: 'diagnoseChecks' } });
-            expect(await ghCommands(host)).toEqual(commands);
-            expect(await host.pushLog()).toEqual(pushes);
-            expect(terminalOf(await h.jump('waitForFixChecks'), host).output).toEqual(merged());
-          } else {
-            expect(terminalOf(result, host).output).toEqual(merged());
-          }
-          expect(waitContexts.at(-1)).toMatchObject({ publishedHead: candidate, reviewedFixHead: candidate });
-          expect(waitContexts.at(-1)).not.toHaveProperty('retainedFailure');
-          expect(waitContexts.at(-1)).not.toHaveProperty('mergeAction');
-          expect(await host.pushLog()).toEqual(
-            scenario === 'before publication' || scenario === 'retained publication failure' ? [...pushes, 'push'] : pushes,
-          );
-          expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['code']);
-          expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${candidate} MERGE`]);
-          expect(scriptEvents(host)).toContainEqual({ stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 0 });
-          expect(await git(host.repo, 'rev-parse', 'main')).toBe(await git(host.remote, 'rev-parse', 'main'));
-        } finally {
-          await h.dispose();
-        }
-      },
-    );
+    it('waits again on a confirmed repair without repeating CODE or its publication', async () => {
+      let candidate = '';
+      const diagnosis = diagnose(actionable);
+      const host = await harness({
+        players: [...diagnosis.players,
+          { status: 'ok', finalText: 'Which step should delivery continue from?', repositoryEffect: 'unchanged' },
+          { status: 'ok', finalText: RETRY_REPORT, repositoryEffect: 'unchanged' }],
+        judges: [...diagnosis.judges, { guard: 'needsBossReply' }, { guard: 'waitAgain' }],
+        children: [async () => {
+          candidate = await simulateFix(host);
+          return settledCode(1, codeComplete(candidate));
+        }],
+      });
+      await host.setChecks({ rollup: 'FAILURE' });
+      const h = await interruptForJump(host, throughCaller, CHECK_WAIT, 2);
+      try {
+        expect(await remoteBranchHead(host)).toBe(candidate);
+        expect(await h.askAgain()).toMatchObject({ publishedHead: candidate, reviewedFixHead: candidate });
+        const pushes = await host.pushLog();
+        expect(terminalOf(await h.jump(DIAGNOSIS), host).output).toEqual(merged());
+        expect(h.waitContexts.at(-1)).toMatchObject({ publishedHead: candidate, reviewedFixHead: candidate });
+        expect(await host.pushLog()).toEqual(pushes);
+        expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['code']);
+        expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${candidate} MERGE`]);
+        expect(await git(host.repo, 'rev-parse', 'main')).toBe(await git(host.remote, 'rev-parse', 'main'));
+      } finally {
+        await h.dispose();
+      }
+    });
 
-    it.each([
-      ['waitForChecks', 'merge'], ['waitForChecks', 'refuse'],
-      ['waitForFixChecks', 'merge'], ['waitForFixChecks', 'refuse'],
-    ] as const)('clears the old repair result after a jump to %s before GitHub can %s', async (wait, action) => {
-      const h = await retainedRepairFailure(throughCaller);
+    it.each(['merge', 'refuse'] as const)('clears the old repair result when a new diagnosis waits again before GitHub can %s', async action => {
+      const h = await retainedFailure(throughCaller);
       try {
         const main = await git(h.host.repo, 'rev-parse', 'main');
         const head = await git(h.host.repo, 'rev-parse', 'HEAD');
         const pushes = await h.host.pushLog();
         await h.host.setChecks({});
         await h.host.setMergeAction(action);
-        const result = terminalOf(await h.jump(wait), h.host);
+        const result = terminalOf(await h.jump(DIAGNOSIS), h.host);
         expect(result.output).toEqual(action === 'merge' ? merged() : mergeUnconfirmed);
         expect(h.mergeContexts).toHaveLength(2);
         expect(h.mergeContexts[1]).toMatchObject({ mergeAction: 'repository', publishedHead: head });
@@ -4186,10 +3921,11 @@ describe('Boss jumps during PR confirmation', () => {
         expect(await h.host.pushLog()).toEqual(pushes);
         expect(acceptedOutcomes(h.host)).toMatchObject([
           { acceptedOutcome: 'opened' }, { acceptedOutcome: 'actionable' }, { acceptedOutcome: 'needsBossReply' },
+          { acceptedOutcome: 'waitAgain' },
         ]);
         expect(h.host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['code']);
         expect(scriptEvents(h.host)).toContainEqual({
-          stateId: wait, sourceItem: wait === 'waitForChecks' ? 'PR-2' : 'PR-5', exitStatus: 0,
+          sourceItem: 'pr-2', exitStatus: 0,
         });
         const commands = await ghCommands(h.host);
         if (action === 'refuse') {
@@ -4206,8 +3942,8 @@ describe('Boss jumps during PR confirmation', () => {
       }
     });
 
-    it.each(['openPullRequest', 'diagnoseChecks'] as const)('confirms a new merge report at %s read-only', async target => {
-      const h = await retainedRepairFailure(throughCaller, target);
+    it.each([['opening', OPENING], ['diagnosis', DIAGNOSIS]] as const)('confirms a new merge report at the %s read-only', async (step, target) => {
+      const h = await retainedFailure(throughCaller, step);
       try {
         const commands = await ghCommands(h.host);
         const pushes = await h.host.pushLog();
@@ -4223,12 +3959,14 @@ describe('Boss jumps during PR confirmation', () => {
       }
     });
 
-    it('refuses a second jump to merge while a fresh diagnosis awaits Boss', async () => {
-      const h = await retainedRepairFailure(throughCaller);
+    it('refuses a jump to any command, or back to the opening, while a repaired delivery awaits Boss', async () => {
+      const h = await retainedFailure(throughCaller);
       try {
         const commands = await ghCommands(h.host);
-        const forbidden = await h.jump('mergePullRequest');
-        expect(forbidden).toMatchObject({ outcome: 'no-action', state: { stateId: 'awaitBossReply' } });
+        for (const command of [OPENING, HEAD_READ, CHECK_WAIT, FIX_PUBLICATION, CONFIRMATION, LOCAL_UPDATE]) {
+          expect(await h.jump(command), command)
+            .toMatchObject({ outcome: 'no-action', state: { stateId: 'awaitBossReply' } });
+        }
         expect(h.mergeContexts).toHaveLength(1);
         expect(await ghCommands(h.host)).toEqual(commands);
       } finally {

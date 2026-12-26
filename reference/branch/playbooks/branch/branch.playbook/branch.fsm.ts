@@ -3,122 +3,121 @@
 
 import { assign, fromPromise, setup } from 'xstate';
 
-type ScriptStateId = 'checkNewBranch' | 'switchNewBranch' | 'checkContinuation';
-type ScriptSourceItem = 'BRANCH-14' | 'BRANCH-15' | 'BRANCH-16';
-export type BranchStateId = 'createBranch' | ScriptStateId;
-export type BranchSourceItem = 'BRANCH-1' | ScriptSourceItem;
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
 
-/**
- * Stable working-leaf ids that may suspend on a Boss question and be resumed
- * by `BOSS_REPLY`. The machine has at most one active player task, so the
- * scalar Boss-reply form applies.
- */
-const RESUMABLE_STATE_IDS = ['createBranch'] as const;
-export type ResumableStateId = (typeof RESUMABLE_STATE_IDS)[number];
+/** `branch` takes no construction input: the caller's request arrives with the entry event. */
+export type BranchMachineInput = Readonly<Record<string, never>>;
 
-/** JSON-safe normalization of a rejected invocation, retained for inspection. */
-export type NormalizedError = {
-  readonly name: string;
-  readonly message: string;
-  readonly stack?: string;
-};
+export type BranchOutput =
+  | { status: 'branched'; branch: string; baseRevision: string; issueSummary: string }
+  | { status: 'continued'; branch: string; baseRevision: string; issueSummary: string }
+  | { status: 'refused'; coderOutput: string }
+  | { status: 'refused'; reason: 'new-branch-checks-failed' | 'continuation-checks-failed' }
+  | { status: 'checkout-unconfirmed'; branch: string };
 
-/** Question record raised by the suspended Coder working leaf. */
-export type PendingBossQuestion = {
-  readonly questionId: ResumableStateId;
-  readonly resumeStateId: ResumableStateId;
-  readonly sourceItem: BranchSourceItem;
-  readonly asker: { readonly kind: 'role'; readonly roleId: 'coder' };
-  readonly question: string;
-};
+export type ResumableStateId = 'nameBranch';
+export type InterruptTargetId = 'nameBranch';
 
-/** Typed input for the delegated `player` actor. */
-export type PlayerInput = {
-  readonly stateId: 'createBranch';
-  readonly role: 'coder';
-  readonly sourceItem: 'BRANCH-1';
-  readonly prompt: string;
-  readonly result: Readonly<Record<string, string>>;
-  /** Backs the prompt's `<caller-input>` placeholder with the exact caller input. */
-  readonly callerInput: string;
-  readonly pendingBossQuestion?: PendingBossQuestion;
-  readonly bossReply?: string;
-};
+export interface PendingBossQuestion {
+  questionId: string;
+  resumeStateId: ResumableStateId;
+  sourceItem: string;
+  asker: { kind: 'captain' } | { kind: 'role'; roleId: string };
+  question: string;
+}
 
-type BranchEvidence = {
-  readonly branch: string;
-  readonly baseRevision: string;
-  readonly issueSummary: string;
-};
-
-type NamingDecision = BranchEvidence & {
-  readonly deliveryRemote: string;
-  readonly deliveryRepository: string;
-  readonly deliveryBase: string;
-} & (
-  | { readonly guard: 'newBranch'; readonly issueNumber: string | number }
-  | { readonly guard: 'continueBranch' }
-);
+export interface PlayerInput {
+  stateId: string;
+  role: 'coder';
+  sourceItem: string;
+  prompt: string;
+  result: Readonly<Record<string, string>>;
+  /** Backs the `<caller-input>` placeholder. */
+  callerInput: string | undefined;
+  pendingBossQuestion?: PendingBossQuestion;
+  bossReply?: string;
+}
 
 export type PlayerOutput =
-  | NamingDecision
-  | { readonly guard: 'refused'; readonly coderOutput: string }
-  | { readonly guard: 'needsBossReply'; readonly question: string };
+  | {
+      guard: 'newBranch';
+      branch: string;
+      issueNumber: number | string;
+      issueSummary: string;
+      deliveryRemote: string;
+      deliveryRepository: string;
+      deliveryBase: string;
+    }
+  | {
+      guard: 'continueBranch';
+      branch: string;
+      issueSummary: string;
+      deliveryRemote: string;
+      deliveryRepository: string;
+      deliveryBase: string;
+    }
+  | { guard: 'refused'; coderOutput: string }
+  | { guard: 'needsBossReply'; question: string };
 
-export type ScriptInput = {
-  readonly stateId: ScriptStateId;
-  readonly sourceItem: ScriptSourceItem;
-  readonly command: string;
-  readonly result: Readonly<Record<string, string>>;
-};
+export interface ScriptInput {
+  stateId: string;
+  sourceItem: string;
+  command: string;
+  values: Readonly<Record<string, string | undefined>>;
+  result: Readonly<Record<string, string>>;
+  keepStdout?: true;
+}
 
 export type ScriptOutput =
-  | { readonly guard: 'nameAvailable'; readonly exitStatus: number }
-  | { readonly guard: 'checksRefused'; readonly exitStatus: number }
-  | { readonly guard: 'branched'; readonly exitStatus: number }
-  | { readonly guard: 'checkoutUnconfirmed'; readonly exitStatus: number }
-  | { readonly guard: 'continued'; readonly exitStatus: number };
+  | { guard: 'commitRead'; exitStatus: number; stdout: string }
+  | { guard: 'noCommit'; exitStatus: number; stdout: string }
+  | { guard: 'nameAvailable'; exitStatus: number }
+  | { guard: 'checksRefused'; exitStatus: number }
+  | { guard: 'branched'; exitStatus: number }
+  | { guard: 'checkoutUnconfirmed'; exitStatus: number }
+  | { guard: 'continued'; exitStatus: number };
 
-type CheckFailure = 'new-branch-checks-failed' | 'continuation-checks-failed';
+export interface BranchContext {
+  /** The complete caller input, as received with the entry event. */
+  callerInput?: string;
+  /** The commit the HEAD read printed: the entry revision. Unset until that command succeeds. */
+  baseRevision?: string;
+  branch?: string;
+  /** Unpadded decimal string, `0` denoting no issue; set for a new branch only. */
+  issueNumber?: string;
+  issueSummary?: string;
+  deliveryRemote?: string;
+  deliveryRepository?: string;
+  deliveryBase?: string;
+  /** The terminal result `branch` returns. */
+  result?: BranchOutput;
+  pendingBossQuestion?: PendingBossQuestion;
+  bossReply?: string;
+  lastError?: JsonValue;
+}
 
-export type BranchPlaybookOutput =
-  | ({ readonly status: 'branched' | 'continued' } & BranchEvidence)
-  | { readonly status: 'refused'; readonly coderOutput: string }
-  | { readonly status: 'refused'; readonly reason: CheckFailure }
-  | { readonly status: 'checkout-unconfirmed'; readonly branch: string };
-
-export type BranchInput = Readonly<Record<never, never>>;
-
-export type BranchCompletion =
-  | 'branched' | 'continued' | 'refused' | 'checksRefused' | 'checkoutUnconfirmed';
-
-export type BranchContext = Partial<BranchEvidence> & {
-  readonly callerInput?: string;
-  readonly deliveryRemote?: string;
-  readonly deliveryRepository?: string;
-  readonly deliveryBase?: string;
-  readonly issueNumber?: string;
-  readonly reason?: CheckFailure;
-  readonly coderOutput?: string;
-  readonly completion?: BranchCompletion;
-  readonly lastError?: NormalizedError;
-  readonly pendingBossQuestion?: PendingBossQuestion;
-  readonly bossReply?: string;
-};
-
-/** Typed Boss surfaces: the caller's entry event and the Boss reply. */
 export type BranchEvent =
-  | { readonly type: 'START_BRANCH'; readonly callerInput: string }
-  | {
-      readonly type: 'BOSS_REPLY';
-      readonly answer: string;
-      readonly questionId?: ResumableStateId;
-    };
+  | { type: 'BOSS_INTENT'; bossIntent: string }
+  | { type: 'BOSS_INTERRUPT'; targetId: InterruptTargetId }
+  | { type: 'BOSS_REPLY'; answer: string; questionId?: string };
 
-/** No parallel group in this playbook. */
 export const concurrentRoleSets: readonly (readonly string[])[] = [];
 
-const CREATE_BRANCH_PROMPT = [
+const HEAD_READ_FAILED = "Git can read no commit at HEAD in this folder, and this work needs one. Make a commit, or start in the folder of your repository, then retry.";
+
+const READ_HEAD_COMMAND = [
+  "commit=$(git rev-parse -q --verify 'HEAD^{commit}') ||",
+  "  { echo 'Git can read no commit at HEAD: this work needs one.' >&2; exit 1; }",
+  "printf %s \"$commit\"",
+].join('\n');
+
+const NAME_BRANCH_PROMPT = [
   "Name the delivery branch in a short, read-only reply.",
   "Identify the delivery remote by name, its GitHub repository (HOST/OWNER/REPO) and the requested default branch, or `:default` if no base was supplied. Look up only missing remote or issue context.",
   "Ask Boss one specific question if the operation, destination, issue or work is ambiguous. Refuse with the reason if the destination conflicts or a named issue is missing or unreadable.",
@@ -130,702 +129,832 @@ const CREATE_BRANCH_PROMPT = [
   "> Original request: <caller-input>",
 ].join('\n');
 
-const CREATE_BRANCH_RESULTS = {
-  newBranch:
-    "Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <nonnegative JSON safe integer or nonempty ASCII decimal digit string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
-  continueBranch:
-    "Coder identifies an explicit request from Boss to continue on a named existing branch. A mention, a checkout or a collision alone is insufficient. Output shall include `branch: <exact name requested by Boss>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
-  refused:
-    "Coder reports the reason for refusal, such as a missing or unreadable issue or a conflicting destination. Output shall include `coderOutput: <verbatim final text>`.",
-  needsBossReply:
-    "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
-} as const;
+const CHECK_NEW_BRANCH_COMMAND = [
+  "branch='<branch>'",
+  "revision='<base-revision>'",
+  "remote='<delivery-remote>'",
+  "repository='<delivery-repository>'",
+  "base='<delivery-base>'",
+  "issue='<issue-number>'",
+  "node -e '",
+  "const { spawnSync } = require(\"node:child_process\");",
+  "const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);",
+  "function fail(reason) {",
+  "  console.error(reason);",
+  "  process.exit(1);",
+  "}",
+  "function run(tool, ...args) {",
+  "  const result = spawnSync(tool, args, { encoding: \"utf8\", stdio: [\"ignore\", \"pipe\", \"pipe\"] });",
+  "  if (result.status !== 0 || result.error) fail(tool + \" \" + args[0] + \" failed\");",
+  "  return result.stdout;",
+  "}",
+  "const git = (...args) => run(\"git\", ...args);",
+  "const ref = \"refs/heads/\" + branch;",
+  "function checkHead() {",
+  "  if (git(\"rev-parse\", \"--verify\", \"HEAD^{commit}\") !== revision + \"\\n\") fail(\"HEAD changed\");",
+  "}",
+  "checkHead();",
+  "git(\"check-ref-format\", ref);",
+  "if (git(\"check-ref-format\", \"--branch\", branch) !== branch + \"\\n\") fail(\"Invalid branch name\");",
+  "if (!/^[a-z0-9][a-z0-9.-]*\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$/i.test(repository) ||",
+  "    !remote || remote.startsWith(\"-\") || !base) fail(\"Invalid destination\");",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "const push = git(\"remote\", \"get-url\", \"--push\", \"--all\", \"--\", remote).replace(/\\n$/, \"\");",
+  "const urls = [\"https://\" + repository, \"ssh://git@\" + repository, \"git@\" + host + \":\" + owner + \"/\" + name];",
+  "if (!urls.some(url => [url, url + \".git\"].some(value => value.toLowerCase() === push.toLowerCase())))",
+  "  fail(\"Push destination mismatch\");",
+  "run(\"gh\", \"auth\", \"status\", \"--hostname\", host);",
+  "const repo = JSON.parse(run(\"gh\", \"repo\", \"view\", repository, \"--json\", \"nameWithOwner,defaultBranchRef\"));",
+  "const target = repo.defaultBranchRef?.name;",
+  "if (typeof repo.nameWithOwner !== \"string\" || repo.nameWithOwner.toLowerCase() !== (owner + \"/\" + name).toLowerCase() ||",
+  "    typeof target !== \"string\" || !target.trim() || (base !== \":default\" && base !== target))",
+  "  fail(\"Repository or default branch mismatch\");",
+  "if (!/^(0|[1-9][0-9]*)$/.test(issue) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(branch) ||",
+  "    (issue !== \"0\" && !branch.startsWith(\"issue-\" + issue + \"-\"))) fail(\"Invalid new branch name\");",
+  "if (git(\"for-each-ref\", \"--format=%(refname)\", \"--\", ref) !== \"\") fail(\"Local branch already exists\");",
+  "if (git(\"ls-remote\", \"--get-url\", \"--\", push) !== push + \"\\n\") fail(\"Push URL was redirected\");",
+  "if (git(\"ls-remote\", \"--heads\", \"--\", push, ref) !== \"\") fail(\"Remote branch already exists\");",
+  "checkHead();",
+  "' -- \"$branch\" \"$revision\" \"$remote\" \"$repository\" \"$base\" \"$issue\"",
+].join('\n');
 
-const COMMON = String.raw`const { spawnSync } = require("node:child_process");
-const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
-function fail(reason) {
-  console.error(reason);
-  process.exit(1);
-}
-function run(tool, ...args) {
-  const result = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  if (result.status !== 0 || result.error) fail(tool + " " + args[0] + " failed");
-  return result.stdout;
-}
-const git = (...args) => run("git", ...args);
-const ref = "refs/heads/" + branch;
-function checkHead() {
-  if (git("rev-parse", "--verify", "HEAD^{commit}") !== revision + "\n") fail("HEAD changed");
-}
-checkHead();
-git("check-ref-format", ref);
-if (git("check-ref-format", "--branch", branch) !== branch + "\n") fail("Invalid branch name");
-if (!/^[a-z0-9][a-z0-9.-]*\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository) ||
-    !remote || remote.startsWith("-") || !base) fail("Invalid destination");
-const [host, owner, name] = repository.split("/");
-const push = git("remote", "get-url", "--push", "--all", "--", remote).replace(/\n$/, "");
-const urls = ["https://" + repository, "ssh://git@" + repository, "git@" + host + ":" + owner + "/" + name];
-if (!urls.some(url => [url, url + ".git"].some(value => value.toLowerCase() === push.toLowerCase())))
-  fail("Push destination mismatch");
-run("gh", "auth", "status", "--hostname", host);
-const repo = JSON.parse(run("gh", "repo", "view", repository, "--json", "nameWithOwner,defaultBranchRef"));
-const target = repo.defaultBranchRef?.name;
-if (typeof repo.nameWithOwner !== "string" || repo.nameWithOwner.toLowerCase() !== (owner + "/" + name).toLowerCase() ||
-    typeof target !== "string" || !target.trim() || (base !== ":default" && base !== target))
-  fail("Repository or default branch mismatch");`;
+const CREATE_BRANCH_COMMAND = [
+  "branch='<branch>'",
+  "revision='<base-revision>'",
+  "remote='<delivery-remote>'",
+  "repository='<delivery-repository>'",
+  "base='<delivery-base>'",
+  "issue='<issue-number>'",
+  "node -e '",
+  "const { spawnSync } = require(\"node:child_process\");",
+  "const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);",
+  "function fail(reason) {",
+  "  console.error(reason);",
+  "  process.exit(1);",
+  "}",
+  "function run(tool, ...args) {",
+  "  const result = spawnSync(tool, args, { encoding: \"utf8\", stdio: [\"ignore\", \"pipe\", \"pipe\"] });",
+  "  if (result.status !== 0 || result.error) fail(tool + \" \" + args[0] + \" failed\");",
+  "  return result.stdout;",
+  "}",
+  "const git = (...args) => run(\"git\", ...args);",
+  "const ref = \"refs/heads/\" + branch;",
+  "function checkHead() {",
+  "  if (git(\"rev-parse\", \"--verify\", \"HEAD^{commit}\") !== revision + \"\\n\") fail(\"HEAD changed\");",
+  "}",
+  "checkHead();",
+  "git(\"check-ref-format\", ref);",
+  "if (git(\"check-ref-format\", \"--branch\", branch) !== branch + \"\\n\") fail(\"Invalid branch name\");",
+  "if (!/^[a-z0-9][a-z0-9.-]*\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$/i.test(repository) ||",
+  "    !remote || remote.startsWith(\"-\") || !base) fail(\"Invalid destination\");",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "const push = git(\"remote\", \"get-url\", \"--push\", \"--all\", \"--\", remote).replace(/\\n$/, \"\");",
+  "const urls = [\"https://\" + repository, \"ssh://git@\" + repository, \"git@\" + host + \":\" + owner + \"/\" + name];",
+  "if (!urls.some(url => [url, url + \".git\"].some(value => value.toLowerCase() === push.toLowerCase())))",
+  "  fail(\"Push destination mismatch\");",
+  "run(\"gh\", \"auth\", \"status\", \"--hostname\", host);",
+  "const repo = JSON.parse(run(\"gh\", \"repo\", \"view\", repository, \"--json\", \"nameWithOwner,defaultBranchRef\"));",
+  "const target = repo.defaultBranchRef?.name;",
+  "if (typeof repo.nameWithOwner !== \"string\" || repo.nameWithOwner.toLowerCase() !== (owner + \"/\" + name).toLowerCase() ||",
+  "    typeof target !== \"string\" || !target.trim() || (base !== \":default\" && base !== target))",
+  "  fail(\"Repository or default branch mismatch\");",
+  "if (!/^(0|[1-9][0-9]*)$/.test(issue) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(branch) ||",
+  "    (issue !== \"0\" && !branch.startsWith(\"issue-\" + issue + \"-\"))) fail(\"Invalid new branch name\");",
+  "if (git(\"for-each-ref\", \"--format=%(refname)\", \"--\", ref) !== \"\") fail(\"Local branch already exists\");",
+  "if (git(\"ls-remote\", \"--get-url\", \"--\", push) !== push + \"\\n\") fail(\"Push URL was redirected\");",
+  "if (git(\"ls-remote\", \"--heads\", \"--\", push, ref) !== \"\") fail(\"Remote branch already exists\");",
+  "checkHead();",
+  "git(\"switch\", \"-c\", branch);",
+  "if (git(\"symbolic-ref\", \"--quiet\", \"HEAD\") !== ref + \"\\n\") fail(\"Named branch is not checked out\");",
+  "checkHead();",
+  "' -- \"$branch\" \"$revision\" \"$remote\" \"$repository\" \"$base\" \"$issue\"",
+].join('\n');
 
-const FRESH = String.raw`if (!/^(0|[1-9][0-9]*)$/.test(issue) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(branch) ||
-    (issue !== "0" && !branch.startsWith("issue-" + issue + "-"))) fail("Invalid new branch name");
-if (git("for-each-ref", "--format=%(refname)", "--", ref) !== "") fail("Local branch already exists");
-if (git("ls-remote", "--get-url", "--", push) !== push + "\n") fail("Push URL was redirected");
-if (git("ls-remote", "--heads", "--", push, ref) !== "") fail("Remote branch already exists");
-checkHead();`;
-
-const CHECKOUT = String.raw`git("switch", "-c", branch);`;
-
-const ATTACHED = String.raw`if (git("symbolic-ref", "--quiet", "HEAD") !== ref + "\n") fail("Named branch is not checked out");
-checkHead();`;
-
-const VERIFY = String.raw`if (branch === target) fail("Cannot continue on the default branch");`;
-
-const SCRIPT_COMMANDS = {
-  checkNewBranch: [
-    "node -e '",
-    COMMON, FRESH,
-    "' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'",
-  ].join('\n'),
-  switchNewBranch: [
-    "node -e '",
-    COMMON, FRESH, CHECKOUT, ATTACHED,
-    "' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'",
-  ].join('\n'),
-  checkContinuation: [
-    "node -e '",
-    COMMON, VERIFY, ATTACHED,
-    "' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>'",
-  ].join('\n'),
-} as const;
-
-const SCRIPT_RESULTS = {
-  checkNewBranch: {
-    nameAvailable: 'The command exited with status zero.',
-    checksRefused: 'The command exited with a nonzero status.',
-  },
-  switchNewBranch: {
-    branched: 'The command exited with status zero.',
-    checkoutUnconfirmed: 'The command exited with a nonzero status.',
-  },
-  checkContinuation: {
-    continued: 'The command exited with status zero.',
-    checksRefused: 'The command exited with a nonzero status.',
-  },
-} as const;
-
-function bindScript(
-  template: string,
-  values: Readonly<Record<string, string | undefined>>,
-): string {
-  return template.replace(/'<([^<>]+)>'/g, (word, key: string) => {
-    const value = values[key];
-    if (value === undefined) return word;
-    if (value.includes('\0')) return "''";
-    return "'" + value.replace(/'/g, "'\\''") + "'";
-  });
-}
-
-function scriptInput(
-  context: BranchContext,
-  stateId: ScriptStateId,
-  sourceItem: ScriptSourceItem,
-): ScriptInput {
-  return {
-    stateId, sourceItem,
-    command: bindScript(SCRIPT_COMMANDS[stateId], {
-      branch: context.branch,
-      'base-revision': context.baseRevision,
-      'delivery-remote': context.deliveryRemote,
-      'delivery-repository': context.deliveryRepository,
-      'delivery-base': context.deliveryBase,
-      'issue-number': context.issueNumber,
-    }),
-    result: SCRIPT_RESULTS[stateId],
-  };
-}
-
-const STATE_DESCRIPTIONS = {
-  ready: 'Waiting for a delivery request.',
-  createBranch: 'Coder is naming the delivery branch and summarizing the request.',
-  checkNewBranch: 'Checking the destination and local and remote branch availability.',
-  switchNewBranch: 'Rechecking the destination and creating the new branch at the entry revision.',
-  checkContinuation: 'Verifying the requested current branch and delivery destination.',
-  awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
-  failed: 'Branch preparation stopped at a recoverable step.',
-  branched: 'Created and checked out the new branch at the entry revision.',
-  continued: 'Verified the named current branch for continuation without switching.',
-  refused: "Coder refused branch preparation and returned the full reason.",
-  checksRefused: 'Branch checks failed before checkout. See the script record for the failed check.',
-  checkoutUnconfirmed: 'Could not confirm creation and checkout of the new branch. Check the worktree before retrying.',
-} as const;
-
-type DescribedStateId = keyof typeof STATE_DESCRIPTIONS;
-
-function playbookMeta(stateId: DescribedStateId, role?: 'coder') {
-  return {
-    playbook: {
-      stateId,
-      description: STATE_DESCRIPTIONS[stateId],
-      ...(role === undefined ? {} : { role }),
-    },
-  };
-}
-
-/** A final state also publishes whether its outcome is success or failure. */
-function terminalMeta(
-  stateId: DescribedStateId,
-  terminal: 'success' | 'failure',
-) {
-  return {
-    playbook: {
-      stateId,
-      description: STATE_DESCRIPTIONS[stateId],
-      terminal,
-    },
-  };
-}
+const VERIFY_CONTINUATION_COMMAND = [
+  "branch='<branch>'",
+  "revision='<base-revision>'",
+  "remote='<delivery-remote>'",
+  "repository='<delivery-repository>'",
+  "base='<delivery-base>'",
+  "node -e '",
+  "const { spawnSync } = require(\"node:child_process\");",
+  "const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);",
+  "function fail(reason) {",
+  "  console.error(reason);",
+  "  process.exit(1);",
+  "}",
+  "function run(tool, ...args) {",
+  "  const result = spawnSync(tool, args, { encoding: \"utf8\", stdio: [\"ignore\", \"pipe\", \"pipe\"] });",
+  "  if (result.status !== 0 || result.error) fail(tool + \" \" + args[0] + \" failed\");",
+  "  return result.stdout;",
+  "}",
+  "const git = (...args) => run(\"git\", ...args);",
+  "const ref = \"refs/heads/\" + branch;",
+  "function checkHead() {",
+  "  if (git(\"rev-parse\", \"--verify\", \"HEAD^{commit}\") !== revision + \"\\n\") fail(\"HEAD changed\");",
+  "}",
+  "checkHead();",
+  "git(\"check-ref-format\", ref);",
+  "if (git(\"check-ref-format\", \"--branch\", branch) !== branch + \"\\n\") fail(\"Invalid branch name\");",
+  "if (!/^[a-z0-9][a-z0-9.-]*\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$/i.test(repository) ||",
+  "    !remote || remote.startsWith(\"-\") || !base) fail(\"Invalid destination\");",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "const push = git(\"remote\", \"get-url\", \"--push\", \"--all\", \"--\", remote).replace(/\\n$/, \"\");",
+  "const urls = [\"https://\" + repository, \"ssh://git@\" + repository, \"git@\" + host + \":\" + owner + \"/\" + name];",
+  "if (!urls.some(url => [url, url + \".git\"].some(value => value.toLowerCase() === push.toLowerCase())))",
+  "  fail(\"Push destination mismatch\");",
+  "run(\"gh\", \"auth\", \"status\", \"--hostname\", host);",
+  "const repo = JSON.parse(run(\"gh\", \"repo\", \"view\", repository, \"--json\", \"nameWithOwner,defaultBranchRef\"));",
+  "const target = repo.defaultBranchRef?.name;",
+  "if (typeof repo.nameWithOwner !== \"string\" || repo.nameWithOwner.toLowerCase() !== (owner + \"/\" + name).toLowerCase() ||",
+  "    typeof target !== \"string\" || !target.trim() || (base !== \":default\" && base !== target))",
+  "  fail(\"Repository or default branch mismatch\");",
+  "if (branch === target) fail(\"Cannot continue on the default branch\");",
+  "if (git(\"symbolic-ref\", \"--quiet\", \"HEAD\") !== ref + \"\\n\") fail(\"Named branch is not checked out\");",
+  "checkHead();",
+  "' -- \"$branch\" \"$revision\" \"$remote\" \"$repository\" \"$base\"",
+].join('\n');
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isNonEmptyString(value: unknown): value is string {
+function nonBlank(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-function isIssueNumber(value: unknown): value is string | number {
-  return typeof value === 'number'
-    ? Number.isSafeInteger(value) && value >= 0
-    : typeof value === 'string' && /^[0-9]+$/.test(value);
+/** Narrows an unknown done event to its actor output record. */
+function actorOutput(event: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(event)) return undefined;
+  const output = event.output;
+  return isRecord(output) ? output : undefined;
 }
 
-/**
- * Narrows an unknown event's `output` structurally to the declared `player`
- * contract. Output missing a field its guard requires narrows to `undefined`.
- */
-function playerOutputOf(event: unknown): PlayerOutput | undefined {
-  if (!isRecord(event) || !isRecord(event.output)) return undefined;
-  const output = event.output;
-  if (output.guard === 'refused' && isNonEmptyString(output.coderOutput)) {
-    return { guard: 'refused', coderOutput: output.coderOutput };
+function actorError(event: unknown): unknown {
+  return isRecord(event) ? event.error : undefined;
+}
+
+/** True where a script actor reported `guard` with an exit status consistent with it. */
+function scriptExited(event: unknown, guard: string, zero: boolean): boolean {
+  const output = actorOutput(event);
+  if (output === undefined || output.guard !== guard) return false;
+  const status = output.exitStatus;
+  if (typeof status !== 'number' || !Number.isInteger(status) || status < 0) return false;
+  return zero ? status === 0 : status > 0;
+}
+
+function keptStdout(event: unknown): string | undefined {
+  const stdout = actorOutput(event)?.stdout;
+  return typeof stdout === 'string' ? stdout : undefined;
+}
+
+/** A nonnegative JSON safe integer or a nonempty string of ASCII decimal digits, as its unpadded decimal string. */
+function issueNumberText(value: unknown): string | undefined {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? String(Math.abs(value)) : undefined;
   }
-  if (output.guard === 'needsBossReply' && isNonEmptyString(output.question)) {
-    return { guard: 'needsBossReply', question: output.question };
+  if (typeof value === 'string' && /^[0-9]+$/.test(value)) {
+    const unpadded = value.replace(/^0+/, '');
+    return unpadded === '' ? '0' : unpadded;
   }
-  const { branch, issueSummary, baseRevision, deliveryRemote, deliveryRepository, deliveryBase } = output;
-  if (!isNonEmptyString(branch) || !isNonEmptyString(issueSummary) ||
-      !isNonEmptyString(baseRevision) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseRevision) ||
-      !isNonEmptyString(deliveryRemote) || !isNonEmptyString(deliveryRepository) ||
-      !isNonEmptyString(deliveryBase)) return undefined;
-  const pins = { branch, issueSummary, baseRevision, deliveryRemote, deliveryRepository, deliveryBase };
-  if (output.guard === 'newBranch' && isIssueNumber(output.issueNumber)) {
-    return { guard: 'newBranch', ...pins, issueNumber: output.issueNumber };
-  }
-  if (output.guard === 'continueBranch') return { guard: 'continueBranch', ...pins };
   return undefined;
 }
 
-function scriptOutcome(event: unknown, guard: ScriptOutput['guard'], success: boolean) {
-  if (!isRecord(event) || !isRecord(event.output)) return false;
-  const output = event.output;
-  return Object.keys(output).length === 2 && output.guard === guard &&
-    typeof output.exitStatus === 'number' && Number.isInteger(output.exitStatus) &&
-    (success ? output.exitStatus === 0 : output.exitStatus > 0);
+interface Destination {
+  branch: string;
+  issueSummary: string;
+  deliveryRemote: string;
+  deliveryRepository: string;
+  deliveryBase: string;
 }
 
-/** Narrows an unknown event's `error` structurally to a JSON-safe record. */
-function normalizedErrorOf(event: unknown): NormalizedError {
-  const error = isRecord(event) ? event.error : undefined;
+function destination(output: Record<string, unknown>): Destination | undefined {
+  const { branch, issueSummary, deliveryRemote, deliveryRepository, deliveryBase } = output;
+  if (
+    !nonBlank(branch) ||
+    !nonBlank(issueSummary) ||
+    !nonBlank(deliveryRemote) ||
+    !nonBlank(deliveryRepository) ||
+    !nonBlank(deliveryBase)
+  ) {
+    return undefined;
+  }
+  return { branch, issueSummary, deliveryRemote, deliveryRepository, deliveryBase };
+}
+
+function newBranchChoice(event: unknown): (Destination & { issueNumber: string }) | undefined {
+  const output = actorOutput(event);
+  if (output === undefined || output.guard !== 'newBranch') return undefined;
+  const chosen = destination(output);
+  const issueNumber = issueNumberText(output.issueNumber);
+  return chosen === undefined || issueNumber === undefined ? undefined : { ...chosen, issueNumber };
+}
+
+function continuationChoice(event: unknown): Destination | undefined {
+  const output = actorOutput(event);
+  if (output === undefined || output.guard !== 'continueBranch') return undefined;
+  return destination(output);
+}
+
+function coderRefusal(event: unknown): string | undefined {
+  const output = actorOutput(event);
+  if (output === undefined || output.guard !== 'refused') return undefined;
+  return nonBlank(output.coderOutput) ? output.coderOutput : undefined;
+}
+
+function bossQuestion(event: unknown): string | undefined {
+  const output = actorOutput(event);
+  if (output === undefined || output.guard !== 'needsBossReply') return undefined;
+  return nonBlank(output.question) ? output.question : undefined;
+}
+
+function hasEntryRevision(context: BranchContext): boolean {
+  return typeof context.baseRevision === 'string';
+}
+
+function hasDestination(context: BranchContext): boolean {
+  return (
+    typeof context.branch === 'string' &&
+    typeof context.deliveryRemote === 'string' &&
+    typeof context.deliveryRepository === 'string' &&
+    typeof context.deliveryBase === 'string'
+  );
+}
+
+function preparedBranch(
+  context: BranchContext,
+): { branch: string; baseRevision: string; issueSummary: string } | undefined {
+  const { branch, baseRevision, issueSummary } = context;
+  if (typeof branch !== 'string' || typeof baseRevision !== 'string' || typeof issueSummary !== 'string') {
+    return undefined;
+  }
+  return { branch, baseRevision, issueSummary };
+}
+
+function normalizeError(error: unknown): JsonValue {
   if (error instanceof Error) {
-    const name = error.name || 'Error';
     return typeof error.stack === 'string'
-      ? { name, message: error.message, stack: error.stack }
-      : { name, message: error.message };
+      ? { name: error.name, message: error.message, stack: error.stack }
+      : { name: error.name, message: error.message };
   }
-  if (isRecord(error)) {
-    const name = typeof error.name === 'string' ? error.name : 'Error';
-    const message =
-      typeof error.message === 'string'
-        ? error.message
-        : 'actor rejected without a normalized error';
-    return typeof error.stack === 'string'
-      ? { name, message, stack: error.stack }
-      : { name, message };
+  return { name: 'Error', message: typeof error === 'string' ? error : 'Unknown actor error' };
+}
+
+function terminalResult(context: BranchContext): BranchOutput {
+  if (context.result === undefined) {
+    throw new Error('branch reached a final state without a terminal result');
   }
-  return {
-    name: 'Error',
-    message:
-      typeof error === 'string'
-        ? error
-        : 'actor rejected without a normalized error',
-  };
+  return context.result;
 }
 
-function isResumableStateId(value: string): value is ResumableStateId {
-  return (RESUMABLE_STATE_IDS as readonly string[]).includes(value);
+/** One guarded root `BOSS_INTERRUPT` arm per jumpable state. */
+function bossInterrupts(ids: readonly InterruptTargetId[]) {
+  return ids.map(
+    (targetId) =>
+      ({
+        guard: { type: 'interruptTo', params: { targetId } },
+        target: `#${targetId}`,
+        reenter: true,
+        actions: 'prepareInterrupt',
+      }) as const,
+  );
 }
 
-type ResumeTransition = {
-  readonly guard: {
-    readonly type: 'canResume';
-    readonly params: { readonly stateId: ResumableStateId };
-  };
-  readonly target: `#${ResumableStateId}`;
-  readonly reenter: true;
-  readonly actions: 'acceptBossReply';
-};
-
-/** Builds one guarded `BOSS_REPLY` resume arm per registered working-leaf id. */
-function resumableStates(
-  ids: readonly ResumableStateId[],
-): ResumeTransition[] {
-  return ids.map((id) => ({
-    guard: { type: 'canResume', params: { stateId: id } },
-    target: `#${id}`,
-    reenter: true,
-    actions: 'acceptBossReply',
-  }));
+/** One guarded `BOSS_REPLY` arm per working leaf that may wait for Boss. */
+function resumableStates(ids: readonly ResumableStateId[]) {
+  return ids.map(
+    (stateId) =>
+      ({
+        guard: { type: 'replyResumes', params: { stateId } },
+        target: `#${stateId}`,
+        actions: 'storeBossReply',
+      }) as const,
+  );
 }
 
-const machineSetup = setup({
-  types: {} as {
-    context: BranchContext;
-    events: BranchEvent;
-    input: BranchInput;
-    output: BranchPlaybookOutput;
+export const branchMachine = setup({
+  types: {
+    context: {} as BranchContext,
+    events: {} as BranchEvent,
+    input: {} as BranchMachineInput,
+    output: {} as BranchOutput,
   },
   actors: {
-    script: fromPromise<ScriptOutput, ScriptInput>(async () => {
-      throw new Error('script actor must be provided by the runner');
-    }),
     player: fromPromise<PlayerOutput, PlayerInput>(async () => {
       throw new Error('player actor must be provided by the runner');
     }),
-  },
-  guards: {
-    // The entry guard validates the text the current event supplies, before
-    // the entry action copies it into context.
-    givesRequest: ({ event }) =>
-      event.type === 'START_BRANCH' && isNonEmptyString(event.callerInput),
-    isNewBranch: ({ event }) => playerOutputOf(event)?.guard === 'newBranch',
-    isContinueBranch: ({ event }) => playerOutputOf(event)?.guard === 'continueBranch',
-    isNameAvailable: ({ event }) => scriptOutcome(event, 'nameAvailable', true),
-    isChecksRefused: ({ event }) => scriptOutcome(event, 'checksRefused', false),
-    isBranched: ({ event }) => scriptOutcome(event, 'branched', true),
-    isCheckoutUnconfirmed: ({ event }) => scriptOutcome(event, 'checkoutUnconfirmed', false),
-    isContinued: ({ event }) => scriptOutcome(event, 'continued', true),
-    isRefused: ({ event }) => playerOutputOf(event)?.guard === 'refused',
-    needsBossReply: (
-      { event },
-      params: { readonly stateId: ResumableStateId },
-    ) =>
-      playerOutputOf(event)?.guard === 'needsBossReply' &&
-      isResumableStateId(params.stateId),
-    canResume: (
-      { context, event },
-      params: { readonly stateId: ResumableStateId },
-    ) => {
-      if (event.type !== 'BOSS_REPLY' || !isNonEmptyString(event.answer)) {
-        return false;
-      }
-      const pending = context.pendingBossQuestion;
-      if (pending === undefined || pending.resumeStateId !== params.stateId) {
-        return false;
-      }
-      return (
-        event.questionId === undefined ||
-        event.questionId === pending.questionId
-      );
-    },
+    script: fromPromise<ScriptOutput, ScriptInput>(async () => {
+      throw new Error('script actor must be provided by the runner');
+    }),
   },
   actions: {
     'playbook.acceptedOutcome': (
       _args,
-      _params: {
-        readonly source: string;
-        readonly target: string;
-        readonly acceptedOutcome: string;
-      },
+      _params: { source: string; target: string; acceptedOutcome: string },
     ) => undefined,
-    startBranch: assign(({ event }): Partial<BranchContext> => {
-      if (event.type !== 'START_BRANCH') return {};
-      return {
-        callerInput: event.callerInput,
-        lastError: undefined,
-        pendingBossQuestion: undefined,
-        bossReply: undefined,
-        issueNumber: undefined,
-        deliveryRemote: undefined,
-        deliveryRepository: undefined,
-        deliveryBase: undefined,
-        branch: undefined,
-        baseRevision: undefined,
-        issueSummary: undefined,
-      };
-    }),
-    rememberDecision: assign(({ event }): Partial<BranchContext> => {
-      const output = playerOutputOf(event);
-      if (output?.guard !== 'newBranch' && output?.guard !== 'continueBranch') return {};
-      return {
-        branch: output.branch,
-        baseRevision: output.baseRevision,
-        issueSummary: output.issueSummary,
-        deliveryRemote: output.deliveryRemote,
-        deliveryRepository: output.deliveryRepository,
-        deliveryBase: output.deliveryBase,
-        issueNumber: output.guard === 'newBranch'
-          ? String(output.issueNumber).replace(/^0+(?=[0-9])/, '')
-          : undefined,
-        pendingBossQuestion: undefined,
-        bossReply: undefined,
-      };
-    }),
-    rememberBranched: assign({ completion: 'branched' }),
-    rememberContinued: assign({ completion: 'continued' }),
-    rememberCheckoutUnconfirmed: assign({ completion: 'checkoutUnconfirmed' }),
-    refuseNewBranch: assign({ completion: 'checksRefused', reason: 'new-branch-checks-failed' }),
-    refuseContinuation: assign({ completion: 'checksRefused', reason: 'continuation-checks-failed' }),
-    rememberRefused: assign(({ context, event }): Partial<BranchContext> => {
-      const output = playerOutputOf(event);
-      if (output?.guard !== 'refused') return {};
-      return {
-        coderOutput: output.coderOutput,
-        completion: 'refused',
-        ...(context.pendingBossQuestion === undefined
-          ? {}
-          : { pendingBossQuestion: undefined }),
-        ...(context.bossReply === undefined ? {} : { bossReply: undefined }),
-      };
-    }),
-    setPendingBossQuestion: assign(
-      (
-        { context, event },
-        params: {
-          readonly stateId: ResumableStateId;
-          readonly sourceItem: BranchSourceItem;
-        },
-      ): Partial<BranchContext> => {
-        const output = playerOutputOf(event);
-        if (output?.guard !== 'needsBossReply') return {};
-        return {
-          pendingBossQuestion: {
-            questionId: params.stateId,
-            resumeStateId: params.stateId,
-            sourceItem: params.sourceItem,
-            asker: { kind: 'role', roleId: 'coder' },
-            question: output.question,
-          },
-          ...(context.bossReply === undefined ? {} : { bossReply: undefined }),
-        };
-      },
-    ),
-    acceptBossReply: assign(({ event }): Partial<BranchContext> =>
-      event.type === 'BOSS_REPLY' ? { bossReply: event.answer } : {},
-    ),
-    clearBossReplyContext: assign(({ context }): Partial<BranchContext> =>
-      context.pendingBossQuestion === undefined &&
-      context.bossReply === undefined
-        ? {}
-        : { pendingBossQuestion: undefined, bossReply: undefined },
-    ),
-    rememberActorError: assign(({ event }): Partial<BranchContext> => ({
-      lastError: normalizedErrorOf(event),
+    startRequest: assign(({ event }) => ({
+      callerInput: event.type === 'BOSS_INTENT' ? event.bossIntent : undefined,
+      baseRevision: undefined,
+      branch: undefined,
+      issueNumber: undefined,
+      issueSummary: undefined,
+      deliveryRemote: undefined,
+      deliveryRepository: undefined,
+      deliveryBase: undefined,
+      result: undefined,
+      pendingBossQuestion: undefined,
+      bossReply: undefined,
+      lastError: undefined,
     })),
-    rememberMalformedScriptOutput: assign((): Partial<BranchContext> => ({
-      lastError: {
-        name: 'MalformedScriptOutput',
-        message: 'Branch script returned an invalid exit status or guard.',
-      },
+    prepareInterrupt: assign({
+      branch: undefined,
+      issueNumber: undefined,
+      issueSummary: undefined,
+      deliveryRemote: undefined,
+      deliveryRepository: undefined,
+      deliveryBase: undefined,
+      result: undefined,
+      pendingBossQuestion: undefined,
+      bossReply: undefined,
+      lastError: undefined,
+    }),
+    rememberBaseRevision: assign(({ event }) => {
+      const stdout = keptStdout(event);
+      return stdout === undefined ? {} : { baseRevision: stdout };
+    }),
+    rememberNewBranch: assign(({ event }) => newBranchChoice(event) ?? {}),
+    rememberContinuation: assign(({ event }) => {
+      const chosen = continuationChoice(event);
+      return chosen === undefined ? {} : { ...chosen, issueNumber: undefined };
+    }),
+    returnCoderRefusal: assign(({ event }) => {
+      const coderOutput = coderRefusal(event);
+      const result: BranchOutput | undefined =
+        coderOutput === undefined ? undefined : { status: 'refused', coderOutput };
+      return { result };
+    }),
+    returnBranched: assign(({ context }) => {
+      const prepared = preparedBranch(context);
+      const result: BranchOutput | undefined =
+        prepared === undefined ? undefined : { status: 'branched', ...prepared };
+      return { result };
+    }),
+    returnContinued: assign(({ context }) => {
+      const prepared = preparedBranch(context);
+      const result: BranchOutput | undefined =
+        prepared === undefined ? undefined : { status: 'continued', ...prepared };
+      return { result };
+    }),
+    returnNewBranchChecksFailed: assign((): { result: BranchOutput } => ({
+      result: { status: 'refused', reason: 'new-branch-checks-failed' },
     })),
-    rememberMalformedPlayerOutput: assign((): Partial<BranchContext> => ({
-      lastError: {
-        name: 'MalformedPlayerOutput',
-        message:
-          'Coder result for BRANCH-1 did not satisfy a declared outcome of its result contract.',
-      },
+    returnContinuationChecksFailed: assign((): { result: BranchOutput } => ({
+      result: { status: 'refused', reason: 'continuation-checks-failed' },
     })),
-    rememberMalformedBossReply: assign((): Partial<BranchContext> => ({
-      lastError: {
-        name: 'MalformedBossReply',
-        message:
-          'BOSS_REPLY carried an empty answer or named no pending question.',
-      },
+    returnCheckoutUnconfirmed: assign(({ context }) => {
+      const result: BranchOutput | undefined =
+        typeof context.branch === 'string'
+          ? { status: 'checkout-unconfirmed', branch: context.branch }
+          : undefined;
+      return { result };
+    }),
+    setPendingBossQuestion: assign(({ event }) => {
+      const question = bossQuestion(event);
+      const pendingBossQuestion: PendingBossQuestion | undefined =
+        question === undefined
+          ? undefined
+          : {
+              questionId: 'nameBranch',
+              resumeStateId: 'nameBranch',
+              sourceItem: 'branch-1',
+              asker: { kind: 'role', roleId: 'coder' },
+              question,
+            };
+      return { pendingBossQuestion, bossReply: undefined };
+    }),
+    storeBossReply: assign(({ event }) => (event.type === 'BOSS_REPLY' ? { bossReply: event.answer } : {})),
+    clearBossReplyContext: assign({ pendingBossQuestion: undefined, bossReply: undefined }),
+    rememberHeadReadFailure: assign((): { lastError: JsonValue } => ({
+      lastError: { name: 'Error', message: HEAD_READ_FAILED },
+    })),
+    rememberActorError: assign(({ event }) => ({ lastError: normalizeError(actorError(event)) })),
+    rememberMalformedOutput: assign((): { lastError: JsonValue } => ({
+      lastError: { name: 'Error', message: 'The step returned output that matches none of its declared results.' },
+    })),
+    rememberInvalidReply: assign((): { lastError: JsonValue } => ({
+      lastError: { name: 'Error', message: 'Boss reply was empty or answered no pending question.' },
     })),
   },
-});
-
-export const branchMachine = machineSetup.createMachine({
+  guards: {
+    entryHasRequest: ({ event }) => event.type === 'BOSS_INTENT' && nonBlank(event.bossIntent),
+    interruptTo: ({ context, event }, params: { targetId: InterruptTargetId }) =>
+      event.type === 'BOSS_INTERRUPT' &&
+      event.targetId === params.targetId &&
+      nonBlank(context.callerInput) &&
+      hasEntryRevision(context),
+    replyResumes: ({ context, event }, params: { stateId: ResumableStateId }) => {
+      const pending = context.pendingBossQuestion;
+      return (
+        event.type === 'BOSS_REPLY' &&
+        nonBlank(event.answer) &&
+        pending !== undefined &&
+        pending.resumeStateId === params.stateId &&
+        (event.questionId === undefined || event.questionId === pending.questionId)
+      );
+    },
+    commitRead: ({ context, event }) =>
+      scriptExited(event, 'commitRead', true) &&
+      keptStdout(event) !== undefined &&
+      typeof context.callerInput === 'string',
+    noCommit: ({ event }) => scriptExited(event, 'noCommit', false),
+    newBranchChosen: ({ context, event }) => newBranchChoice(event) !== undefined && hasEntryRevision(context),
+    continuationChosen: ({ context, event }) =>
+      continuationChoice(event) !== undefined && hasEntryRevision(context),
+    coderRefused: ({ event }) => coderRefusal(event) !== undefined,
+    coderAsksBoss: ({ event }) => bossQuestion(event) !== undefined,
+    nameAvailable: ({ context, event }) =>
+      scriptExited(event, 'nameAvailable', true) &&
+      hasEntryRevision(context) &&
+      hasDestination(context) &&
+      typeof context.issueNumber === 'string',
+    newBranchChecksRefused: ({ event }) => scriptExited(event, 'checksRefused', false),
+    branched: ({ context, event }) =>
+      scriptExited(event, 'branched', true) && preparedBranch(context) !== undefined,
+    checkoutUnconfirmed: ({ context, event }) =>
+      scriptExited(event, 'checkoutUnconfirmed', false) && typeof context.branch === 'string',
+    continued: ({ context, event }) =>
+      scriptExited(event, 'continued', true) && preparedBranch(context) !== undefined,
+    continuationChecksRefused: ({ event }) => scriptExited(event, 'checksRefused', false),
+  },
+}).createMachine({
   id: 'branch',
+  description:
+    'Prepares one delivery at the current commit by creating a new delivery branch or verifying explicit continuation.',
   initial: 'ready',
-  context: () => ({}),
-  output: ({ context }): BranchPlaybookOutput => {
-    if (context.completion === 'checksRefused' && context.reason) {
-      return { status: 'refused', reason: context.reason };
-    }
-    if (context.completion === 'checkoutUnconfirmed' && context.branch) {
-      return { status: 'checkout-unconfirmed', branch: context.branch };
-    }
-    if (context.completion === 'branched' || context.completion === 'continued') {
-      if (
-        !isNonEmptyString(context.branch) ||
-        !isNonEmptyString(context.baseRevision) ||
-        !isNonEmptyString(context.issueSummary)
-      ) {
-        throw new Error(
-          'BRANCH reached branched without the exact branch name, base revision, and issue summary',
-        );
-      }
-      return {
-        status: context.completion,
-        branch: context.branch,
-        baseRevision: context.baseRevision,
-        issueSummary: context.issueSummary,
-      };
-    }
-    if (context.completion === 'refused') {
-      if (!isNonEmptyString(context.coderOutput)) {
-        throw new Error("BRANCH reached refused without Coder's complete result");
-      }
-      return { status: 'refused', coderOutput: context.coderOutput };
-    }
-    throw new Error('BRANCH reached a final state without a recorded completion');
+  context: {},
+  output: ({ context }) => terminalResult(context),
+  on: {
+    BOSS_INTERRUPT: bossInterrupts(['nameBranch']),
   },
   states: {
     ready: {
       id: 'ready',
-      description: STATE_DESCRIPTIONS.ready,
-      meta: playbookMeta('ready'),
+      description: 'Waiting for the caller to give the development request.',
       tags: ['playbook.parked'],
-      on: {
-        START_BRANCH: {
-          guard: 'givesRequest',
-          target: 'createBranch',
-          actions: 'startBranch',
+      meta: {
+        playbook: {
+          stateId: 'ready',
+          description: 'Waiting for the caller to give the development request.',
         },
       },
+      on: {
+        BOSS_INTENT: { guard: 'entryHasRequest', target: 'readHead', actions: 'startRequest' },
+      },
     },
-    createBranch: {
-      id: 'createBranch',
-      description: STATE_DESCRIPTIONS.createBranch,
-      meta: playbookMeta('createBranch', 'coder'),
+    readHead: {
+      id: 'readHead',
+      description: 'Reading the commit at HEAD as the entry revision.',
       tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'readHead',
+          description: 'Reading the commit at HEAD as the entry revision.',
+        },
+      },
+      invoke: {
+        src: 'script',
+        input: (): ScriptInput => ({
+          stateId: 'readHead',
+          sourceItem: 'branch-20',
+          command: READ_HEAD_COMMAND,
+          values: {},
+          result: {
+            commitRead: "The command exited with status zero. Output shall include `baseRevision: <standard output>`.",
+            noCommit: "The command exited with a nonzero status.",
+          },
+          keepStdout: true,
+        }),
+        onDone: [
+          { guard: 'commitRead', target: 'nameBranch', actions: 'rememberBaseRevision' },
+          { guard: 'noCommit', target: 'failed', actions: 'rememberHeadReadFailure' },
+          { target: 'failed', actions: 'rememberMalformedOutput' },
+        ],
+        onError: { target: 'failed', actions: 'rememberActorError' },
+      },
+    },
+    nameBranch: {
+      id: 'nameBranch',
+      description: 'Coder names the delivery branch and its destination.',
+      tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'nameBranch',
+          description: 'Coder names the delivery branch and its destination.',
+          role: 'coder',
+        },
+      },
       invoke: {
         src: 'player',
         input: ({ context }): PlayerInput => ({
-          stateId: 'createBranch',
+          stateId: 'nameBranch',
           role: 'coder',
-          sourceItem: 'BRANCH-1',
-          prompt: CREATE_BRANCH_PROMPT,
-          result: CREATE_BRANCH_RESULTS,
-          // Entry is guarded on a non-empty caller input, so this state is
-          // never entered without it.
-          callerInput: context.callerInput ?? '',
+          sourceItem: 'branch-1',
+          prompt: NAME_BRANCH_PROMPT,
+          result: {
+            newBranch: "Coder's reply affirmatively supports, independent of its presentation, the choice of a new branch. Output shall include `branch: <proposed new branch name>`, `issueNumber: <issue number as a nonnegative JSON safe integer or a nonempty string of ASCII decimal digits, 0 for no issue>`, `issueSummary: <one-sentence summary of the issue and its comments or the request>`, `deliveryRemote: <delivery remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch, or :default if no base was supplied>`.",
+            continueBranch: "Coder's reply affirmatively supports, independent of its presentation, the choice of continuation on a named existing branch. Output shall include `branch: <exact name of the existing branch, including any slashes>`, `issueSummary: <one-sentence summary of the issue and its comments or the request>`, `deliveryRemote: <delivery remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch, or :default if no base was supplied>`.",
+            refused: "Coder's reply affirmatively supports, independent of its presentation, a refusal with its reason. Output shall include `coderOutput: <verbatim final text>`.",
+            needsBossReply:
+              "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
+          },
+          callerInput: context.callerInput,
           ...(context.pendingBossQuestion === undefined
             ? {}
             : { pendingBossQuestion: context.pendingBossQuestion }),
-          ...(context.bossReply === undefined
-            ? {}
-            : { bossReply: context.bossReply }),
+          ...(context.bossReply === undefined ? {} : { bossReply: context.bossReply }),
         }),
         onDone: [
           {
-            guard: 'isNewBranch',
+            guard: 'newBranchChosen',
             target: 'checkNewBranch',
             actions: [
               {
                 type: 'playbook.acceptedOutcome',
-                params: {
-                  source: 'createBranch',
-                  target: 'checkNewBranch',
-                  acceptedOutcome: 'newBranch',
-                },
+                params: { source: 'nameBranch', target: 'checkNewBranch', acceptedOutcome: 'newBranch' },
               },
-              'rememberDecision',
+              'rememberNewBranch',
+              'clearBossReplyContext',
             ],
           },
           {
-            guard: 'isContinueBranch',
-            target: 'checkContinuation',
+            guard: 'continuationChosen',
+            target: 'verifyContinuation',
             actions: [
               {
                 type: 'playbook.acceptedOutcome',
                 params: {
-                  source: 'createBranch',
-                  target: 'checkContinuation',
+                  source: 'nameBranch',
+                  target: 'verifyContinuation',
                   acceptedOutcome: 'continueBranch',
                 },
               },
-              'rememberDecision',
+              'rememberContinuation',
+              'clearBossReplyContext',
             ],
           },
           {
-            guard: 'isRefused',
-            target: 'refused',
+            guard: 'coderRefused',
+            target: 'refusedByCoder',
             actions: [
               {
                 type: 'playbook.acceptedOutcome',
-                params: {
-                  source: 'createBranch',
-                  target: 'refused',
-                  acceptedOutcome: 'refused',
-                },
+                params: { source: 'nameBranch', target: 'refusedByCoder', acceptedOutcome: 'refused' },
               },
-              'rememberRefused',
+              'returnCoderRefusal',
+              'clearBossReplyContext',
             ],
           },
           {
-            guard: {
-              type: 'needsBossReply',
-              params: { stateId: 'createBranch' },
-            },
+            guard: 'coderAsksBoss',
             target: 'awaitBossReply',
             actions: [
               {
                 type: 'playbook.acceptedOutcome',
-                params: {
-                  source: 'createBranch',
-                  target: 'awaitBossReply',
-                  acceptedOutcome: 'needsBossReply',
-                },
+                params: { source: 'nameBranch', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' },
               },
-              {
-                type: 'setPendingBossQuestion',
-                params: { stateId: 'createBranch', sourceItem: 'BRANCH-1' },
-              },
+              'setPendingBossQuestion',
             ],
           },
-          {
-            target: 'failed',
-            actions: 'rememberMalformedPlayerOutput',
-          },
+          { target: 'failed', actions: ['clearBossReplyContext', 'rememberMalformedOutput'] },
         ],
-        onError: { target: 'failed', actions: 'rememberActorError' },
+        onError: { target: 'failed', actions: ['clearBossReplyContext', 'rememberActorError'] },
       },
     },
     checkNewBranch: {
       id: 'checkNewBranch',
-      description: STATE_DESCRIPTIONS.checkNewBranch,
-      meta: playbookMeta('checkNewBranch'),
+      description: 'Checking the new branch name and destination without checkout.',
       tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'checkNewBranch',
+          description: 'Checking the new branch name and destination without checkout.',
+        },
+      },
       invoke: {
         src: 'script',
-        input: ({ context }) => scriptInput(context, 'checkNewBranch', 'BRANCH-14'),
+        input: ({ context }): ScriptInput => ({
+          stateId: 'checkNewBranch',
+          sourceItem: 'branch-14',
+          command: CHECK_NEW_BRANCH_COMMAND,
+          values: {
+            branch: context.branch,
+            'base-revision': context.baseRevision,
+            'delivery-remote': context.deliveryRemote,
+            'delivery-repository': context.deliveryRepository,
+            'delivery-base': context.deliveryBase,
+            'issue-number': context.issueNumber,
+          },
+          result: {
+            nameAvailable: "The command exited with status zero.",
+            checksRefused: "The command exited with a nonzero status.",
+          },
+        }),
         onDone: [
-          { guard: 'isNameAvailable', target: 'switchNewBranch' },
-          { guard: 'isChecksRefused', target: 'checksRefused', actions: 'refuseNewBranch' },
-          { target: 'failed', actions: 'rememberMalformedScriptOutput' },
+          { guard: 'nameAvailable', target: 'createBranch' },
+          {
+            guard: 'newBranchChecksRefused',
+            target: 'newBranchChecksFailed',
+            actions: 'returnNewBranchChecksFailed',
+          },
+          { target: 'failed', actions: 'rememberMalformedOutput' },
         ],
         onError: { target: 'failed', actions: 'rememberActorError' },
       },
     },
-    switchNewBranch: {
-      id: 'switchNewBranch',
-      description: STATE_DESCRIPTIONS.switchNewBranch,
-      meta: playbookMeta('switchNewBranch'),
+    createBranch: {
+      id: 'createBranch',
+      description: 'Rechecking, then creating and attaching the new branch and confirming it.',
       tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'createBranch',
+          description: 'Rechecking, then creating and attaching the new branch and confirming it.',
+        },
+      },
       invoke: {
         src: 'script',
-        input: ({ context }) => scriptInput(context, 'switchNewBranch', 'BRANCH-15'),
+        input: ({ context }): ScriptInput => ({
+          stateId: 'createBranch',
+          sourceItem: 'branch-15',
+          command: CREATE_BRANCH_COMMAND,
+          values: {
+            branch: context.branch,
+            'base-revision': context.baseRevision,
+            'delivery-remote': context.deliveryRemote,
+            'delivery-repository': context.deliveryRepository,
+            'delivery-base': context.deliveryBase,
+            'issue-number': context.issueNumber,
+          },
+          result: {
+            branched: "The command exited with status zero.",
+            checkoutUnconfirmed: "The command exited with a nonzero status.",
+          },
+        }),
         onDone: [
-          { guard: 'isBranched', target: 'branched', actions: 'rememberBranched' },
-          { guard: 'isCheckoutUnconfirmed', target: 'checkoutUnconfirmed', actions: 'rememberCheckoutUnconfirmed' },
-          { target: 'failed', actions: 'rememberMalformedScriptOutput' },
+          { guard: 'branched', target: 'branched', actions: 'returnBranched' },
+          {
+            guard: 'checkoutUnconfirmed',
+            target: 'checkoutUnconfirmed',
+            actions: 'returnCheckoutUnconfirmed',
+          },
+          { target: 'failed', actions: 'rememberMalformedOutput' },
         ],
         onError: { target: 'failed', actions: 'rememberActorError' },
       },
     },
-    checkContinuation: {
-      id: 'checkContinuation',
-      description: STATE_DESCRIPTIONS.checkContinuation,
-      meta: playbookMeta('checkContinuation'),
+    verifyContinuation: {
+      id: 'verifyContinuation',
+      description: 'Verifying explicit continuation on the attached branch without creating or switching.',
       tags: ['playbook.busy'],
+      meta: {
+        playbook: {
+          stateId: 'verifyContinuation',
+          description: 'Verifying explicit continuation on the attached branch without creating or switching.',
+        },
+      },
       invoke: {
         src: 'script',
-        input: ({ context }) => scriptInput(context, 'checkContinuation', 'BRANCH-16'),
+        input: ({ context }): ScriptInput => ({
+          stateId: 'verifyContinuation',
+          sourceItem: 'branch-16',
+          command: VERIFY_CONTINUATION_COMMAND,
+          values: {
+            branch: context.branch,
+            'base-revision': context.baseRevision,
+            'delivery-remote': context.deliveryRemote,
+            'delivery-repository': context.deliveryRepository,
+            'delivery-base': context.deliveryBase,
+          },
+          result: {
+            continued: "The command exited with status zero.",
+            checksRefused: "The command exited with a nonzero status.",
+          },
+        }),
         onDone: [
-          { guard: 'isContinued', target: 'continued', actions: 'rememberContinued' },
-          { guard: 'isChecksRefused', target: 'checksRefused', actions: 'refuseContinuation' },
-          { target: 'failed', actions: 'rememberMalformedScriptOutput' },
+          { guard: 'continued', target: 'continued', actions: 'returnContinued' },
+          {
+            guard: 'continuationChecksRefused',
+            target: 'continuationChecksFailed',
+            actions: 'returnContinuationChecksFailed',
+          },
+          { target: 'failed', actions: 'rememberMalformedOutput' },
         ],
         onError: { target: 'failed', actions: 'rememberActorError' },
       },
     },
     awaitBossReply: {
       id: 'awaitBossReply',
-      description: STATE_DESCRIPTIONS.awaitBossReply,
-      meta: playbookMeta('awaitBossReply'),
+      description: "Waiting for Boss to answer the acting agent's question.",
       tags: ['playbook.parked'],
+      meta: {
+        playbook: {
+          stateId: 'awaitBossReply',
+          description: "Waiting for Boss to answer the acting agent's question.",
+        },
+      },
       on: {
         BOSS_REPLY: [
-          ...resumableStates(RESUMABLE_STATE_IDS),
-          {
-            target: 'failed',
-            actions: ['rememberMalformedBossReply', 'clearBossReplyContext'],
-          },
+          ...resumableStates(['nameBranch']),
+          { target: 'failed', actions: ['clearBossReplyContext', 'rememberInvalidReply'] },
         ],
-        START_BRANCH: {
-          guard: 'givesRequest',
-          target: 'createBranch',
-          actions: 'startBranch',
-        },
+        BOSS_INTENT: { guard: 'entryHasRequest', target: 'readHead', actions: 'startRequest' },
       },
     },
     failed: {
       id: 'failed',
-      description: STATE_DESCRIPTIONS.failed,
-      meta: playbookMeta('failed'),
+      description: 'A step failed; waiting for Boss to give a request again.',
       tags: ['playbook.parked'],
-      on: {
-        START_BRANCH: {
-          guard: 'givesRequest',
-          target: 'createBranch',
-          actions: 'startBranch',
+      meta: {
+        playbook: {
+          stateId: 'failed',
+          description: 'A step failed; waiting for Boss to give a request again.',
         },
+      },
+      on: {
+        BOSS_INTENT: { guard: 'entryHasRequest', target: 'readHead', actions: 'startRequest' },
       },
     },
     branched: {
       id: 'branched',
-      description: STATE_DESCRIPTIONS.branched,
-      meta: terminalMeta('branched', 'success'),
       type: 'final',
+      description: 'The new branch was created, attached and confirmed at the entry revision.',
+      meta: {
+        playbook: {
+          stateId: 'branched',
+          description: 'The new branch was created, attached and confirmed at the entry revision.',
+          terminal: 'success',
+        },
+      },
     },
     continued: {
       id: 'continued',
-      description: STATE_DESCRIPTIONS.continued,
-      meta: terminalMeta('continued', 'success'),
       type: 'final',
+      description: 'Continuation on the named existing branch was verified without creating or switching.',
+      meta: {
+        playbook: {
+          stateId: 'continued',
+          description: 'Continuation on the named existing branch was verified without creating or switching.',
+          terminal: 'success',
+        },
+      },
     },
-    checksRefused: {
-      id: 'checksRefused',
-      description: STATE_DESCRIPTIONS.checksRefused,
-      meta: terminalMeta('checksRefused', 'failure'),
+    refusedByCoder: {
+      id: 'refusedByCoder',
       type: 'final',
+      description: "Coder refused the request; Coder's complete report is returned.",
+      meta: {
+        playbook: {
+          stateId: 'refusedByCoder',
+          description: "Coder refused the request; Coder's complete report is returned.",
+          terminal: 'failure',
+        },
+      },
+    },
+    newBranchChecksFailed: {
+      id: 'newBranchChecksFailed',
+      type: 'final',
+      description: 'A new branch check failed; the new branch was refused without checkout.',
+      meta: {
+        playbook: {
+          stateId: 'newBranchChecksFailed',
+          description: 'A new branch check failed; the new branch was refused without checkout.',
+          terminal: 'failure',
+        },
+      },
+    },
+    continuationChecksFailed: {
+      id: 'continuationChecksFailed',
+      type: 'final',
+      description: 'A continuation check failed; continuation was refused without checkout.',
+      meta: {
+        playbook: {
+          stateId: 'continuationChecksFailed',
+          description: 'A continuation check failed; continuation was refused without checkout.',
+          terminal: 'failure',
+        },
+      },
     },
     checkoutUnconfirmed: {
       id: 'checkoutUnconfirmed',
-      description: STATE_DESCRIPTIONS.checkoutUnconfirmed,
-      meta: terminalMeta('checkoutUnconfirmed', 'failure'),
       type: 'final',
-    },
-    refused: {
-      id: 'refused',
-      description: STATE_DESCRIPTIONS.refused,
-      meta: terminalMeta('refused', 'failure'),
-      type: 'final',
+      description: 'The checkout step was unsuccessful; the branch is reported and checkout is unconfirmed.',
+      meta: {
+        playbook: {
+          stateId: 'checkoutUnconfirmed',
+          description: 'The checkout step was unsuccessful; the branch is reported and checkout is unconfirmed.',
+          terminal: 'failure',
+        },
+      },
     },
   },
 });
-
-export default branchMachine;

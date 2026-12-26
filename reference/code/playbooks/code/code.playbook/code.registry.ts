@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import createPlaybookRuntime, {
-  type PlaybookHostCapabilities,
-  type PlaybookRuntime,
-} from './code.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import createPlaybookRuntime, { type PlaybookRuntime } from './code.playbook.js';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -22,34 +18,27 @@ export interface CodePlaybookRegistryEntry {
   id: 'code';
   command: 'code';
   intent: string;
-  artifactSchema: 3;
+  artifactSchema: 4;
   runtimeProfile: {
     readonly kind: 'shared-factory';
     readonly compat: {
-      readonly artifactSchema: 3;
+      readonly artifactSchema: 4;
       readonly runtimeAbi: number;
     };
   };
   requiredRoleIds: readonly ['coder'];
   concurrentRoleSets: readonly [];
-  readonly repositoryEntry: Readonly<{ firstPhase: 'new-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): CodeOptions;
-  // The linked module types live authority as opaque (link-materialization);
-  // the Captain entry binds its own construction capabilities here.
-  createRuntime(
-    options: CodeOptions,
-    hostCapabilities: PlaybookHostConstructionCapabilities &
-      PlaybookHostCapabilities,
-  ): PlaybookRuntime;
+  createRuntime(options: CodeOptions): PlaybookRuntime;
 }
 
 // REVIEW owns the round labels and counts.
 export const codeStateCountLabels = {} as const;
 
 export const codeCopyPasteGuardNames = [
-  'directCommit',
-  'irCommit',
+  'directImplementation',
+  'newIr',
   'moreTasks',
   'finalTask',
 ] as const;
@@ -106,21 +95,17 @@ export const codePlaybookRegistryEntry: CodePlaybookRegistryEntry = {
   command: 'code',
   intent:
     'implement and verify a coding request directly or through an intent record, then obtain one review of the requested scope and all phase commits',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
   }),
   requiredRoleIds: ['coder'],
   concurrentRoleSets: [],
-  repositoryEntry: Object.freeze({ firstPhase: 'new-work' }),
   summaryPolicy: codeSummaryPolicy,
   validateOptions: validateCodeOptions,
-  createRuntime(options, hostCapabilities) {
-    return createPlaybookRuntime({
-      configuredOptions: options,
-      hostCapabilities,
-    });
+  createRuntime(options) {
+    return createPlaybookRuntime(options);
   },
 };
 

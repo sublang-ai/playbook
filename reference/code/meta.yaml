@@ -4,10 +4,10 @@
 format: 3
 org: sublang
 name: code
-version: 1.0.0
+version: 2.0.0
 description: Implements and verifies a coding request, then gets it reviewed.
 license: Apache-2.0
 dependencies:
-  sublang/review: ^1.0.0
+  sublang/review: ^2.0.0
 main:
   - playbooks/code

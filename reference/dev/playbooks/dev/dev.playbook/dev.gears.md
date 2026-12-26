@@ -5,9 +5,8 @@
 
 ## Intent
 
-`dev` carries an authorized development request through design when needed, implementation, verification, review and delivery.
-It has Analyst choose the path and then coordinates the existing playbooks `code`, `decide`, `branch`, and `pr` along it.
-It ends with the result of the last playbook it called, or without repository work once a Boss reply settles that none should follow.
+`dev` coordinates design when needed, implementation, verification, review and delivery for a development request, along the path and destination Analyst chooses.
+It ends with its final child's successful result, with the canonical result of a child that stopped the path, or without a child call once a Boss reply settles that no repository work should follow.
 
 Roles:
 
@@ -19,24 +18,36 @@ Roles:
 
 When a caller starts `dev`, the caller shall supply a development request including any desired outcome, scope, and context.
 
+### dev-47
+
+`dev` shall use its optional string startup option `runResults` as `<run-results>` for Analyst [[dev-1](#dev-1)], with an empty string where none is given.
+
+### dev-48
+
+`dev` shall return exactly one of the three records for discussion complete [[dev-11](#dev-11)], completion [[dev-8](#dev-8)] or a stopped path [[dev-9](#dev-9)].
+
 ### dev-8
 
-When the final child call of the selected path succeeds [[dev-35](#dev-35)], `dev` shall complete with that call's successful result:
+When the final child call of the selected path succeeds [[dev-35](#dev-35)], `dev` shall return `{status:'complete',childPlaybookId,childOutput}` with `childOutput` equal to that final child's output, omitted where it has none, and `childPlaybookId` as follows:
 
-- `code` on the code path [[dev-2](#dev-2)] and on the decide then code path [[dev-4](#dev-4)];
-- `pr` on the code via pull request path and on the decide then code via pull request path [[dev-6](#dev-6)].
+- `code` on a plain path, with or without a decision before it [[dev-2](#dev-2)] [[dev-4](#dev-4)];
+- `pr` on a PR path [[dev-6](#dev-6)].
 
 ### dev-9
 
-When a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] returns an authored abort or failure, or a terminal result that does not prove the success required for the selected path [[dev-35](#dev-35)], `dev` shall start no later child and shall end by relaying that canonical result, a `branch` or `pr` failure included.
+When a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] returns an authored abort, a failure or an insufficient success [[dev-35](#dev-35)], `dev` shall stop the path and return `{status:'child-failed',childResult}` with that child's canonical result as `childResult`.
 
 ### dev-10
 
-When a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] fails outside its authored result contract, `dev` shall park as failed and retain the control-plane error.
+When a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] fails out of contract, `dev` shall park with its control-plane error.
+
+### dev-52
+
+When the HEAD check [[dev-53](#dev-53)] exits with a nonzero status, `dev` shall park as failed with the message "The commit at HEAD is not the commit that was reviewed, so nothing was published. Put the branch back at the reviewed commit and retry, or end this run and ask again, so that the commits made since are reviewed too."
 
 ### dev-11
 
-When `dev` accepts discussion complete [[dev-22](#dev-22)] from Analyst's planning result [[dev-1](#dev-1)], `dev` shall complete without a child call or repository change.
+When `dev` accepts discussion complete [[dev-22](#dev-22)] from Analyst's planning result [[dev-1](#dev-1)], `dev` shall return `{status:'discussion-complete'}` without a child call.
 
 ### dev-12
 
@@ -44,24 +55,53 @@ When Analyst's planning result needs a Boss reply [[dev-1](#dev-1)], `dev` shall
 
 ### dev-13
 
-When `dev` suspends on a Boss question [[dev-12](#dev-12)], Boss shall receive Analyst's complete response from the session Captain.
+When `dev` suspends on a Boss question [[dev-12](#dev-12)], Boss shall be presented that response by the session Captain.
 
 ### dev-14
 
-When Boss replies to the presented response [[dev-13](#dev-13)], `dev` shall resume through the session Captain in the same Analyst conversation with:
-
-- the answer;
-- the previous question as well, only when that conversation must start fresh.
+When Boss answers the question presented by the session Captain [[dev-13](#dev-13)], `dev` shall be resumed by the session Captain with the answer in the same Analyst conversation [[dev-1](#dev-1)], including the previous question only when that conversation must start fresh.
 
 ### dev-15
 
-`dev` shall own no repository commit itself.
+`dev` shall own no commit.
+
+### dev-38
+
+When [[dev-5](#dev-5)] ends with a successful `branch` result [[dev-35](#dev-35)], `dev` shall establish the partial delivery milestone `branch`, "Local branch prepared", identified by `branch`, `baseRevision`.
+
+### dev-39
+
+When [[dev-2](#dev-2)] ends with clean, verified CODE success [[dev-35](#dev-35)] on a plain path, `dev` shall establish the complete delivery milestone `code`, "Reviewed local work", identified by `finalEvaluatedRevision`.
+
+### dev-40
+
+When [[dev-4](#dev-4)] ends with clean, verified CODE success [[dev-35](#dev-35)] on a plain path, `dev` shall establish the complete delivery milestone `code`, "Reviewed local work", identified by `finalEvaluatedRevision`.
+
+### dev-41
+
+When [[dev-2](#dev-2)] ends with clean, verified CODE success [[dev-35](#dev-35)] on a PR path, `dev` shall establish the partial delivery milestone `code`, "Reviewed local work", identified by `finalEvaluatedRevision`.
+
+### dev-42
+
+When [[dev-4](#dev-4)] ends with clean, verified CODE success [[dev-35](#dev-35)] on a PR path, `dev` shall establish the partial delivery milestone `code`, "Reviewed local work", identified by `finalEvaluatedRevision`.
+
+### dev-43
+
+`dev` shall relay the delivery milestones of [[dev-6](#dev-6)].
+
+### dev-44
+
+Boss shall jump to no step.
+
+### dev-49
+
+While a question waits [[dev-12](#dev-12)] or a failure has parked `dev` [[dev-10](#dev-10)] [[dev-52](#dev-52)], when a new request arrives, `dev` shall abandon that question or failure and start anew [[dev-1](#dev-1)] with that request alone, retaining no discussion, plan or child result of the earlier request.
 
 ## Internal Behavior
 
 ### dev-1
 
-When a caller starts `dev` with its development request [[dev-7](#dev-7)] or the session Captain resumes `dev` with a Boss reply [[dev-14](#dev-14)], Captain shall relay the development request, relevant discussion context, and any relevant run results to Analyst in quotes (`>`), along with the planning instruction:
+When a caller starts `dev` with its development request [[dev-7](#dev-7)], `dev` resumes after a Boss answer [[dev-14](#dev-14)], or a new request interrupts a waiting question or parked failure [[dev-49](#dev-49)], Captain shall relay the development request, relevant discussion context, and any relevant run results [[dev-47](#dev-47)] [[dev-50](#dev-50)] to Analyst in quotes, along with the following instruction:
 
 > Plan which playbooks run for this request. The called playbooks do the work.
 > The original request is both the goal and the limit. The plan and its note add no work to it.
@@ -91,29 +131,28 @@ When a caller starts `dev` with its development request [[dev-7](#dev-7)] or the
 > > Run results: <run-results>
 
 Results:
-- `discussionComplete`: After a Boss reply that settles that no repository work should follow, Analyst concluded the discussion; dev completes without a child call or repository change.
-- `code`: Analyst chose local CODE for a settled design because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.
-- `decideThenCode`: Analyst chose local DECIDE then CODE for an open or contradicted design decision because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.
-- `codeViaPullRequest`: Analyst chose CODE for a settled design and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.
-- `decideThenCodeViaPullRequest`: Analyst chose DECIDE then CODE for an open or contradicted design decision and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.
+- `discussionComplete`: After a Boss reply that settles that no repository work should follow, Analyst's result affirmatively supports discussion complete; absence of a reason to choose another outcome is not support.
+- `code`: Analyst's result affirmatively supports the code outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.
+- `decideThenCode`: Analyst's result affirmatively supports the decide then code outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.
+- `codeViaPullRequest`: Analyst's result affirmatively supports the code via pull request outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.
+- `decideThenCodeViaPullRequest`: Analyst's result affirmatively supports the decide then code via pull request outcome; absence of a reason to choose another outcome is not support. Output shall include `planningResult: <verbatim final text>`.
 
-### dev-2
+### dev-5
 
-When Analyst chooses the code path [[dev-1](#dev-1)] or `branch` succeeds on the code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `code`:
+When Analyst's planning result is code via pull request or decide then code via pull request [[dev-1](#dev-1)], Captain shall call playbook `branch`:
 
 > > Original request: <development-request>
 > > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
-> > Delivery scope: <delivery-scope>
-> > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
 
 ### dev-3
 
-When Analyst chooses the decide then code path [[dev-1](#dev-1)] or `branch` succeeds on the decide then code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `decide`:
+When Analyst's planning result is decide then code [[dev-1](#dev-1)] or `branch` succeeds on the decide then code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `decide`:
 
 > > Original request: <development-request>
 > > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
+>
 > > Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.
 
 ### dev-4
@@ -123,27 +162,47 @@ When `decide` succeeds [[dev-3](#dev-3)] [[dev-35](#dev-35)], Captain shall call
 > > Original request: <development-request>
 > > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
+>
 > > DECIDE commit: <decide-commit>
 > > Evaluated revision: <evaluated-revision>
 > > Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>
+>
 > > Delivery scope: <delivery-scope>
 > > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
 
-### dev-5
+### dev-2
 
-When Analyst chooses the code via pull request path or the decide then code via pull request path [[dev-1](#dev-1)], Captain shall call playbook `branch`:
+When Analyst's planning result is code [[dev-1](#dev-1)] or `branch` succeeds on the code via pull request path [[dev-5](#dev-5)] [[dev-35](#dev-35)], Captain shall call playbook `code`:
 
 > > Original request: <development-request>
 > > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
+>
+> > Delivery scope: <delivery-scope>
+> > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
+
+### dev-53
+
+While the selected path is a PR path, when `code` returns clean, verified success [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)] or the failed HEAD check [[dev-52](#dev-52)] is retried [[dev-55](#dev-55)], Captain shall run:
+
+> reviewed='<final-evaluated-revision>'
+>
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || head='no commit'
+> [ "$head" = "$reviewed" ] ||
+>   { echo "HEAD is at $head, not at the reviewed commit $reviewed." >&2; exit 1; }
+
+Results:
+- `passed`: The command exited with status zero.
+- `refused`: The command exited with a nonzero status.
 
 ### dev-6
 
-While the selected path is code via pull request or decide then code via pull request, when `code` succeeds [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)], Captain shall call playbook `pr`:
+When the HEAD check [[dev-53](#dev-53)] passes, Captain shall call playbook `pr`:
 
 > > Original request: <development-request>
 > > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
+>
 > > Issue summary: <issue-summary>
 > > Branch: <branch>
 > > Base revision: <base-revision>
@@ -152,21 +211,17 @@ While the selected path is code via pull request or decide then code via pull re
 > > CODE review: passed
 > > Evaluated revision: <final-evaluated-revision>
 
+### dev-50
+
+`dev` shall keep `<run-results>` [[dev-47](#dev-47)] unchanged for Analyst [[dev-1](#dev-1)] across every step, child result and new request [[dev-49](#dev-49)].
+
 ### dev-16
 
-Analyst shall choose the path and give the rationale, scope, destination or reason for local work, and any needed issue facts in a short planning note [[dev-1](#dev-1)].
-
-### dev-17
-
-Analyst shall ask Boss a question [[dev-12](#dev-12)] only to resolve the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work.
-
-### dev-18
-
-`dev` shall leave analysis, design, and implementation to the playbooks it calls [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)].
+Analyst shall choose the path and destination [[dev-1](#dev-1)].
 
 ### dev-19
 
-`dev` shall recognize six semantic outcomes of Analyst's planning result [[dev-1](#dev-1)]:
+`dev` shall recognize six semantic outcomes of the planning result [[dev-1](#dev-1)]:
 
 - needs Boss reply;
 - discussion complete;
@@ -177,127 +232,155 @@ Analyst shall ask Boss a question [[dev-12](#dev-12)] only to resolve the workfl
 
 ### dev-20
 
-`dev` shall accept an outcome [[dev-19](#dev-19)] only on affirmative support in Analyst's result, never on the absence of a reason to choose another outcome.
+`dev` shall accept an outcome [[dev-19](#dev-19)] only on affirmative support in Analyst's result [[dev-1](#dev-1)], absence of a reason to choose another outcome being no support.
 
 ### dev-21
 
-`dev` shall make no outcome [[dev-19](#dev-19)] depend on a fixed presentation format of Analyst's reply.
+`dev` shall make no outcome [[dev-19](#dev-19)] depend on a fixed presentation format of Analyst's reply [[dev-1](#dev-1)].
 
 ### dev-22
 
-`dev` shall accept discussion complete [[dev-19](#dev-19)] only after a Boss reply [[dev-14](#dev-14)] that settles that no repository work should follow.
+`dev` shall make discussion complete [[dev-19](#dev-19)] available only after a Boss reply [[dev-14](#dev-14)], when that reply settles that no repository work should follow.
 
 ### dev-23
 
 `dev` shall act on the accepted outcome [[dev-20](#dev-20)] itself and shall not return to the session Captain for another routing decision.
 
-### dev-24
+### dev-45
 
-While the selected path is code or decide then code, `dev` shall call neither `branch` [[dev-5](#dev-5)] nor `pr` [[dev-6](#dev-6)].
+When `dev` calls `branch` [[dev-5](#dev-5)], `dev` shall give it the common context including the planned destination.
 
 ### dev-34
 
-When `branch` succeeds [[dev-5](#dev-5)] [[dev-35](#dev-35)], `dev` shall continue with the `code` call for code via pull request [[dev-2](#dev-2)], or the `decide` call and then the `code` call for decide then code via pull request [[dev-3](#dev-3)] [[dev-4](#dev-4)].
-
-### dev-25
-
-Before calling `code` [[dev-4](#dev-4)], `dev` shall use the result of `decide` [[dev-3](#dev-3)] as its sole design assessment.
-
-### dev-26
-
-`dev` shall consume commit, revision, branch, and pull-request identities only from each child's canonical structured result, never from player prose:
-
-- the `decide`-owned commit and exact evaluated repository revision passed to `code` [[dev-4](#dev-4)], from the result of `decide` [[dev-3](#dev-3)];
-- the issue or request summary, branch and base revision passed to `pr` [[dev-6](#dev-6)], from the result of `branch` [[dev-5](#dev-5)];
-- the last `code`-owned commit and exact final evaluated repository revision passed to `pr` [[dev-6](#dev-6)], from the result of `code` [[dev-2](#dev-2)] [[dev-4](#dev-4)].
-
-### dev-35
-
-`dev` shall take the terminal result of a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] as proving the success its path requires only where that result is a success under the child's authored result contract and carries each value `dev` takes from it [[dev-26](#dev-26)]:
-
-- BRANCH requires exactly `status` of `branched` or `continued`, a nonblank `branch` and `issueSummary`, and the revision at branch entry as `baseRevision`.
-- DECIDE accepts the exact clean or ready-with-findings shape. The status is `complete` or `ready-with-findings`; the latter requires nonblank Reviewer output.
-- CODE requires the exact clean, verified `complete` shape with `allReviewsPassed: true` on both routes.
-- All Git revisions, including BRANCH's base revision, must be full lowercase Git OIDs.
-- PR success requires a confirmed merge, the pull request number and URL, and whether the local default branch was updated.
+When `branch` succeeds [[dev-5](#dev-5)] [[dev-35](#dev-35)], `dev` shall continue with the corresponding plain path through implementation [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)].
 
 ### dev-36
 
-When preparing the `code` request following `decide` [[dev-4](#dev-4)], `dev` shall send it according to the accepted DECIDE result [[dev-3](#dev-3)] [[dev-35](#dev-35)]:
-
-On ready-with-findings success include the complete Reviewer output as the design corrections in the ordinary request. Omit that line on clean success.
+When `dev` calls `code` after `decide` succeeds [[dev-4](#dev-4)], `dev` shall include the `Design corrections:` line only for ready-with-findings [[dev-35](#dev-35)], with the complete report.
 
 ### dev-37
 
-When preparing a CODE request [[dev-2](#dev-2)] [[dev-4](#dev-4)], `dev` shall specify the entire authorized delivery as its scope.
-When DECIDE ran, include its decision commit and review fixes through its evaluated revision [[dev-26](#dev-26)]. For a PR path, include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry [[dev-5](#dev-5)].
-When preparing the ordinary PR request [[dev-6](#dev-6)], `dev` shall relay the same scope and CODE's clean result as its sole review evidence [[dev-35](#dev-35)].
+`dev` shall give the scope of the entire authorized change as `<delivery-scope>` in the CODE requests [[dev-2](#dev-2)] [[dev-4](#dev-4)] and the PR request [[dev-6](#dev-6)]:
+
+- the scope includes any decision commit and its review fixes through its evaluated revision [[dev-3](#dev-3)];
+- for PR delivery, the scope includes the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry [[dev-5](#dev-5)];
+- the CODE and PR requests use the same scope.
+
+### dev-54
+
+When `dev` is about to call `pr` [[dev-6](#dev-6)], `dev` shall check once [[dev-53](#dev-53)] that the commit at HEAD is the reviewed final revision returned by `code` [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)].
+
+### dev-55
+
+While `dev` is parked after a refusal [[dev-52](#dev-52)], when a retry is requested, `dev` shall run the HEAD check [[dev-53](#dev-53)] again and no step before it.
+
+### dev-46
+
+When `dev` calls `pr` [[dev-6](#dev-6)], `dev` shall use CODE's clean result [[dev-35](#dev-35)] as its sole review evidence.
+
+### dev-35
+
+`dev` shall use each child's canonical structured result [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] as the source of its summary, identities and review evidence, with full lowercase Git OIDs for every revision:
+
+- BRANCH requires exactly `status` of `branched` or `continued`, a nonblank `branch` and `issueSummary`, and the revision at branch entry as `baseRevision`.
+- DECIDE gives the sole design assessment before implementation, exactly `{status:'complete',decideCommit,evaluatedRevision}` or `{status:'ready-with-findings',decideCommit,evaluatedRevision,reviewerOutput}`. The nonblank `reviewerOutput` is `<design-findings>`.
+- CODE gives the implementation commit and the reviewed final revision, exactly `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}` on both routes.
+- PR proves the merge with `{status:'merged',pullRequest,pullRequestUrl,localDefaultUpdated}`: the number as an unpadded decimal string, the address, and whether the local default branch was updated.
 
 ## Verification
 
 ### dev-27
 
-While Analyst has chosen the code path, when `code` succeeds [[dev-35](#dev-35)], a `dev` run shall:
+While Analyst's planning result is code, when `code` returns clean, verified success, a `dev` run shall:
 
-- prompt Analyst once [[dev-1](#dev-1)], relaying the caller's development request [[dev-7](#dev-7)];
-- receive from Analyst a short planning note that names the path and why [[dev-16](#dev-16)];
-- accept the code outcome [[dev-19](#dev-19)] that the note affirmatively supports [[dev-20](#dev-20)], whatever the note's presentation format [[dev-21](#dev-21)];
-- call `code` next with the request, the discussion context and the planning note [[dev-2](#dev-2)], without returning to the session Captain for a routing decision [[dev-23](#dev-23)];
-- prompt no other player, leaving analysis, design, and implementation to `code` [[dev-18](#dev-18)];
-- call neither `branch` nor `pr` [[dev-24](#dev-24)];
-- complete with the successful `code` result [[dev-8](#dev-8)], having made no commit of its own [[dev-15](#dev-15)].
+- prompt Analyst once [[dev-1](#dev-1)] with the caller's development request [[dev-7](#dev-7)], Analyst choosing the path and destination [[dev-16](#dev-16)];
+- accept the code outcome, one of the six [[dev-19](#dev-19)], on the affirmative support in Analyst's result [[dev-20](#dev-20)], whatever the presentation format of the reply [[dev-21](#dev-21)];
+- call `code` next [[dev-2](#dev-2)] with the scope of the entire authorized change [[dev-37](#dev-37)], without returning to the session Captain for another routing decision [[dev-23](#dev-23)];
+- take the success from the canonical structured result of `code` [[dev-35](#dev-35)];
+- establish the complete delivery milestone `code` [[dev-39](#dev-39)];
+- return the completion record [[dev-48](#dev-48)] with `childPlaybookId` equal to `code` and `childOutput` equal to that child's output, omitted if absent [[dev-8](#dev-8)], owning no commit [[dev-15](#dev-15)].
 
 ### dev-28
 
-While Analyst has chosen the decide then code path and `decide` has succeeded, when `code` succeeds [[dev-35](#dev-35)], a `dev` run shall:
+While Analyst's planning result is decide then code and `decide` has succeeded, when `code` returns clean, verified success, a `dev` run shall:
 
-- call `decide` with the request, the discussion context, the planning note, and how the decision will be used [[dev-3](#dev-3)];
-- call `code` after `decide` succeeds [[dev-4](#dev-4)], adding the `decide`-owned commit and evaluated revision from the canonical structured result of `decide` [[dev-26](#dev-26)];
-- send the ordinary CODE call on clean DECIDE success and include the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)], requiring corrections in the first implementation task and independent verification at that commit and the final evaluated revision [[dev-4](#dev-4)];
-- use DECIDE's result as the sole design assessment before CODE [[dev-25](#dev-25)] and call neither `branch` nor `pr` [[dev-24](#dev-24)];
-- complete with clean CODE success [[dev-35](#dev-35)] and returning that successful result [[dev-8](#dev-8)].
+- call `decide` after the planning result [[dev-3](#dev-3)];
+- call `code` after `decide` succeeds [[dev-4](#dev-4)], with the revisions from the canonical structured result of `decide` [[dev-35](#dev-35)];
+- include the `Design corrections:` line with the complete report for ready-with-findings and omit it otherwise [[dev-36](#dev-36)];
+- give the scope including the decision commit and its review fixes through its evaluated revision [[dev-37](#dev-37)];
+- establish the complete delivery milestone `code` [[dev-40](#dev-40)];
+- return the completion record [[dev-48](#dev-48)] with `childPlaybookId` equal to `code` and `childOutput` equal to that child's output, omitted if absent [[dev-8](#dev-8)].
 
 ### dev-29
 
-While Analyst has chosen the code via pull request path or the decide then code via pull request path and every earlier child has succeeded, when `pr` succeeds [[dev-35](#dev-35)], a `dev` run shall:
+While Analyst's planning result is code via pull request or decide then code via pull request and every earlier child has succeeded, when `pr` succeeds, a `dev` run shall:
 
-- call `branch` first [[dev-5](#dev-5)] and accept both fresh creation and explicit continuation [[dev-35](#dev-35)];
-- call `code` on the code via pull request path [[dev-2](#dev-2)], or `decide` and then `code` on the decide then code via pull request path [[dev-3](#dev-3)] [[dev-4](#dev-4)], with the planned delivery scope [[dev-37](#dev-37)];
-- when DECIDE ran, send the ordinary CODE request on clean success or include the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)];
-- call `pr` after `code` succeeds [[dev-6](#dev-6)], with the verbatim planning note carrying the destination, the issue or request summary, branch and base revision from the result of `branch` and the last `code`-owned commit and final evaluated revision from the result of `code` [[dev-26](#dev-26)];
-- send the ordinary PR request with the same delivery scope and only the clean CODE review evidence [[dev-37](#dev-37)];
-- complete with the successful `pr` result [[dev-8](#dev-8)] after it proves a merge with the number, URL and local update status [[dev-35](#dev-35)].
+- call `branch` first [[dev-5](#dev-5)] with the common context including the planned destination [[dev-45](#dev-45)];
+- establish the partial delivery milestone `branch` on its success [[dev-38](#dev-38)];
+- continue with the corresponding plain path through implementation [[dev-34](#dev-34)], calling `code` [[dev-2](#dev-2)], or `decide` [[dev-3](#dev-3)] and then `code` [[dev-4](#dev-4)];
+- establish the partial delivery milestone `code` on clean, verified CODE success, without a decision before it [[dev-41](#dev-41)] or with one [[dev-42](#dev-42)];
+- check HEAD once [[dev-53](#dev-53)] against the reviewed final revision [[dev-35](#dev-35)] immediately before calling `pr` [[dev-54](#dev-54)];
+- on a match, call `pr` next [[dev-6](#dev-6)] with the summary and identities from the canonical structured results of `branch` and `code` [[dev-35](#dev-35)];
+- give `pr` the same scope as `code`, the full change from the merge base with the planned target through the candidate [[dev-37](#dev-37)], and CODE's clean result as its sole review evidence [[dev-46](#dev-46)];
+- relay the delivery milestones of `pr` [[dev-43](#dev-43)];
+- return the completion record [[dev-48](#dev-48)] with `childPlaybookId` equal to `pr` and `childOutput` equal to that child's output, omitted if absent [[dev-8](#dev-8)].
+
+### dev-56
+
+While either PR path has reached clean, verified CODE success [[dev-35](#dev-35)], when the HEAD check [[dev-53](#dev-53)] refuses publication, a `dev` run shall park as failed with the specified message [[dev-52](#dev-52)] without calling `pr` [[dev-6](#dev-6)] in each case:
+
+- HEAD resolves to a different commit from the reviewed final revision.
+- HEAD resolves to no commit.
+
+### dev-57
+
+While a refusal has parked `dev` [[dev-52](#dev-52)] and HEAD is back at the reviewed commit, when a retry is requested, a `dev` run shall repeat only the HEAD check [[dev-53](#dev-53)] [[dev-55](#dev-55)] before calling `pr` [[dev-6](#dev-6)] immediately on success [[dev-54](#dev-54)].
 
 ### dev-30
 
-When a child returns a result other than the success its path requires, a `dev` run shall start no later child and end by relaying that canonical result [[dev-9](#dev-9)], in each case:
+When a child returns a result other than the success its path requires, a `dev` run shall stop the path, call no later child and return `{status:'child-failed',childResult}` with that child's canonical result [[dev-9](#dev-9)] [[dev-48](#dev-48)], in each case:
 
 - an authored abort or failure from `branch`, `decide`, `code`, or `pr`;
-- a terminal result from `branch`, `decide`, `code`, or `pr` that lacks the facts its path requires [[dev-35](#dev-35)], including these cases:
-  - a BRANCH success with blank branch or summary or unexpected fields;
-  - a BRANCH, DECIDE or CODE success with invalid Git OIDs;
-  - a ready-with-findings DECIDE success with unexpected fields or a blank or nontext report;
-  - a ready-with-findings CODE success on either route, with or without DECIDE;
-  - a CODE result outside the exact clean shape.
+- a `branch` success with a `status` other than `branched` or `continued`, a blank `branch` or `issueSummary`, or another field [[dev-35](#dev-35)];
+- a `decide` success outside its two exact shapes, or ready-with-findings with a blank `reviewerOutput` [[dev-35](#dev-35)];
+- a `code` success outside its exact shape, on either route [[dev-35](#dev-35)];
+- a `pr` success outside its exact shape [[dev-35](#dev-35)];
+- a success whose revision is not a full lowercase Git OID [[dev-35](#dev-35)].
 
 ### dev-31
 
-When a child call fails outside its authored result contract, a `dev` run shall park as failed and keep the control-plane error [[dev-10](#dev-10)].
+When a child call fails out of contract, a `dev` run shall park with its control-plane error [[dev-10](#dev-10)].
 
 ### dev-32
 
-While the request leaves the choice of path to an answer only Boss can give and Boss has answered that no repository work should follow, when Analyst concludes the discussion, a `dev` run shall:
+While Analyst's planning result needed a Boss reply and Boss has replied that no repository work should follow, when Analyst's planning result is discussion complete, a `dev` run shall:
 
-- have Analyst ask Boss a question that resolves whether Boss wants repository work [[dev-17](#dev-17)];
-- suspend on a Boss question carrying Analyst's complete response [[dev-12](#dev-12)], calling no child;
+- suspend on the standard Boss question with Analyst's complete response [[dev-12](#dev-12)], calling no child;
 - have the session Captain present that response to Boss [[dev-13](#dev-13)];
-- be resumed with Boss's answer in the same Analyst conversation, with the previous question only when that conversation must start fresh [[dev-14](#dev-14)];
+- be resumed with the answer in the same Analyst conversation, with the previous question only when that conversation must start fresh [[dev-14](#dev-14)];
 - prompt Analyst again [[dev-1](#dev-1)];
-- complete without a child call or repository change [[dev-11](#dev-11)], accepting discussion complete only after that Boss reply [[dev-22](#dev-22)].
+- accept discussion complete only after that Boss reply [[dev-22](#dev-22)];
+- return `{status:'discussion-complete'}` without a child call [[dev-48](#dev-48)] [[dev-11](#dev-11)].
 
 ### dev-33
 
-When Analyst replies in one of these ways, a `dev` run shall accept no outcome and call no child:
+When Analyst's result lacks what an outcome requires, a `dev` run shall not accept that outcome, in each case:
 
-- the reply claims discussion complete before any Boss reply [[dev-22](#dev-22)];
-- the reply gives no affirmative support for any outcome, only the absence of a reason to choose another [[dev-20](#dev-20)].
+- the result claims discussion complete before any Boss reply [[dev-22](#dev-22)];
+- the result gives only the absence of a reason to choose another outcome [[dev-20](#dev-20)].
+
+### dev-51
+
+While a question waits or a failure has parked `dev`, when a new request arrives, a `dev` run shall abandon the interrupted question or failure [[dev-49](#dev-49)] and prompt Analyst anew [[dev-1](#dev-1)] with only the new request, no earlier discussion, plan or child result, and unchanged startup run results [[dev-50](#dev-50)], with no jump by Boss to any step [[dev-44](#dev-44)], in each case:
+
+- A Boss question is waiting [[dev-12](#dev-12)] and Analyst receives the supplied `runResults` string [[dev-47](#dev-47)].
+- A child call failure has parked `dev` [[dev-10](#dev-10)] and Analyst receives the empty string for an omitted `runResults` [[dev-47](#dev-47)].
+- A refusal of the HEAD check has parked `dev` [[dev-52](#dev-52)].
+
+<!-- Retired item numbers: each was published in v19.0.0 to v21.0.0, stays bound to its concern and is never used for another.
+dev-17: when Analyst may ask Boss a question.
+dev-18: analysis, design and implementation stay with the called playbooks.
+dev-24: a plain path calls neither `branch` nor `pr`.
+dev-25: the result of `decide` as the sole design assessment before `code`.
+dev-26: commit, revision, branch and pull-request identities come only from each child's result.
+-->

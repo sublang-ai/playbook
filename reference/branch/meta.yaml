@@ -4,7 +4,7 @@
 format: 3
 org: sublang
 name: branch
-version: 1.0.0
+version: 2.0.0
 description: Prepares a Git branch for a requested change, or confirms continuing on the current one.
 license: Apache-2.0
 main:

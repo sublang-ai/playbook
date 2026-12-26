@@ -2,28 +2,68 @@ import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-export type PrInput = Readonly<Record<string, never>>;
 export type MergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
 export type MergeAction = MergePolicy | 'confirm-only';
-type CompactError = {
-    name: string;
-    message: string;
-};
-export type CompletedCodeResult = {
-    playbookId: 'code';
-    status: 'ok';
-    output?: JsonValue;
+export type RetainedFailure = 'checksFailed' | 'fixFailed' | 'fixNotPublished';
+export type ResumableStateId = 'opening' | 'diagnosis';
+export type InterruptTargetId = 'opening' | 'diagnosis';
+export interface PendingBossQuestion {
+    questionId: ResumableStateId;
+    resumeStateId: ResumableStateId;
+    sourceItem: string;
+    asker: {
+        kind: 'captain';
+    } | {
+        kind: 'role';
+        roleId: string;
+    };
+    question: string;
+}
+export interface RepairRecord {
+    readonly publishedHead: string;
+    readonly diagnosis: string;
+    readonly finalEvaluatedRevision: string;
+}
+export type PrOutcome = 'notPublished' | 'checksFailed' | 'fixFailed' | 'fixNotPublished' | 'mergeUnconfirmed' | 'mergedLocalUpdated' | 'mergedLocalNotUpdated';
+export interface PrContext {
+    callerInput?: string;
+    openingOutcome?: 'opened' | 'reportedMerged';
+    pullRequest?: string;
+    pullRequestUrl?: string;
+    pullRequestRepository?: string;
+    pullRequestBase?: string;
+    deliveryBranch?: string;
+    mergePolicy?: MergePolicy;
+    openingReport?: string;
+    publishedHead?: string;
+    originalEvaluatedRevision?: string;
+    waitedHead?: string;
+    diagnosis?: string;
+    actionableAccepted?: boolean;
+    reviewedFixHead?: string;
+    repairHistory: readonly RepairRecord[];
+    mergeAction?: MergeAction;
+    retainedFailure?: RetainedFailure;
+    childResult?: JsonValue;
+    notPublishedReport?: string;
+    outcome?: PrOutcome;
+    pendingBossQuestion?: PendingBossQuestion;
+    bossReply?: string;
+    lastError?: JsonValue;
+}
+export type PrMachineInput = Readonly<Record<string, never>>;
+export type PrEvent = {
+    type: 'BOSS_INTENT';
+    bossIntent: string;
 } | {
-    playbookId: 'code';
-    status: 'aborted' | 'error';
-    error: CompactError;
-};
-export type PrPlaybookOutput = {
-    status: 'merged';
-    pullRequest: string;
-    pullRequestUrl: string;
-    localDefaultUpdated: boolean;
+    type: 'BOSS_INTERRUPT';
+    targetId: InterruptTargetId;
 } | {
+    type: 'BOSS_REPLY';
+    answer: string;
+    questionId?: string;
+};
+export type PrOutput = {
     status: 'not-merged';
     reason: 'not-published';
     coderOutput: string;
@@ -38,7 +78,7 @@ export type PrPlaybookOutput = {
     reason: 'fix-failed';
     pullRequest: string;
     pullRequestUrl: string;
-    childResult: CompletedCodeResult;
+    childResult: JsonValue;
 } | {
     status: 'not-merged';
     reason: 'fix-not-published';
@@ -48,144 +88,135 @@ export type PrPlaybookOutput = {
     status: 'merge-unconfirmed';
     pullRequest: string;
     pullRequestUrl: string;
-};
-export type ResumableStateId = 'openPullRequest' | 'diagnoseChecks';
-export type PendingBossQuestion = {
-    questionId: ResumableStateId;
-    resumeStateId: ResumableStateId;
-    sourceItem: 'PR-1' | 'PR-40';
-    asker: {
-        kind: 'role';
-        roleId: 'coder';
-    };
-    question: string;
-};
-export type PrEvent = {
-    type: 'START_PR';
-    callerInput: string;
 } | {
-    type: 'BOSS_REPLY';
-    answer: string;
-    questionId?: string;
-} | {
-    type: 'BOSS_INTERRUPT';
-    targetId: JumpableStateId;
+    status: 'merged';
+    pullRequest: string;
+    pullRequestUrl: string;
+    localDefaultUpdated: boolean;
 };
-type Pins = {
+interface PlayerInputBase {
+    stateId: ResumableStateId;
+    role: 'coder';
+    sourceItem: string;
+    prompt: string;
+    result: Readonly<Record<string, string>>;
+    callerInput: string | undefined;
+    pendingBossQuestion?: PendingBossQuestion;
+    bossReply?: string;
+}
+export interface OpeningPlayerInput extends PlayerInputBase {
+    stateId: 'opening';
+    publishedHead: string | undefined;
+}
+export interface DiagnosisPlayerInput extends PlayerInputBase {
+    stateId: 'diagnosis';
+    openingReport: string | undefined;
+    originalEvaluatedRevision: string | undefined;
+    pullRequestUrl: string | undefined;
+    pullRequest: string | undefined;
+    pullRequestRepository: string | undefined;
+    pullRequestBase: string | undefined;
+    deliveryBranch: string | undefined;
+    publishedHead: string | undefined;
+    repairHistory: string;
+}
+export type PlayerInput = OpeningPlayerInput | DiagnosisPlayerInput;
+export type PlayerOutput = {
+    guard: 'opened';
+    coderOutput: string;
     pullRequest: number | string;
     pullRequestUrl: string;
     pullRequestRepository: string;
     pullRequestBase: string;
     deliveryBranch: string;
-    publishedHead: string;
-};
-type QuestionOutput = {
+    mergePolicy: MergePolicy;
+} | {
+    guard: 'reportedMerged';
+    coderOutput: string;
+    pullRequest: number | string;
+    pullRequestUrl: string;
+    pullRequestRepository: string;
+    pullRequestBase: string;
+    deliveryBranch: string;
+} | {
+    guard: 'notPublished';
+    coderOutput: string;
+} | {
+    guard: 'reportedMerged';
+    coderOutput: string;
+} | {
+    guard: 'actionable';
+    coderOutput: string;
+} | {
+    guard: 'waitAgain';
+    coderOutput: string;
+} | {
+    guard: 'blocked';
+    coderOutput: string;
+} | {
     guard: 'needsBossReply';
     question: string;
 };
-type OpeningOutput = (Pins & {
-    guard: 'opened';
-    coderOutput: string;
-    mergePolicy: MergePolicy;
-}) | (Pins & {
-    guard: 'reportedMerged';
-    coderOutput: string;
-}) | {
-    guard: 'notPublished';
-    coderOutput: string;
-};
-type DiagnosisOutput = {
-    [Guard in 'reportedMerged' | 'actionable' | 'waitAgain' | 'blocked']: {
-        guard: Guard;
-        coderOutput: string;
-    };
-}['reportedMerged' | 'actionable' | 'waitAgain' | 'blocked'];
-export type PlayerOutput = OpeningOutput | DiagnosisOutput | QuestionOutput;
-export type PlayerInput = {
-    stateId: ResumableStateId;
-    sourceItem: 'PR-1' | 'PR-40';
-    role: 'coder';
-    prompt: string;
-    result: Readonly<Record<string, string>>;
-    callerInput: string;
-    openingReport?: string;
-    originalEvaluatedRevision?: string;
-    pullRequest?: string;
-    pullRequestUrl?: string;
-    pullRequestRepository?: string;
-    pullRequestBase?: string;
-    deliveryBranch?: string;
-    publishedHead?: string;
-    repairHistory?: string;
-    pendingBossQuestion?: PendingBossQuestion;
-    bossReply?: string;
-};
-export type PlaybookInput = {
-    stateId: 'fixChecks';
-    sourceItem?: string;
-    playbookId: 'code';
-    text: string;
-};
-export type PlaybookOutput = JsonValue | undefined;
-export type ScriptInput = {
-    stateId: ScriptStateId;
+export interface ScriptInput {
+    stateId: string;
     sourceItem: string;
     command: string;
+    values: Readonly<Record<string, string | undefined>>;
     result: Readonly<Record<string, string>>;
-};
+    keepStdout?: true;
+}
 export type ScriptOutput = {
-    [Guard in 'checksPassed' | 'fixPublished' | 'merged' | 'localDefaultUpdated' | 'checksFailed' | 'fixNotPublished' | 'mergeRefused' | 'localDefaultNotUpdated']: {
-        guard: Guard;
-        exitStatus: number;
-    };
-}['checksPassed' | 'fixPublished' | 'merged' | 'localDefaultUpdated' | 'checksFailed' | 'fixNotPublished' | 'mergeRefused' | 'localDefaultNotUpdated'];
-type RepairHistoryEntry = {
-    publishedHead: string;
-    diagnosis: string;
-    finalEvaluatedRevision: string;
+    guard: 'headRead';
+    exitStatus: number;
+    stdout: string;
+} | {
+    guard: 'headNotRead';
+    exitStatus: number;
+    stdout: string;
+} | {
+    guard: 'checksPassed';
+    exitStatus: number;
+} | {
+    guard: 'checksFailed';
+    exitStatus: number;
+} | {
+    guard: 'fixPublished';
+    exitStatus: number;
+} | {
+    guard: 'fixNotPublished';
+    exitStatus: number;
+} | {
+    guard: 'merged';
+    exitStatus: number;
+} | {
+    guard: 'mergeRefused';
+    exitStatus: number;
+} | {
+    guard: 'localDefaultUpdated';
+    exitStatus: number;
+} | {
+    guard: 'localDefaultNotUpdated';
+    exitStatus: number;
 };
-export type PrContext = {
-    callerInput?: string;
-    openingReport?: string;
-    originalEvaluatedRevision?: string;
-    pullRequest?: string;
-    pullRequestUrl?: string;
-    pullRequestRepository?: string;
-    pullRequestBase?: string;
-    deliveryBranch?: string;
-    publishedHead?: string;
-    mergePolicy?: MergePolicy;
-    waitedHead?: string;
-    diagnosis?: string;
-    reviewedFixHead?: string;
-    mergeAction?: MergeAction;
-    repairHistory: readonly RepairHistoryEntry[];
-    mergeConfirmed?: boolean;
-    retainedFailure?: 'checksFailed' | 'fixFailed' | 'fixNotPublished';
-    childResult?: CompletedCodeResult;
-    coderOutput?: string;
-    pendingBossQuestion?: PendingBossQuestion;
-    bossReply?: string;
-    lastResult?: JsonValue;
-    lastError?: JsonValue;
-    terminalOutput?: PrPlaybookOutput;
-};
-type ScriptStateId = 'waitForChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
-type JumpableStateId = ResumableStateId | ScriptStateId | 'ready' | 'failed';
+export interface PlaybookInput {
+    stateId: string;
+    playbookId: string;
+    text: string;
+    sourceItem?: string;
+}
+export type PlaybookOutput = JsonValue | undefined;
 export declare const concurrentRoleSets: readonly (readonly string[])[];
-export declare function isJsonValue(value: unknown, path?: Set<object>): value is JsonValue;
 export declare function authoredChildResult(error: unknown, expectedPlaybookId: string): PlaybookCallResult | undefined;
-export declare function bindScript(template: string, values: Readonly<Record<string, string | undefined>>): string;
 export declare const prMachine: import("xstate").StateMachine<PrContext, {
-    type: "START_PR";
-    callerInput: string;
+    type: "BOSS_INTENT";
+    bossIntent: string;
+} | {
+    type: "BOSS_INTERRUPT";
+    targetId: InterruptTargetId;
 } | {
     type: "BOSS_REPLY";
     answer: string;
     questionId?: string;
-} | {
-    type: "BOSS_INTERRUPT";
-    targetId: JumpableStateId;
 }, {
     [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
 }, {
@@ -212,91 +243,33 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     params: JsonValue;
 } | {
     type: "rememberBossReply";
-    params: undefined;
+    params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "clearBossReplyContext";
-    params: undefined;
-} | {
-    type: "fixPublished";
-    params: unknown;
-} | {
-    type: "startPr";
-    params: undefined;
-} | {
-    type: "clearPreConfirmationContext";
-    params: undefined;
-} | {
-    type: "askOpeningQuestion";
-    params: undefined;
-} | {
-    type: "askDiagnosisQuestion";
-    params: undefined;
+    type: "prepareInterrupt";
+    params: import("xstate").NonReducibleUnknown;
 } | {
     type: "rememberError";
-    params: undefined;
+    params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberMalformedReply";
-    params: undefined;
+    type: "discardMergeContext";
+    params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberOpening";
-    params: undefined;
+    type: "startRun";
+    params: import("xstate").NonReducibleUnknown;
+}, {
+    type: "canResume";
+    params: {
+        stateId: ResumableStateId;
+    };
 } | {
-    type: "rememberNotPublished";
-    params: undefined;
+    type: "canInterrupt";
+    params: {
+        targetId: InterruptTargetId;
+    };
 } | {
-    type: "rememberDiagnosis";
-    params: undefined;
-} | {
-    type: "recordWait";
-    params: undefined;
-} | {
-    type: "retainChecksFailed";
-    params: undefined;
-} | {
-    type: "confirmationOnly";
-    params: undefined;
-} | {
-    type: "mergeWithPolicy";
-    params: undefined;
-} | {
-    type: "rememberCleanCode";
+    type: "hasIntent";
     params: unknown;
-} | {
-    type: "retainInsufficientCode";
-    params: unknown;
-} | {
-    type: "retainRejectedCode";
-    params: unknown;
-} | {
-    type: "retainUnpublishedFix";
-    params: undefined;
-} | {
-    type: "confirmMerge";
-    params: undefined;
-} | {
-    type: "finishChecksFailed";
-    params: unknown;
-} | {
-    type: "finishFixFailed";
-    params: unknown;
-} | {
-    type: "finishFixNotPublished";
-    params: unknown;
-} | {
-    type: "finishMergeUnconfirmed";
-    params: unknown;
-} | {
-    type: "finishMergedUpdated";
-    params: unknown;
-} | {
-    type: "finishMergedNotUpdated";
-    params: unknown;
-}, never, never, "failed" | "ready" | "awaitBossReply" | "openPullRequest" | "diagnoseChecks" | "waitForChecks" | "publishFix" | "waitForFixChecks" | "mergePullRequest" | "updateLocalDefault" | "notPublished" | "fixChecks" | "checksFailed" | "fixNotPublished" | "fixFailed" | "mergeUnconfirmed" | "mergedLocalUpdated" | "mergedLocalNotUpdated", string, Readonly<Record<string, never>>, {
-    status: "merged";
-    pullRequest: string;
-    pullRequestUrl: string;
-    localDefaultUpdated: boolean;
-} | {
+}, never, "failed" | "awaitBossReply" | "ready" | "diagnosis" | "readHead" | "checksFailed" | "fixFailed" | "fixNotPublished" | "opening" | "notPublished" | "mergeUnconfirmed" | "mergedLocalUpdated" | "mergedLocalNotUpdated" | "checkWait" | "confirmMerge" | "repair" | "publishFix" | "localUpdate", string, Readonly<Record<string, never>>, {
     status: "not-merged";
     reason: "not-published";
     coderOutput: string;
@@ -311,7 +284,7 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     reason: "fix-failed";
     pullRequest: string;
     pullRequestUrl: string;
-    childResult: CompletedCodeResult;
+    childResult: JsonValue;
 } | {
     status: "not-merged";
     reason: "fix-not-published";
@@ -321,35 +294,40 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     status: "merge-unconfirmed";
     pullRequest: string;
     pullRequestUrl: string;
+} | {
+    status: "merged";
+    pullRequest: string;
+    pullRequestUrl: string;
+    localDefaultUpdated: boolean;
 }, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "pr";
     states: {
         readonly ready: {
             id: "ready";
         };
-        readonly openPullRequest: {
-            id: "openPullRequest";
+        readonly opening: {
+            id: "opening";
         };
-        readonly waitForChecks: {
-            id: "waitForChecks";
+        readonly readHead: {
+            id: "readHead";
         };
-        readonly diagnoseChecks: {
-            id: "diagnoseChecks";
+        readonly checkWait: {
+            id: "checkWait";
         };
-        readonly fixChecks: {
-            id: "fixChecks";
+        readonly diagnosis: {
+            id: "diagnosis";
+        };
+        readonly repair: {
+            id: "repair";
         };
         readonly publishFix: {
             id: "publishFix";
         };
-        readonly waitForFixChecks: {
-            id: "waitForFixChecks";
+        readonly confirmMerge: {
+            id: "confirmMerge";
         };
-        readonly mergePullRequest: {
-            id: "mergePullRequest";
-        };
-        readonly updateLocalDefault: {
-            id: "updateLocalDefault";
+        readonly localUpdate: {
+            id: "localUpdate";
         };
         readonly awaitBossReply: {
             id: "awaitBossReply";
@@ -380,4 +358,4 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
         };
     };
 }>;
-export default prMachine;
+export {};

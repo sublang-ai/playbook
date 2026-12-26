@@ -1,5 +1,4 @@
-import { type PlaybookHostCapabilities, type PlaybookRuntime } from './code.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import { type PlaybookRuntime } from './code.playbook.js';
 export interface PlaybookSummaryPolicy {
     stateCountLabels: Readonly<Record<string, string>>;
     copyPasteGuardNames: readonly string[];
@@ -13,25 +12,22 @@ export interface CodePlaybookRegistryEntry {
     id: 'code';
     command: 'code';
     intent: string;
-    artifactSchema: 3;
+    artifactSchema: 4;
     runtimeProfile: {
         readonly kind: 'shared-factory';
         readonly compat: {
-            readonly artifactSchema: 3;
+            readonly artifactSchema: 4;
             readonly runtimeAbi: number;
         };
     };
     requiredRoleIds: readonly ['coder'];
     concurrentRoleSets: readonly [];
-    readonly repositoryEntry: Readonly<{
-        firstPhase: 'new-work';
-    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): CodeOptions;
-    createRuntime(options: CodeOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;
+    createRuntime(options: CodeOptions): PlaybookRuntime;
 }
 export declare const codeStateCountLabels: {};
-export declare const codeCopyPasteGuardNames: readonly ["directCommit", "irCommit", "moreTasks", "finalTask"];
+export declare const codeCopyPasteGuardNames: readonly ["directImplementation", "newIr", "moreTasks", "finalTask"];
 export declare function codeSavedCountsLine(counts: {
     interruptions: number;
     copyPastes: number;

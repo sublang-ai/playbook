@@ -5,7 +5,8 @@
 
 ## Intent
 
-`branch` prepares a delivery at the current commit by creating a new branch or verifying explicit continuation on the attached branch.
+`branch` prepares one delivery at the current commit, by creating and attaching a new delivery branch or by verifying explicit continuation on a named existing branch.
+It ends when it returns its result to the caller or parks as failed.
 
 Roles:
 
@@ -15,41 +16,73 @@ Roles:
 
 ### branch-2
 
-When a caller starts `branch`, the caller shall supply the development request, any intended delivery repository and default branch, and any relevant context, including a named issue number or URL where applicable.
+When the caller starts `branch`, the caller shall supply a development request that names a GitHub issue (number or URL) or, when no issue is named, describes the work, together with any intended delivery repository and base and any other relevant context.
 
 ### branch-3
 
-When checkout succeeds [[branch-15](#branch-15)], `branch` shall report creation and return the exact branch name, entry revision [[branch-7](#branch-7)] and issue or request summary.
+When [[branch-15](#branch-15)] ends with `branched`, `branch` shall return `{status:'branched',branch,baseRevision,issueSummary}` after confirmed creation, with `branch` and `issueSummary` as retained [[branch-24](#branch-24)] and `baseRevision` as [[branch-32](#branch-32)] states.
 
 ### branch-17
 
-When continuation is verified [[branch-16](#branch-16)], `branch` shall report continuation and return the exact branch name, entry revision [[branch-7](#branch-7)] and issue or request summary without creating or switching branches.
+When [[branch-16](#branch-16)] ends with `continued`, `branch` shall return `{status:'continued',branch,baseRevision,issueSummary}` after verified continuation, with `branch` and `issueSummary` as retained [[branch-24](#branch-24)] and `baseRevision` as [[branch-32](#branch-32)] states.
 
 ### branch-4
 
-When Coder refuses [[branch-1](#branch-1)], `branch` shall fail with Coder's complete report and its reason.
+When [[branch-1](#branch-1)] ends with `refused`, `branch` shall return `{status:'refused',coderOutput}`, with Coder's complete report as `coderOutput`, and stop.
 
 ### branch-18
 
-When a read-only check fails [[branch-14](#branch-14)] [[branch-16](#branch-16)], `branch` shall refuse the selected operation with its check failure reason and perform no checkout.
+When [[branch-14](#branch-14)] ends with `checksRefused`, `branch` shall refuse the chosen operation without checkout and return `{status:'refused',reason}` with `new-branch-checks-failed` as `reason`.
+
+### branch-21
+
+When [[branch-16](#branch-16)] ends with `checksRefused`, `branch` shall refuse the chosen operation without checkout and return `{status:'refused',reason}` with `continuation-checks-failed` as `reason`.
 
 ### branch-19
 
-When the checkout step fails [[branch-15](#branch-15)], `branch` shall report checkout unconfirmed with the branch name.
+When [[branch-15](#branch-15)] ends with `checkoutUnconfirmed`, `branch` shall report the branch, leave checkout unconfirmed and return `{status:'checkout-unconfirmed',branch}`, with `branch` as retained [[branch-24](#branch-24)].
+
+### branch-22
+
+When [[branch-20](#branch-20)] ends with `noCommit`, `branch` shall park as failed: "Git can read no commit at HEAD in this folder, and this work needs one. Make a commit, or start in the folder of your repository, then retry."
+
+### branch-32
+
+`branch` shall return as `baseRevision` the entry revision [[branch-7](#branch-7)], which [[branch-20](#branch-20)] produces as `baseRevision`.
+
+### branch-23
+
+`branch` shall return no result [[branch-3](#branch-3)] [[branch-17](#branch-17)] [[branch-4](#branch-4)] [[branch-18](#branch-18)] [[branch-21](#branch-21)] [[branch-19](#branch-19)] that has another property.
+
+### branch-26
+
+`branch` shall keep what the commands [[branch-14](#branch-14)] [[branch-15](#branch-15)] [[branch-16](#branch-16)] print out of the workflow result.
 
 ### branch-5
 
-`branch` shall preserve the starting HEAD commit, index and all staged, unstaged and untracked content in every outcome without pulling, resetting or stashing.
+`branch` shall preserve the index and all staged, unstaged and untracked content.
 
 ### branch-13
 
-`branch` shall change no files and own no repository commit.
+`branch` shall own no commit and shall never pull, reset, stash or move to a different commit.
 
 ## Internal Behavior
 
+### branch-20
+
+When the caller gives the request [[branch-2](#branch-2)], Captain shall run:
+
+> commit=$(git rev-parse -q --verify 'HEAD^{commit}') ||
+>   { echo 'Git can read no commit at HEAD: this work needs one.' >&2; exit 1; }
+> printf %s "$commit"
+
+Results:
+- `commitRead`: The command exited with status zero. Output shall include `baseRevision: <standard output>`.
+- `noCommit`: The command exited with a nonzero status.
+
 ### branch-1
 
-When the caller gives the request [[branch-2](#branch-2)] or Boss answers Coder's question [[branch-6](#branch-6)], Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
+When [[branch-20](#branch-20)] ends with `commitRead`, Captain shall relay the complete caller input in quotes to Coder, along with the following instruction:
 
 > Name the delivery branch in a short, read-only reply.
 > Identify the delivery remote by name, its GitHub repository (HOST/OWNER/REPO) and the requested default branch, or `:default` if no base was supplied. Look up only missing remote or issue context.
@@ -62,14 +95,20 @@ When the caller gives the request [[branch-2](#branch-2)] or Boss answers Coder'
 > > Original request: <caller-input>
 
 Results:
-- `newBranch`: Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <nonnegative JSON safe integer or nonempty ASCII decimal digit string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.
-- `continueBranch`: Coder identifies an explicit request from Boss to continue on a named existing branch. A mention, a checkout or a collision alone is insufficient. Output shall include `branch: <exact name requested by Boss>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.
-- `refused`: Coder reports the reason for refusal, such as a missing or unreadable issue or a conflicting destination. Output shall include `coderOutput: <verbatim final text>`.
+- `newBranch`: Coder's reply affirmatively supports, independent of its presentation, the choice of a new branch. Output shall include `branch: <proposed new branch name>`, `issueNumber: <issue number as a nonnegative JSON safe integer or a nonempty string of ASCII decimal digits, 0 for no issue>`, `issueSummary: <one-sentence summary of the issue and its comments or the request>`, `deliveryRemote: <delivery remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch, or :default if no base was supplied>`.
+- `continueBranch`: Coder's reply affirmatively supports, independent of its presentation, the choice of continuation on a named existing branch. Output shall include `branch: <exact name of the existing branch, including any slashes>`, `issueSummary: <one-sentence summary of the issue and its comments or the request>`, `deliveryRemote: <delivery remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch, or :default if no base was supplied>`.
+- `refused`: Coder's reply affirmatively supports, independent of its presentation, a refusal with its reason. Output shall include `coderOutput: <verbatim final text>`.
 
 ### branch-14
 
-When Coder proposes a new branch [[branch-1](#branch-1)], Captain shall run:
+When [[branch-1](#branch-1)] ends with `newBranch`, Captain shall run:
 
+> branch='<branch>'
+> revision='<base-revision>'
+> remote='<delivery-remote>'
+> repository='<delivery-repository>'
+> base='<delivery-base>'
+> issue='<issue-number>'
 > node -e '
 > const { spawnSync } = require("node:child_process");
 > const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
@@ -109,7 +148,7 @@ When Coder proposes a new branch [[branch-1](#branch-1)], Captain shall run:
 > if (git("ls-remote", "--get-url", "--", push) !== push + "\n") fail("Push URL was redirected");
 > if (git("ls-remote", "--heads", "--", push, ref) !== "") fail("Remote branch already exists");
 > checkHead();
-> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'
+> ' -- "$branch" "$revision" "$remote" "$repository" "$base" "$issue"
 
 Results:
 - `nameAvailable`: The command exited with status zero.
@@ -117,8 +156,14 @@ Results:
 
 ### branch-15
 
-When the new branch checks pass [[branch-14](#branch-14)], Captain shall run:
+When [[branch-14](#branch-14)] ends with `nameAvailable`, Captain shall run:
 
+> branch='<branch>'
+> revision='<base-revision>'
+> remote='<delivery-remote>'
+> repository='<delivery-repository>'
+> base='<delivery-base>'
+> issue='<issue-number>'
 > node -e '
 > const { spawnSync } = require("node:child_process");
 > const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
@@ -161,7 +206,7 @@ When the new branch checks pass [[branch-14](#branch-14)], Captain shall run:
 > git("switch", "-c", branch);
 > if (git("symbolic-ref", "--quiet", "HEAD") !== ref + "\n") fail("Named branch is not checked out");
 > checkHead();
-> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'
+> ' -- "$branch" "$revision" "$remote" "$repository" "$base" "$issue"
 
 Results:
 - `branched`: The command exited with status zero.
@@ -169,8 +214,13 @@ Results:
 
 ### branch-16
 
-When Coder identifies explicit continuation [[branch-1](#branch-1)], Captain shall run:
+When [[branch-1](#branch-1)] ends with `continueBranch`, Captain shall run:
 
+> branch='<branch>'
+> revision='<base-revision>'
+> remote='<delivery-remote>'
+> repository='<delivery-repository>'
+> base='<delivery-base>'
 > node -e '
 > const { spawnSync } = require("node:child_process");
 > const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
@@ -207,7 +257,7 @@ When Coder identifies explicit continuation [[branch-1](#branch-1)], Captain sha
 > if (branch === target) fail("Cannot continue on the default branch");
 > if (git("symbolic-ref", "--quiet", "HEAD") !== ref + "\n") fail("Named branch is not checked out");
 > checkHead();
-> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>'
+> ' -- "$branch" "$revision" "$remote" "$repository" "$base"
 
 Results:
 - `continued`: The command exited with status zero.
@@ -215,31 +265,77 @@ Results:
 
 ### branch-6
 
-When Boss answers Coder's question, `branch` shall resume the naming decision [[branch-1](#branch-1)] with that answer.
-
-### branch-7
-
-`branch` shall take the entry revision from the accepted naming decision's unchanged repository receipt [[branch-1](#branch-1)].
-For a new branch, retain the issue number as an unpadded decimal string for both scripts [[branch-14](#branch-14)] [[branch-15](#branch-15)].
+When Boss answers a question Coder asked in [[branch-1](#branch-1)], `branch` shall resume the same naming decision with Boss's answer.
 
 ### branch-8
 
-`branch` shall require affirmative support in Coder's reply [[branch-1](#branch-1)] regardless of presentation and route each mechanical step solely by its exit status, keeping diagnostics in the script record.
+`branch` shall accept from [[branch-1](#branch-1)] only a choice, refusal or question affirmatively supported by Coder's reply, independent of its presentation.
+
+### branch-24
+
+When [[branch-1](#branch-1)] ends with either choice, `branch` shall retain the name, summary and destination.
+
+### branch-7
+
+When [[branch-1](#branch-1)] ends with either choice, `branch` shall take as the entry revision the commit that [[branch-20](#branch-20)] prints.
+
+### branch-25
+
+When [[branch-1](#branch-1)] ends with `newBranch`, `branch` shall accept `issueNumber` as a nonnegative JSON safe integer or a nonempty string of ASCII decimal digits and store its unpadded decimal string for both scripts [[branch-14](#branch-14)] [[branch-15](#branch-15)], with `0` denoting no issue.
+
+### branch-27
+
+`branch` shall never take an existing branch as proof that a previous attempt [[branch-15](#branch-15)] succeeded.
+
+### branch-28
+
+When [[branch-15](#branch-15)] makes an attempt, `branch` shall recheck before that attempt, create and attach the branch, and confirm its identity and commit.
+
+### branch-29
+
+When an input is invalid or a lookup errors in [[branch-14](#branch-14)], [[branch-15](#branch-15)] or [[branch-16](#branch-16)], `branch` shall fail the step.
+
+### branch-30
+
+`branch` shall never fall back between the new branch path [[branch-14](#branch-14)] [[branch-15](#branch-15)] and the continuation path [[branch-16](#branch-16)].
 
 ## Verification
 
 ### branch-9
 
-On clean and dirty worktrees, a successful run shall use one naming call [[branch-1](#branch-1)] with the full request [[branch-2](#branch-2)], verify creation [[branch-14](#branch-14)] [[branch-15](#branch-15)] or continuation [[branch-16](#branch-16)] and return the corresponding result [[branch-3](#branch-3)] [[branch-17](#branch-17)] with the receipt's revision [[branch-7](#branch-7)], preserving the commit and local work [[branch-5](#branch-5)] [[branch-13](#branch-13)].
+While every command exits with status zero, when the caller gives a request [[branch-2](#branch-2)] for which Coder chooses a new branch, the run shall show these, in order:
+
+1. The commit at HEAD is read [[branch-20](#branch-20)] and Coder is prompted once with the complete caller input [[branch-1](#branch-1)].
+2. The choice is accepted on Coder's reply [[branch-8](#branch-8)], with the name, summary and destination retained [[branch-24](#branch-24)] and the issue number stored [[branch-25](#branch-25)].
+3. The new branch checks run [[branch-14](#branch-14)], then the creation step, which rechecks first [[branch-15](#branch-15)] [[branch-28](#branch-28)].
+4. `branch` returns the `branched` result [[branch-3](#branch-3)], whose `baseRevision` is the commit read at the start [[branch-7](#branch-7)] [[branch-32](#branch-32)], with no other property [[branch-23](#branch-23)] and nothing the commands printed [[branch-26](#branch-26)].
+5. The index and all staged, unstaged and untracked content are as before [[branch-5](#branch-5)], and nothing was pulled, reset, stashed or moved to a different commit [[branch-13](#branch-13)].
+
+### branch-31
+
+While every command exits with status zero, when the caller gives a request [[branch-2](#branch-2)] for which Coder chooses continuation, the run shall show these, in order:
+
+1. The commit at HEAD is read [[branch-20](#branch-20)] and Coder is prompted once with the complete caller input [[branch-1](#branch-1)].
+2. The continuation checks run [[branch-16](#branch-16)], and no new branch command runs [[branch-30](#branch-30)].
+3. `branch` returns the `continued` result [[branch-17](#branch-17)], whose `baseRevision` is the commit read at the start [[branch-32](#branch-32)], with no other property [[branch-23](#branch-23)].
+4. The index and all staged, unstaged and untracked content are as before [[branch-5](#branch-5)], and nothing was pulled, reset, stashed or moved to a different commit [[branch-13](#branch-13)].
 
 ### branch-10
 
-A failed run shall distinguish a naming refusal [[branch-4](#branch-4)], failed checks [[branch-18](#branch-18)] and an unconfirmed checkout [[branch-19](#branch-19)], without falling back to the other operation.
+When a step of the run does not succeed, the run shall show the matching case and never fall back to the other path [[branch-30](#branch-30)]:
+
+| Case | What the run shows |
+| --- | --- |
+| No commit can be read at HEAD | `branch` parks as failed with the stated message and Coder is not prompted [[branch-22](#branch-22)] |
+| Coder refuses | `branch` returns `{status:'refused',coderOutput}` with Coder's complete report and stops [[branch-4](#branch-4)] |
+| A new branch check fails, an invalid input or lookup error included | the step fails [[branch-29](#branch-29)] and `branch` returns `{status:'refused',reason}` with `new-branch-checks-failed`, without checkout [[branch-18](#branch-18)] |
+| A continuation check fails, an invalid input or lookup error included | the step fails [[branch-29](#branch-29)] and `branch` returns `{status:'refused',reason}` with `continuation-checks-failed`, without checkout [[branch-21](#branch-21)] |
+| The checkout step is unsuccessful, the branch existing already included | `branch` returns `{status:'checkout-unconfirmed',branch}` [[branch-19](#branch-19)] and the existing branch is not taken as an earlier success [[branch-27](#branch-27)] |
 
 ### branch-11
 
-When Boss resolves an ambiguity, the run shall repeat the naming decision with the answer [[branch-6](#branch-6)].
+While Coder has asked Boss one specific question, when Boss answers, the run shall resume the same naming decision with Boss's answer [[branch-6](#branch-6)].
 
 ### branch-12
 
-The run shall require an explicit choice and the corresponding successful script exits before reporting a prepared branch [[branch-8](#branch-8)].
+When Coder's reply affirmatively supports no choice, refusal or question, the run shall accept none of them [[branch-8](#branch-8)].
