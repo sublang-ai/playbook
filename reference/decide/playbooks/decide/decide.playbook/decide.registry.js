@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 import createPlaybookRuntime from './decide.playbook.js';
 export const decideStateCountLabels = {
-    independentProposals: 'proposal round',
+    proposals: 'proposal round',
 };
 export const decideCopyPasteGuardNames = ['proposed'];
 function countNoun(count, singular, plural = `${singular}s`) {
@@ -42,21 +42,17 @@ export const decidePlaybookRegistryEntry = {
     id: 'decide',
     command: 'decide',
     intent: 'synthesize independent Coder and Reviewer proposals into one design commit and review it against the topic and any stated use',
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
         compat: createPlaybookRuntime.compat,
     }),
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [['coder', 'reviewer']],
-    repositoryEntry: Object.freeze({ synthesizeCommit: 'new-work' }),
     summaryPolicy: decideSummaryPolicy,
     validateOptions: validateDecideOptions,
-    createRuntime(options, hostCapabilities) {
-        return createPlaybookRuntime({
-            configuredOptions: options,
-            hostCapabilities,
-        });
+    createRuntime(options) {
+        return createPlaybookRuntime(options);
     },
 };
 export default decidePlaybookRegistryEntry;

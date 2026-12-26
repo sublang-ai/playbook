@@ -29,7 +29,7 @@ export interface PlayerStateInfo {
 
 export interface NestedPlaybookStateInfo {
   readonly stateId: string;
-  readonly sourceItem: string;
+  readonly sourceItem: string | undefined;
   readonly getInput: (context: CodeContext) => PlaybookInput;
   readonly transitions: readonly InvokingTransition[];
 }
@@ -92,7 +92,7 @@ export function enumeratePlayerStates(
     if (invoke?.src !== 'player' || invoke.input === undefined) return [];
     const getInput = (context: CodeContext): PlayerInput =>
       invoke.input?.({ context }) as PlayerInput;
-    const input = getInput({ runResults: '', codeCommits: [] });
+    const input = getInput({ runResults: '', correctionSent: false });
     return [
       {
         stateId,
@@ -116,7 +116,7 @@ export function enumerateNestedPlaybookStates(
     if (invoke?.src !== 'playbook' || invoke.input === undefined) return [];
     const getInput = (context: CodeContext): PlaybookInput =>
       invoke.input?.({ context }) as PlaybookInput;
-    const input = getInput({ runResults: '', codeCommits: [] });
+    const input = getInput({ runResults: '', correctionSent: false });
     return [
       {
         stateId,
@@ -142,6 +142,6 @@ export function enumerateRootEvents(machine: typeof codeMachine): {
   readonly startCode: { readonly target: string };
 } {
   const on = rawConfig(machine).states?.ready?.on ?? {};
-  const start = arms(on.START_CODE)[0];
+  const start = arms(on.BOSS_INTENT)[0];
   return { startCode: { target: targetName(start?.target) } };
 }

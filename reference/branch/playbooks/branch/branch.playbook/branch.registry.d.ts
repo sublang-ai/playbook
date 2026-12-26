@@ -1,5 +1,4 @@
-import { type PlaybookHostCapabilities, type PlaybookRuntime } from './branch.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import { type PlaybookRuntime } from './branch.playbook.js';
 export interface PlaybookSummaryPolicy {
     stateCountLabels: Readonly<Record<string, string>>;
     copyPasteGuardNames: readonly string[];
@@ -13,25 +12,22 @@ export interface BranchPlaybookRegistryEntry {
     id: 'branch';
     command: 'branch';
     intent: string;
-    artifactSchema: 3;
+    artifactSchema: 4;
     runtimeProfile: {
         readonly kind: 'shared-factory';
         readonly compat: {
-            readonly artifactSchema: 3;
+            readonly artifactSchema: 4;
             readonly runtimeAbi: number;
         };
     };
     requiredRoleIds: readonly ['coder'];
     concurrentRoleSets: readonly [];
-    readonly repositoryEntry: Readonly<{
-        createBranch: 'existing-work';
-    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): BranchOptions;
-    createRuntime(options: BranchOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;
+    createRuntime(options: BranchOptions): PlaybookRuntime;
 }
 export declare const branchStateCountLabels: {
-    readonly createBranch: "branching round";
+    readonly nameBranch: "branching round";
 };
 export declare const branchCopyPasteGuardNames: readonly ["newBranch", "continueBranch"];
 export declare function branchSavedCountsLine(counts: {

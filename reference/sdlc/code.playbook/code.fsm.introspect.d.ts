@@ -17,7 +17,7 @@ export interface PlayerStateInfo {
 }
 export interface NestedPlaybookStateInfo {
     readonly stateId: string;
-    readonly sourceItem: string;
+    readonly sourceItem: string | undefined;
     readonly getInput: (context: CodeContext) => PlaybookInput;
     readonly transitions: readonly InvokingTransition[];
 }

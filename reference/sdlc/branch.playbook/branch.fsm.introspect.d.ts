@@ -24,9 +24,14 @@ export interface AwaitBossReplyInfo {
 export declare function enumeratePlayerStates(machine: typeof branchMachine): readonly InvokingStateInfo<PlayerInput>[];
 export declare function enumerateScriptStates(machine: typeof branchMachine): readonly InvokingStateInfo<ScriptInput>[];
 export declare function enumerateAwaitBossReply(machine: typeof branchMachine): AwaitBossReplyInfo;
-export declare function enumerateRootEvents(machine: typeof branchMachine): {
-    readonly startBranch: {
-        readonly target: string;
-    };
-};
+/** What each parked state takes a request with, and where it leads. */
+export declare function enumerateRequestEvents(machine: typeof branchMachine): Readonly<Record<string, {
+    readonly event: string;
+    readonly target: string;
+}>>;
+/**
+ * The state that cites `item`. A compile may name its states anew while the
+ * item numbers stay, so the suites tell calls apart by item.
+ */
+export declare function stateOf(machine: typeof branchMachine, item: string): string;
 export {};

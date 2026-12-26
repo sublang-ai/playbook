@@ -1,474 +1,377 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-//
-// FSM object artifact compiled from ./code.gears.md by gears2fsm.
-// It declares only the machine, its actor contracts, and typed inputs; the
-// linked runtime supplies the `player` and `playbook` actor implementations.
 import { assign, fromPromise, setup } from 'xstate';
 import { validatePlaybookCallResult } from '@sublang/playbook/xstate-runtime';
-/** One role-id array per parallel group; CODE declares no parallel group. */
 export const concurrentRoleSets = [];
-/** The literal nested-call target shared by both call states and guards. */
+const NEEDS_BOSS_REPLY = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
 const REVIEW_PLAYBOOK_ID = 'review';
-// ---------------------------------------------------------------------------
-// Prompts and result contracts (verbatim from code.gears.md)
-// ---------------------------------------------------------------------------
-const IR_TASK_INSTRUCTIONS = [
-    'Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.',
-    "After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.",
-    'Report pending review, owner acceptance and later milestones separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.',
-    'Report what the IR and completed work establish in ordinary prose. In the final task, check every acceptance criterion.',
-];
-const PHASE_INSTRUCTIONS = [
-    'The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.',
-    'Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.',
-    "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.",
-    '',
-    "In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.",
-    '',
-    'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.',
-    'In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.',
-    'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.',
-    'Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.',
-    'If a required Boss answer prevents completion of the current phase or IR task, ask that question and return without committing.',
-    'Preserve permitted uncommitted work for the deferred continuation; do not create a partial or blocker-only commit to meet the one-commit requirement.',
-    'After the answer allows completion, make exactly one phase-owned commit.',
-    'When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.',
-    'Make the commit message explain concisely what changed and why, including relevant verification.',
-    'Identify every new commit you make.',
-    'Credit every AI that contributed to this commit: Coder <coder-llm>.',
-];
+const SETUP_REFUSED_REPORT = "The setup of the repository refused.";
+const OBSERVE_REFUSED_REPORT = "The observation of the folder before the work refused.";
+const CHECK_REFUSED_AGAIN_REPORT = "The check of the committed work refused it again. Where the reason below is cut, this step's record holds more of it.";
+const SETUP_COMMAND = [
+    "set -eu",
+    "fail() { printf '%s\\n' \"$1\"; printf '%s\\n' \"$1\" >&2; exit 1; }",
+    "command -v git >/dev/null || fail 'There is no git program to run, and this work needs Git.'",
+    "# The repository is the one this folder is in, whatever the environment names.",
+    "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+    "git() { command git -c core.hooksPath=/dev/null \"$@\"; }",
+    "",
+    "# The nearest folder, from this one up, that holds a .git, usable or not.",
+    "marked() { [ -e \"$root/.git\" ] || [ -L \"$root/.git\" ]; }",
+    "root=$(pwd -P)",
+    "until marked || [ -z \"$root\" ]; do root=${root%/*}; done",
+    "",
+    "if marked; then",
+    "  # Git passes by one it cannot use and takes the next one up.",
+    "  top=$(git rev-parse --show-toplevel) && [ \"$top\" -ef \"${root:-/}\" ] ||",
+    "    fail \"Git cannot use the repository at ${root:-/} as the worktree of this folder.\"",
+    "elif git rev-parse --git-dir >/dev/null 2>&1; then",
+    "  fail 'This folder is in a repository without a worktree.'",
+    "else",
+    "  entries=$(LC_ALL=C ls -Aq) || fail 'The files of this folder cannot be listed.'",
+    "  [ -z \"$entries\" ] ||",
+    "    fail 'This folder holds files and is in no Git repository, and this work needs one. If this is the folder for the work, run \"git init\" in it and list in .gitignore what Git is to leave alone, then retry. If it is not, start in the folder of your project.'",
+    "  # An empty folder: a repository made here takes in nothing that was there before.",
+    "  git init --quiet --template= || fail 'Git cannot make a repository here.'",
+    "fi",
+    "if ! commit=$(git rev-parse -q --verify 'HEAD^{commit}'); then",
+    "  tree=$(git mktree </dev/null) &&",
+    "    commit=$(git -c user.useConfigOnly=true commit-tree --no-gpg-sign -m 'Initialize worktree' \"$tree\") ||",
+    "    fail 'Git cannot make the first commit. Does it have a name and an email to commit with?'",
+    "  # The empty old value: only where nothing stands under the branch's name yet.",
+    "  branch=$(git symbolic-ref HEAD) && git update-ref \"$branch\" \"$commit\" '' ||",
+    "    fail 'HEAD names a commit that Git cannot read.'",
+    "fi",
+    "printf %s \"$commit\"",
+].join('\n');
+const OBSERVE_COMMAND = [
+    "tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }",
+    "trap 'rm -rf \"$tmp\"; exit 1' HUP INT TERM",
+    "fail() { printf '%s\\n' \"$@\" >&2; exit 1; }",
+    "(",
+    "set -e",
+    "# The repository is the one this folder is in, whatever the environment names.",
+    "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+    "top=$(git rev-parse --show-toplevel)",
+    "cd \"$top\"",
+    "head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'",
+    "# The files as \"git add --all\" would stage them over HEAD, in an index of their own.",
+    "export GIT_INDEX_FILE=\"$tmp/index\"",
+    "git read-tree \"$head\"",
+    "git add --all",
+    "tree=$(git write-tree)",
+    "printf %s \"$head $tree\"",
+    ") 2>\"$tmp/said\"",
+    "code=$?",
+    "# What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.",
+    "cat \"$tmp/said\" >&2",
+    "if [ $code = 0 ]; then :",
+    "elif [ ! -s \"$tmp/said\" ]; then echo 'A command failed and did not say why: make room for temporary files.'",
+    "elif [ \"$(wc -c <\"$tmp/said\")\" -le 8000 ]; then cat \"$tmp/said\"",
+    "else echo '(and more)'; tail -c 8000 \"$tmp/said\" | LC_ALL=C sed 1d; fi",
+    "rm -rf \"$tmp\"",
+    "exit $code",
+].join('\n');
+const CHECK_COMMAND = [
+    "before='<before>'",
+    "",
+    "# The folder as it is now, taken as before the work.",
+    "tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }",
+    "trap 'rm -rf \"$tmp\"; exit 1' HUP INT TERM",
+    "fail() { printf '%s\\n' \"$@\" >&2; exit 1; }",
+    "(",
+    "set -e",
+    "# The repository is the one this folder is in, whatever the environment names.",
+    "unset $(git rev-parse --local-env-vars | sed /CONFIG/d)",
+    "top=$(git rev-parse --show-toplevel)",
+    "cd \"$top\"",
+    "head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'",
+    "# The files as \"git add --all\" would stage them over HEAD, in an index of their own.",
+    "export GIT_INDEX_FILE=\"$tmp/index\"",
+    "git read-tree \"$head\"",
+    "git add --all",
+    "tree=$(git write-tree)",
+    "",
+    "# Unquoted, to split the observation into its two words.",
+    "set -f",
+    "set -- $before",
+    "[ $# = 2 ] && git cat-file -e \"$2^{tree}\" || fail 'The observation from before the work cannot be read: start the work anew.'",
+    "paths() { git -c core.quotePath=false diff-tree -r --no-renames --name-only \"$2\" \"$3\" >\"$tmp/raw\" && LC_ALL=C sort \"$tmp/raw\" >\"$tmp/$1\"; }",
+    "paths was \"$1\" \"$2\"",
+    "paths since \"$2\" \"$tree\"",
+    "paths open \"$head\" \"$tree\"",
+    "paths made \"$1\" \"$head\"",
+    "LC_ALL=C comm -23 \"$tmp/was\" \"$tmp/since\" >\"$tmp/kept\"",
+    "# A file whose change from before the work is gone, while HEAD holds of it what it held before the work.",
+    "# A file that Git has come to ignore passes while it is there: its content is not compared.",
+    "git -c core.quotePath=false ls-files --others --ignored --exclude-standard >\"$tmp/raw\" && LC_ALL=C sort \"$tmp/raw\" >\"$tmp/ignored\"",
+    "LC_ALL=C comm -12 \"$tmp/was\" \"$tmp/since\" | LC_ALL=C comm -23 - \"$tmp/open\" | LC_ALL=C comm -23 - \"$tmp/made\" | LC_ALL=C comm -23 - \"$tmp/ignored\" >\"$tmp/lost\"",
+    "{",
+    "  LC_ALL=C sed 's/^/Lost: /' \"$tmp/lost\"",
+    "  LC_ALL=C comm -23 \"$tmp/open\" \"$tmp/kept\" | LC_ALL=C sed 's/^/Left uncommitted: /'",
+    "  [ \"$1\" != \"$head\" ] || echo 'There is no new commit.'",
+    "  git merge-base --is-ancestor \"$1\" \"$head\" || echo \"HEAD does not descend from $1.\"",
+    "  [ ! -s \"$tmp/lost\" ] || echo \"A lost file had a change from before the work that is gone, while HEAD holds of that file what it held before the work. Bring each back from the top folder of the worktree with \\\"git --literal-pathspecs restore --source=$2 --worktree --\\\" and the name of the file, written as it is on disk.\"",
+    "} >\"$tmp/wrong\"",
+    "[ ! -s \"$tmp/wrong\" ] || fail \"$(cat \"$tmp/wrong\")\" \"Commit the work on top of $1 and leave nothing of it uncommitted.\"",
+    "printf %s \"$head\"",
+    ") 2>\"$tmp/said\"",
+    "code=$?",
+    "# What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.",
+    "cat \"$tmp/said\" >&2",
+    "if [ $code = 0 ]; then :",
+    "elif [ ! -s \"$tmp/said\" ]; then echo 'A command failed and did not say why: make room for temporary files.'",
+    "elif [ \"$(wc -c <\"$tmp/said\")\" -le 8000 ]; then cat \"$tmp/said\"",
+    "else echo '(and more)'; tail -c 8000 \"$tmp/said\" | LC_ALL=C sed 1d; fi",
+    "rm -rf \"$tmp\"",
+    "exit $code",
+].join('\n');
 const FIRST_PHASE_PROMPT = [
-    'First determine whether the request starts a new change intent or continues an existing IR with unfinished work.',
-    'If the request may continue an existing IR but does not identify it unambiguously, ask Boss before changing files.',
-    '',
-    'Treat standalone documentation or status maintenance that does not implement an identified unfinished IR task as a new change intent, even when it refers to an IR with no unfinished task.',
-    'Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision.',
-    '',
-    'For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.',
-    'When creating an IR, add it under @specs/intents, use the fewest tasks the request needs, size each to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.',
-    'For a direct change, update the affected specs and keep @specs/map.md accurate.',
-    'Plan affected spec updates before, with, or after their corresponding code changes, either as standalone IR tasks or as explicit work within related tasks.',
-    '',
-    'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
-    '',
-    ...IR_TASK_INSTRUCTIONS,
-    '',
-    ...PHASE_INSTRUCTIONS,
-    '',
-    '> Original request: <caller-input>',
-    '> Run results: <run-results>',
+    "First determine whether the request starts a new change intent or continues an existing IR with unfinished work.",
+    "If the request may continue an existing IR but does not identify it unambiguously, ask Boss before changing files.",
+    "",
+    "Treat standalone documentation or status maintenance that does not implement an identified unfinished IR task as a new change intent, even when it refers to an IR with no unfinished task.",
+    "Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision.",
+    "",
+    "For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.",
+    "When creating an IR, add it under @specs/intents, use the fewest tasks the request needs, size each to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.",
+    "For a direct change, update the affected specs and keep @specs/map.md accurate.",
+    "Plan affected spec updates before, with, or after their corresponding code changes, either as standalone IR tasks or as explicit work within related tasks.",
+    "",
+    "Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.",
+    "",
+    "Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.",
+    "After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.",
+    "Report pending review, owner acceptance and later milestones separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.",
+    "Report what the IR and completed work establish in ordinary prose. In the final task, check every acceptance criterion.",
+    "",
+    "The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.",
+    "Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.",
+    "What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.",
+    "",
+    "In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.",
+    "",
+    "For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.",
+    "In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.",
+    "Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.",
+    "Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.",
+    "If a required Boss answer prevents completion of the current phase or IR task, ask that question and return without committing.",
+    "Preserve permitted uncommitted work for the deferred continuation; do not create a partial or blocker-only commit to meet the one-commit requirement.",
+    "After the answer allows completion, make exactly one phase-owned commit.",
+    "When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.",
+    "Make the commit message explain concisely what changed and why, including relevant verification.",
+    "Identify every new commit you make.",
+    "Credit every AI that contributed to this commit: Coder <coder-llm>.",
+    "",
+    "> Original request: <caller-input>",
+    "> Run results: <run-results>",
 ].join('\n');
-const IR_TASK_PHASE_PROMPT = [
-    ...IR_TASK_INSTRUCTIONS,
-    '',
-    'The earlier phases of this intent await the one REVIEW that follows its final task; do not ask Boss to review or approve them.',
-    '',
-    ...PHASE_INSTRUCTIONS,
-    '',
-    '> Original request: <caller-input>',
-    '> IR number: <ir-number>',
-    '> Run results: <run-results>',
+const TASK_PHASE_PROMPT = [
+    "Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.",
+    "After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.",
+    "Report pending review, owner acceptance and later milestones separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.",
+    "Report what the IR and completed work establish in ordinary prose. In the final task, check every acceptance criterion.",
+    "",
+    "The earlier phases of this intent await the one REVIEW that follows its final task; do not ask Boss to review or approve them.",
+    "",
+    "The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.",
+    "Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.",
+    "What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.",
+    "",
+    "In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.",
+    "",
+    "For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.",
+    "In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.",
+    "Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.",
+    "Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.",
+    "If a required Boss answer prevents completion of the current phase or IR task, ask that question and return without committing.",
+    "Preserve permitted uncommitted work for the deferred continuation; do not create a partial or blocker-only commit to meet the one-commit requirement.",
+    "After the answer allows completion, make exactly one phase-owned commit.",
+    "When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.",
+    "Make the commit message explain concisely what changed and why, including relevant verification.",
+    "Identify every new commit you make.",
+    "Credit every AI that contributed to this commit: Coder <coder-llm>.",
+    "",
+    "> Original request: <caller-input>",
+    "> IR number: <ir-number>",
+    "> Run results: <run-results>",
 ].join('\n');
-const REVIEW_INTENT_TEMPLATE = [
-    'Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.',
-    'Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.',
-    'When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.',
-    'Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.',
-    '',
-    '> Original intent: <caller-input>',
-    '> Review scope: all requested work, including <code-commits> and the resulting repository state.',
-    '> Coder output: <coder-output>',
-    '',
-    '> IR number: <ir-number>',
+const CORRECTION_PROMPT = [
+    "The check of this work refused it. Put right what this run left, and nothing else: bring back each change that the reason calls lost, as it was; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.",
+    "",
+    "> Reason: <check-result>",
 ].join('\n');
-const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
-const FIRST_PHASE_RESULT = {
-    directCommit: "Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including all required checks and any original IR reference supplied in the request. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
-    irCommit: "Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. The IR records the requested obligations and their task assignments. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.",
-    moreTasks: "Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
-    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
-    needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-};
-const IR_TASK_PHASE_RESULT = {
-    moreTasks: "Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
-    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
-    needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-};
-const STATE_DESCRIPTIONS = {
-    ready: 'Waiting for a coding request.',
-    firstPhase: 'Coder runs the first phase: a direct change, a new IR, or an existing IR\'s next unfinished task.',
-    irTaskPhase: "Coder implements the next IR task and verifies the completed implementation before REVIEW.",
-    reviewIntent: 'REVIEW assesses the requested scope and every phase commit.',
-    awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
-    failed: 'CODE parked after a control-plane failure and waits for Boss to restart or resume it.',
-    reviewBlocked: 'CODE stopped because the final review found a blocker.',
-    reviewFailed: 'CODE stopped without a valid final review assessment.',
-    done: 'CODE completed with a clean final review.',
-    passedWithFindings: 'CODE completed with remaining findings that permit the stated use.',
-};
-const RESUME_METADATA = {
-    firstPhase: { sourceItem: 'CODE-1' },
-    irTaskPhase: { sourceItem: 'CODE-2' },
-};
-const INVALID_REVIEW_ASSESSMENT = {
-    name: 'MalformedReviewAssessment',
-    message: 'REVIEW returned an invalid assessment.',
-};
-// ---------------------------------------------------------------------------
-// Structural helpers
-// ---------------------------------------------------------------------------
-const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
-const doneOutputOf = (event) => isRecord(event) ? event.output : undefined;
-const actorErrorOf = (event) => isRecord(event) ? event.error : undefined;
-function retainedIrReference(field, value) {
-    if (isNonEmptyString(value))
+const REVIEW_INSTRUCTIONS = [
+    "Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.",
+    "Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.",
+    "When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.",
+    "Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.",
+];
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function nonblank(value) {
+    return typeof value === 'string' && value.trim() !== '';
+}
+function actorOutput(event) {
+    if (!isRecord(event))
+        return undefined;
+    const output = event.output;
+    return isRecord(output) ? output : undefined;
+}
+function actorError(event) {
+    return isRecord(event) ? event.error : undefined;
+}
+function hasGuard(event, guard) {
+    const output = actorOutput(event);
+    return output !== undefined && output.guard === guard ? output : undefined;
+}
+function normalizeIrNumber(value) {
+    if (nonblank(value))
         return value;
-    const minimum = field === 'irNumber' ? 0 : 1;
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
-        return undefined;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+        return String(value).padStart(3, '0');
     }
-    const decimal = String(value);
-    return field === 'irNumber' ? decimal.padStart(3, '0') : decimal;
+    return undefined;
 }
-/** Validate the actor output and return the references CODE carries onward. */
-function playerOutputOf(event) {
-    const output = doneOutputOf(event);
-    if (!isRecord(output))
-        return undefined;
-    const { guard } = output;
-    if (guard === 'needsBossReply') {
-        return isNonEmptyString(output.question) ? { guard, question: output.question } : undefined;
-    }
-    const { coderOutput, latestCommit } = output;
-    if (!isNonEmptyString(coderOutput) || !isNonEmptyString(latestCommit))
-        return undefined;
-    if (guard === 'directCommit')
-        return { guard, coderOutput, latestCommit };
-    if (guard !== 'irCommit' && guard !== 'moreTasks' && guard !== 'finalTask')
-        return undefined;
-    const irNumber = retainedIrReference('irNumber', output.irNumber);
-    if (irNumber === undefined)
-        return undefined;
-    if (guard === 'irCommit')
-        return { guard, coderOutput, latestCommit, irNumber };
-    const irTask = retainedIrReference('irTask', output.irTask);
-    return irTask === undefined ? undefined : { guard, coderOutput, latestCommit, irNumber, irTask };
+function normalizeIrTask(value) {
+    if (nonblank(value))
+        return value;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+        return String(value);
+    return undefined;
 }
-/**
- * Strict JSON validation: null, booleans, finite numbers, strings, exact
- * arrays, and plain records of enumerable own data properties. Cycle
- * detection tracks only the active recursion path.
- */
-function isJsonValue(value, path = new Set()) {
-    if (value === null)
-        return true;
-    switch (typeof value) {
-        case 'boolean':
-        case 'string':
-            return true;
-        case 'number':
-            return Number.isFinite(value);
-        case 'object':
-            break;
-        default:
-            return false;
-    }
-    const container = value;
-    if (path.has(container))
-        return false;
-    path.add(container);
-    try {
-        if (Array.isArray(container)) {
-            if (Object.getPrototypeOf(container) !== Array.prototype)
-                return false;
-            const keys = Reflect.ownKeys(container);
-            if (keys.length !== container.length + 1)
-                return false;
-            const lengthDescriptor = Object.getOwnPropertyDescriptor(container, 'length');
-            if (lengthDescriptor === undefined ||
-                lengthDescriptor.configurable !== false ||
-                lengthDescriptor.enumerable !== false ||
-                lengthDescriptor.value !== container.length) {
-                return false;
-            }
-            for (let index = 0; index < container.length; index += 1) {
-                const descriptor = Object.getOwnPropertyDescriptor(container, String(index));
-                if (descriptor === undefined ||
-                    !descriptor.enumerable ||
-                    !('value' in descriptor) ||
-                    !isJsonValue(descriptor.value, path)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        const prototype = Object.getPrototypeOf(container);
-        if (prototype !== Object.prototype && prototype !== null)
-            return false;
-        for (const key of Reflect.ownKeys(container)) {
-            if (typeof key !== 'string')
-                return false;
-            const descriptor = Object.getOwnPropertyDescriptor(container, key);
-            if (descriptor === undefined ||
-                !descriptor.enumerable ||
-                !('value' in descriptor) ||
-                !isJsonValue(descriptor.value, path)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    finally {
-        path.delete(container);
-    }
+function scriptExit(event, guard, zero) {
+    const output = hasGuard(event, guard);
+    if (output === undefined)
+        return undefined;
+    const status = output.exitStatus;
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 0)
+        return undefined;
+    return (status === 0) === zero ? output : undefined;
 }
-/** Normalizes any thrown or malformed value to a JSON-safe error record. */
-function errorRecord(value) {
-    if (value instanceof Error) {
-        return {
-            name: value.name || 'Error',
-            message: value.message,
-            ...(typeof value.stack === 'string' ? { stack: value.stack } : {}),
-        };
-    }
-    if (isRecord(value) && typeof value.message === 'string') {
-        return {
-            name: isNonEmptyString(value.name) ? value.name : 'Error',
-            message: value.message,
-        };
-    }
-    return { name: 'Error', message: String(value) };
+function keptStdout(event, guard, zero) {
+    const output = scriptExit(event, guard, zero);
+    return output !== undefined && typeof output.stdout === 'string' ? output.stdout : undefined;
 }
-// ---------------------------------------------------------------------------
-// Nested `review` results
-// ---------------------------------------------------------------------------
-const GIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-function isReviewAssessment(value) {
-    if (!isRecord(value) || Object.keys(value).length !== 3 ||
-        !Object.hasOwn(value, 'verdict') || !Object.hasOwn(value, 'evaluatedRevision') ||
-        !Object.hasOwn(value, 'reviewerOutput')) {
-        return false;
-    }
-    const { verdict, evaluatedRevision, reviewerOutput } = value;
-    return (verdict === 'clean' || verdict === 'ready-with-findings' || verdict === 'blocked') &&
-        typeof evaluatedRevision === 'string' &&
-        (evaluatedRevision.length === 40 || evaluatedRevision.length === 64) &&
-        GIT_OID.test(evaluatedRevision) &&
-        isNonEmptyString(reviewerOutput);
+function coderOutputOf(event, guard) {
+    const output = hasGuard(event, guard);
+    return output !== undefined && typeof output.coderOutput === 'string' ? output.coderOutput : undefined;
 }
-/**
- * Recognizes an authored rejected child result: an aborted or error call, or
- * a child that completed at its own authored failure terminal.
- */
+function questionOf(event) {
+    const output = hasGuard(event, 'needsBossReply');
+    return output !== undefined && nonblank(output.question) ? output.question : undefined;
+}
+const GIT_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+function reviewAssessment(event) {
+    const output = actorOutput(event);
+    if (output === undefined)
+        return undefined;
+    const prototype = Object.getPrototypeOf(output);
+    if (prototype !== Object.prototype && prototype !== null)
+        return undefined;
+    const keys = Reflect.ownKeys(output);
+    if (keys.length !== 3)
+        return undefined;
+    for (const key of ['verdict', 'evaluatedRevision', 'reviewerOutput']) {
+        const descriptor = Object.getOwnPropertyDescriptor(output, key);
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor))
+            return undefined;
+    }
+    const { verdict, evaluatedRevision, reviewerOutput } = output;
+    if (typeof verdict !== 'string')
+        return undefined;
+    if (typeof evaluatedRevision !== 'string' || !GIT_OID.test(evaluatedRevision))
+        return undefined;
+    if (!nonblank(reviewerOutput))
+        return undefined;
+    return { verdict, evaluatedRevision, reviewerOutput };
+}
+function reviewVerdict(event, verdict) {
+    const assessment = reviewAssessment(event);
+    return assessment !== undefined && assessment.verdict === verdict ? assessment : undefined;
+}
 export function authoredChildResult(error, expectedPlaybookId) {
     if (!(error instanceof Error))
         return undefined;
     try {
         const result = validatePlaybookCallResult(error.result, expectedPlaybookId);
-        return result.status !== 'ok' || result.terminal?.kind === 'failure'
-            ? result
-            : undefined;
+        return result.status !== 'ok' || result.terminal?.kind === 'failure' ? result : undefined;
     }
     catch {
         return undefined;
     }
 }
-/** Compact evidence and reported error for an authored review failure. */
-function authoredReviewFailureOf(event) {
-    const result = authoredChildResult(actorErrorOf(event), REVIEW_PLAYBOOK_ID);
-    if (result === undefined)
-        return undefined;
+function compactChildError(result) {
     if (result.status === 'ok') {
-        const description = result.terminal?.description;
-        return {
-            evidence: {
-                playbookId: REVIEW_PLAYBOOK_ID,
-                status: 'ok',
-                ...(result.output === undefined ? {} : { output: result.output }),
-            },
-            error: {
-                name: 'ReviewFailed',
-                message: isNonEmptyString(description)
-                    ? `review ended at its authored failure terminal: ${description}`
-                    : 'review ended at its authored failure terminal.',
-            },
-        };
+        return { name: 'ReviewFailed', message: 'Playbook review ended at its authored failure terminal.' };
     }
-    const error = result.error !== undefined
-        ? { name: result.error.name, message: result.error.message }
-        : { name: 'AbortError', message: 'The review call was aborted.' };
-    return {
-        evidence: { playbookId: REVIEW_PLAYBOOK_ID, status: result.status, error },
-        error,
-    };
+    const error = result.error;
+    if (isRecord(error) && typeof error.name === 'string' && typeof error.message === 'string') {
+        return { name: error.name, message: error.message };
+    }
+    return result.status === 'aborted'
+        ? { name: 'ReviewAborted', message: 'Playbook review was aborted.' }
+        : { name: 'ReviewError', message: 'Playbook review failed.' };
 }
-// ---------------------------------------------------------------------------
-// Nested call text composition (quoted relays)
-// ---------------------------------------------------------------------------
-const REVIEW_PLACEHOLDER = /<caller-input>|<code-commits>|<coder-output>|<ir-number>/g;
-/**
- * Composes review call text in one callback pass per template line: a quoted
- * relay line whose value is empty contributes no line, a multi-line value is
- * quoted line by line, and an absent value keeps its placeholder literal.
- */
-function composeReviewText(template, values) {
-    const lines = [];
-    for (const line of template.split('\n')) {
-        const quoted = line.startsWith('> ');
-        const tokens = line.match(REVIEW_PLACEHOLDER) ?? [];
-        if (quoted && tokens.some((token) => values[token] === ''))
-            continue;
-        lines.push(line.replace(REVIEW_PLACEHOLDER, (token) => {
-            const value = values[token];
-            if (value === undefined)
-                return token;
-            return quoted ? value.split('\n').join('\n> ') : value;
-        }));
+function invalidReviewError(event) {
+    return reviewAssessment(event) === undefined
+        ? { name: 'InvalidReviewResult', message: 'Playbook review returned an invalid record.' }
+        : { name: 'UnknownReviewVerdict', message: 'Playbook review returned an unknown verdict.' };
+}
+function normalizeError(error) {
+    if (error instanceof Error) {
+        return typeof error.stack === 'string'
+            ? { name: error.name, message: error.message, stack: error.stack }
+            : { name: error.name, message: error.message };
     }
-    while (lines.length > 0 && lines[lines.length - 1] === '')
-        lines.pop();
+    return { name: 'Error', message: typeof error === 'string' ? error : 'Unknown actor error.' };
+}
+function quotedRelay(line) {
+    return line.split('\n').map((part, index) => (index === 0 ? part : `> ${part}`));
+}
+function composeReviewText(context) {
+    const lines = [...REVIEW_INSTRUCTIONS];
+    const relays = [];
+    if (typeof context.callerInput === 'string' && context.callerInput !== '') {
+        relays.push(...quotedRelay(`> Original intent: ${context.callerInput}`));
+    }
+    if (typeof context.baseCommit === 'string' && typeof context.checkResult === 'string') {
+        relays.push(...quotedRelay(`> Review scope: all requested work, including the commits after ${context.baseCommit} up to ${context.checkResult}, and the resulting repository state.`));
+    }
+    if (typeof context.coderOutput === 'string' && context.coderOutput !== '') {
+        relays.push(...quotedRelay(`> Coder output: ${context.coderOutput}`));
+    }
+    if (relays.length > 0)
+        lines.push('', ...relays);
+    if (typeof context.irNumber === 'string' && context.irNumber !== '') {
+        lines.push('', ...quotedRelay(`> IR number: ${context.irNumber}`));
+    }
     return lines.join('\n');
 }
-function newCode(callerInput, runResults) {
-    return {
-        callerInput,
-        runResults,
-        codeCommit: undefined,
-        codeCommits: [],
-        codeCommitsText: '',
-        coderOutput: undefined,
-        irNumber: undefined,
-        irTask: undefined,
-        phaseOutcome: undefined,
-        assessment: undefined,
-        reviewError: undefined,
-        reviewEvidence: undefined,
-        lastError: undefined,
-        pendingBossQuestion: undefined,
-        bossReply: undefined,
-    };
+function continuation(context, stateId) {
+    const question = context.pendingBossQuestion;
+    return question !== undefined && question.resumeStateId === stateId && typeof context.bossReply === 'string'
+        ? { pendingBossQuestion: question, bossReply: context.bossReply }
+        : {};
 }
-const acceptsOutcome = (outcome) => ({ event }) => playerOutputOf(event)?.guard === outcome;
-const needsBossReplyWithQuestion = ({ event }) => playerOutputOf(event)?.guard === 'needsBossReply';
-const hasReviewVerdict = (verdict) => ({ event }) => {
-    const assessment = doneOutputOf(event);
-    return isReviewAssessment(assessment) && assessment.verdict === verdict;
-};
-const authoredReviewFailure = ({ event }) => authoredReviewFailureOf(event) !== undefined;
-const validStartCode = ({ event }) => event.type === 'START_CODE' &&
-    isNonEmptyString(event.callerInput) &&
-    (event.runResults === undefined || typeof event.runResults === 'string');
-const repliesToPendingQuestion = ({ context, event }) => event.type === 'BOSS_REPLY' &&
-    context.pendingBossQuestion !== undefined &&
-    (event.questionId === undefined ||
-        event.questionId === context.pendingBossQuestion.questionId);
-const emptyBossReply = (args) => repliesToPendingQuestion(args) &&
-    args.event.type === 'BOSS_REPLY' &&
-    !isNonEmptyString(args.event.answer);
-const INTERRUPT_PRECONDITIONS = {
-    firstPhase: (context) => isNonEmptyString(context.callerInput),
-    irTaskPhase: (context) => isNonEmptyString(context.callerInput) &&
-        isNonEmptyString(context.irNumber),
-};
-// ---------------------------------------------------------------------------
-// Transition helpers
-// ---------------------------------------------------------------------------
-/** One guarded root transition per jumpable state. */
 function bossInterrupts(ids) {
     return ids.map((id) => ({
-        guard: ({ context, event }) => event.type === 'BOSS_INTERRUPT' &&
-            event.targetId === id &&
-            INTERRUPT_PRECONDITIONS[id](context),
+        guard: { type: 'canJumpTo', params: { targetId: id } },
         target: `#${id}`,
         reenter: true,
-        actions: 'resetForInterrupt',
+        actions: 'prepareJump',
     }));
 }
-/** One guarded `BOSS_REPLY` resume transition per suspended working leaf. */
 function resumableStates(ids) {
     return ids.map((id) => ({
-        guard: (args) => repliesToPendingQuestion(args) &&
-            args.event.type === 'BOSS_REPLY' &&
-            isNonEmptyString(args.event.answer) &&
-            args.context.pendingBossQuestion?.resumeStateId === id,
+        guard: { type: 'canResume', params: { stateId: id } },
         target: `#${id}`,
-        reenter: true,
-        actions: 'rememberBossReply',
+        actions: 'acceptBossReply',
     }));
 }
-const bossReplyFields = (context) => ({
-    ...(context.pendingBossQuestion !== undefined
-        ? { pendingBossQuestion: context.pendingBossQuestion }
-        : {}),
-    ...(context.bossReply !== undefined ? { bossReply: context.bossReply } : {}),
-});
-const acceptedOutcome = (source, target, outcome) => ({
-    type: 'playbook.acceptedOutcome',
-    params: { source, target, acceptedOutcome: outcome },
-});
-// A nonfinal phase continues to the next IR task; the direct phase and the
-// final task reach the one review. The IR-task leaf reenters itself so its
-// player actor restarts for the next task.
-const acceptPhaseArm = (source, outcome, guard, target) => ({
-    guard,
-    target: `#${target}`,
-    ...(target === source ? { reenter: true } : {}),
-    actions: [
-        acceptedOutcome(source, target, outcome),
-        'rememberPhaseCommit',
-        'clearBossReplyContext',
-    ],
-});
-const suspendArm = (source) => ({
-    guard: 'needsBossReplyWithQuestion',
-    target: '#awaitBossReply',
-    actions: [
-        acceptedOutcome(source, 'awaitBossReply', 'needsBossReply'),
-        { type: 'setPendingBossQuestion', params: { resumeStateId: source } },
-    ],
-});
-const malformedPlayerOutputArm = {
-    target: '#failed',
-    actions: ['rememberMalformedPlayerOutput', 'clearBossReplyContext'],
-};
-const playerOnError = {
-    target: '#failed',
-    actions: ['rememberActorError', 'clearBossReplyContext'],
-};
-const reviewOnError = [
-    {
-        guard: 'authoredReviewFailure',
-        target: '#reviewFailed',
-        actions: 'rememberAuthoredReviewFailure',
-    },
-    { target: '#failed', actions: 'rememberActorError' },
-];
-const meta = (stateId, role) => ({
-    playbook: {
-        stateId,
-        description: STATE_DESCRIPTIONS[stateId],
-        ...(role === undefined ? {} : { role }),
-    },
-});
-const finalMeta = (stateId, terminal) => ({
-    playbook: {
-        stateId,
-        description: STATE_DESCRIPTIONS[stateId],
-        terminal,
-    },
-});
-// ---------------------------------------------------------------------------
-// Machine
-// ---------------------------------------------------------------------------
-export const codeMachine = setup({
-    types: {
-        context: {},
-        events: {},
-        input: {},
-        output: {},
-    },
+const machineSetup = setup({
+    types: {},
     actors: {
         player: fromPromise(async () => {
             throw new Error('player actor must be provided by the runner');
@@ -476,332 +379,779 @@ export const codeMachine = setup({
         playbook: fromPromise(async () => {
             throw new Error('playbook actor must be provided by the runner');
         }),
-    },
-    actions: {
-        'playbook.acceptedOutcome': (_args, _params) => undefined,
-        startCode: assign(({ context, event }) => event.type === 'START_CODE'
-            ? newCode(event.callerInput, event.runResults ?? context.runResults)
-            : {}),
-        resetForInterrupt: assign({
-            phaseOutcome: undefined,
-            assessment: undefined,
-            reviewError: undefined,
-            reviewEvidence: undefined,
-            lastError: undefined,
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        }),
-        rememberPhaseCommit: assign(({ context, event }) => {
-            const output = playerOutputOf(event);
-            if (output === undefined || output.guard === 'needsBossReply')
-                return {};
-            const codeCommits = [...(context.codeCommits ?? []), output.latestCommit];
-            return {
-                codeCommit: output.latestCommit,
-                codeCommits,
-                codeCommitsText: codeCommits.join(', '),
-                coderOutput: output.coderOutput,
-                phaseOutcome: output.guard,
-                irNumber: output.guard === 'directCommit' ? undefined : output.irNumber,
-                irTask: output.guard === 'moreTasks' || output.guard === 'finalTask'
-                    ? output.irTask
-                    : undefined,
-                lastError: undefined,
-            };
-        }),
-        setPendingBossQuestion: assign(({ event }, params) => {
-            const output = playerOutputOf(event);
-            if (output?.guard !== 'needsBossReply')
-                return {};
-            const pendingBossQuestion = {
-                questionId: params.resumeStateId,
-                resumeStateId: params.resumeStateId,
-                sourceItem: RESUME_METADATA[params.resumeStateId].sourceItem,
-                asker: { kind: 'role', roleId: 'coder' },
-                question: output.question,
-            };
-            return { pendingBossQuestion, bossReply: undefined, lastError: undefined };
-        }),
-        rememberBossReply: assign(({ event }) => event.type === 'BOSS_REPLY' ? { bossReply: event.answer } : {}),
-        clearBossReplyContext: assign({
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        }),
-        rememberAssessment: assign(({ event }) => {
-            const assessment = doneOutputOf(event);
-            return isReviewAssessment(assessment) ? { assessment, lastError: undefined } : {};
-        }),
-        rememberInvalidAssessment: assign(({ event }) => {
-            const output = doneOutputOf(event);
-            const reviewEvidence = {
-                playbookId: REVIEW_PLAYBOOK_ID,
-                status: 'ok',
-                ...(isJsonValue(output) ? { output } : {}),
-            };
-            return { reviewEvidence, reviewError: INVALID_REVIEW_ASSESSMENT, lastError: undefined };
-        }),
-        rememberAuthoredReviewFailure: assign(({ event }) => {
-            const failure = authoredReviewFailureOf(event);
-            return failure === undefined
-                ? {}
-                : {
-                    reviewEvidence: failure.evidence,
-                    reviewError: failure.error,
-                    lastError: undefined,
-                };
-        }),
-        rememberActorError: assign(({ event }) => ({
-            lastError: errorRecord(actorErrorOf(event)),
-        })),
-        rememberMalformedPlayerOutput: assign(({ event }) => {
-            const output = doneOutputOf(event);
-            return {
-                lastError: {
-                    name: 'MalformedPlayerOutput',
-                    message: isRecord(output) && output.guard === 'needsBossReply'
-                        ? 'Coder output declared needsBossReply without a question.'
-                        : 'Coder output did not match an outcome declared for the working state.',
-                },
-            };
-        }),
-        rememberMalformedBossReply: assign({
-            lastError: {
-                name: 'MalformedBossReply',
-                message: 'BOSS_REPLY carried an empty answer.',
-            },
+        script: fromPromise(async () => {
+            throw new Error('script actor must be provided by the runner');
         }),
     },
     guards: {
-        needsBossReplyWithQuestion,
-        acceptDirectCommit: acceptsOutcome('directCommit'),
-        acceptIrCommit: acceptsOutcome('irCommit'),
-        acceptMoreTasks: acceptsOutcome('moreTasks'),
-        acceptFinalTask: acceptsOutcome('finalTask'),
-        reviewPassed: hasReviewVerdict('clean'),
-        reviewReadyWithFindings: hasReviewVerdict('ready-with-findings'),
-        reviewBlocked: hasReviewVerdict('blocked'),
-        authoredReviewFailure,
-        validStartCode,
-        emptyBossReply,
+        validIntent: ({ event }) => event.type === 'BOSS_INTENT' && nonblank(event.bossIntent),
+        canJumpTo: ({ context, event }, params) => event.type === 'BOSS_INTERRUPT' &&
+            event.targetId === params.targetId &&
+            typeof context.before === 'string' &&
+            nonblank(context.callerInput) &&
+            (params.targetId !== 'taskPhase' || nonblank(context.irNumber)),
+        canResume: ({ context, event }, params) => {
+            const question = context.pendingBossQuestion;
+            return (event.type === 'BOSS_REPLY' &&
+                nonblank(event.answer) &&
+                question != null &&
+                question.questionId === params.stateId &&
+                question.sourceItem === ({ firstPhase: 'code-1', taskPhase: 'code-2', correction: 'code-41' })[params.stateId] &&
+                question.asker?.kind === 'role' &&
+                question.asker.roleId === 'coder' &&
+                nonblank(question.question) &&
+                question.resumeStateId === params.stateId &&
+                (event.questionId === undefined || event.questionId === question.questionId) &&
+                typeof context.before === 'string' &&
+                nonblank(context.callerInput) &&
+                (params.stateId !== 'taskPhase' || nonblank(context.irNumber)) &&
+                (params.stateId !== 'correction' || typeof context.checkResult === 'string'));
+        },
+        setupReady: ({ event }) => keptStdout(event, 'ready', true) !== undefined,
+        setupRefused: ({ event }) => keptStdout(event, 'refused', false) !== undefined,
+        observed: ({ context, event }) => keptStdout(event, 'observed', true) !== undefined && nonblank(context.callerInput),
+        observeRefused: ({ event }) => keptStdout(event, 'refused', false) !== undefined,
+        directImplementation: ({ context, event }) => coderOutputOf(event, 'directImplementation') !== undefined && typeof context.before === 'string',
+        newIr: ({ context, event }) => normalizeIrNumber(hasGuard(event, 'newIr')?.irNumber) !== undefined && nonblank(context.callerInput),
+        moreTasks: ({ context, event }) => {
+            const output = hasGuard(event, 'moreTasks');
+            return (normalizeIrNumber(output?.irNumber) !== undefined &&
+                normalizeIrTask(output?.irTask) !== undefined &&
+                nonblank(context.callerInput));
+        },
+        finalTask: ({ context, event }) => {
+            const output = hasGuard(event, 'finalTask');
+            return (coderOutputOf(event, 'finalTask') !== undefined &&
+                normalizeIrNumber(output?.irNumber) !== undefined &&
+                normalizeIrTask(output?.irTask) !== undefined &&
+                typeof context.before === 'string');
+        },
+        asksBoss: ({ event }) => questionOf(event) !== undefined,
+        replied: ({ context, event }) => hasGuard(event, 'replied') !== undefined && typeof context.before === 'string',
+        checkPassed: ({ context, event }) => keptStdout(event, 'passed', true) !== undefined &&
+            typeof context.baseCommit === 'string' &&
+            typeof context.coderOutput === 'string' &&
+            nonblank(context.callerInput),
+        checkRefusedFirst: ({ context, event }) => keptStdout(event, 'refused', false) !== undefined && !context.correctionSent,
+        checkRefusedAgain: ({ context, event }) => keptStdout(event, 'refused', false) !== undefined && context.correctionSent,
+        reviewClean: ({ context, event }) => reviewVerdict(event, 'clean') !== undefined && typeof context.checkResult === 'string',
+        reviewReadyWithFindings: ({ context, event }) => reviewVerdict(event, 'ready-with-findings') !== undefined && typeof context.checkResult === 'string',
+        reviewBlocked: ({ context, event }) => reviewVerdict(event, 'blocked') !== undefined && typeof context.checkResult === 'string',
+        reviewInvalid: ({ context }) => typeof context.checkResult === 'string',
+        reviewAuthoredFailure: ({ context, event }) => authoredChildResult(actorError(event), REVIEW_PLAYBOOK_ID) !== undefined &&
+            typeof context.checkResult === 'string',
     },
-}).createMachine({
+    actions: {
+        'playbook.deliveryMilestone': (_args, _params) => undefined,
+        'playbook.acceptedOutcome': (_args, _params) => undefined,
+        startRequest: assign(({ context, event }) => ({
+            callerInput: event.type === 'BOSS_INTENT' ? event.bossIntent : context.callerInput,
+            baseCommit: undefined,
+            observed: undefined,
+            before: undefined,
+            irNumber: undefined,
+            irTask: undefined,
+            coderOutput: undefined,
+            checkResult: undefined,
+            correctionSent: false,
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+            terminalOutput: undefined,
+            lastError: undefined,
+        })),
+        prepareJump: assign(() => ({
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+            lastError: undefined,
+        })),
+        acceptBossReply: assign(({ context, event }) => ({
+            bossReply: event.type === 'BOSS_REPLY' ? event.answer : context.bossReply,
+        })),
+        setPendingBossQuestion: assign(({ context, event }, params) => {
+            const question = questionOf(event);
+            return {
+                pendingBossQuestion: question === undefined
+                    ? context.pendingBossQuestion
+                    : {
+                        questionId: params.stateId,
+                        resumeStateId: params.stateId,
+                        sourceItem: params.sourceItem,
+                        asker: { kind: 'role', roleId: params.roleId },
+                        question,
+                    },
+                bossReply: undefined,
+            };
+        }),
+        clearBossReplyContext: assign(() => ({
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        })),
+        keepBaseCommit: assign(({ context, event }) => ({
+            baseCommit: keptStdout(event, 'ready', true) ?? context.baseCommit,
+        })),
+        keepBefore: assign(({ event }) => {
+            const observed = keptStdout(event, 'observed', true);
+            return { observed, before: observed };
+        }),
+        acceptDirectImplementation: assign(({ context, event }) => ({
+            coderOutput: coderOutputOf(event, 'directImplementation') ?? context.coderOutput,
+            irNumber: undefined,
+            irTask: undefined,
+            correctionSent: false,
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        })),
+        acceptNewIr: assign(({ context, event }) => ({
+            irNumber: normalizeIrNumber(hasGuard(event, 'newIr')?.irNumber) ?? context.irNumber,
+            irTask: undefined,
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        })),
+        acceptMoreTasks: assign(({ context, event }) => {
+            const output = hasGuard(event, 'moreTasks');
+            return {
+                irNumber: normalizeIrNumber(output?.irNumber) ?? context.irNumber,
+                irTask: normalizeIrTask(output?.irTask) ?? context.irTask,
+                pendingBossQuestion: undefined,
+                bossReply: undefined,
+            };
+        }),
+        acceptFinalTask: assign(({ context, event }) => {
+            const output = hasGuard(event, 'finalTask');
+            return {
+                coderOutput: coderOutputOf(event, 'finalTask') ?? context.coderOutput,
+                irNumber: normalizeIrNumber(output?.irNumber) ?? context.irNumber,
+                irTask: normalizeIrTask(output?.irTask) ?? context.irTask,
+                correctionSent: false,
+                pendingBossQuestion: undefined,
+                bossReply: undefined,
+            };
+        }),
+        keepPassedCheck: assign(({ context, event }) => ({
+            checkResult: keptStdout(event, 'passed', true) ?? context.checkResult,
+        })),
+        sendCoderBack: assign(({ context, event }) => ({
+            checkResult: keptStdout(event, 'refused', false) ?? context.checkResult,
+            correctionSent: true,
+        })),
+        parkCheckRefusedAgain: assign(({ event }) => {
+            const checkResult = keptStdout(event, 'refused', false);
+            return {
+                checkResult,
+                lastError: { name: 'CheckRefused', message: CHECK_REFUSED_AGAIN_REPORT + '\n' + checkResult },
+            };
+        }),
+        parkSetupRefused: assign(({ event }) => {
+            const baseCommit = keptStdout(event, 'refused', false);
+            return {
+                baseCommit,
+                lastError: { name: 'SetupRefused', message: SETUP_REFUSED_REPORT + '\n' + baseCommit },
+            };
+        }),
+        parkObserveRefused: assign(({ event }) => {
+            const observed = keptStdout(event, 'refused', false);
+            return {
+                observed,
+                before: undefined,
+                lastError: { name: 'ObservationRefused', message: OBSERVE_REFUSED_REPORT + '\n' + observed },
+            };
+        }),
+        finishClean: assign(({ context, event }) => {
+            const assessment = reviewVerdict(event, 'clean');
+            return {
+                terminalOutput: assessment !== undefined && typeof context.checkResult === 'string'
+                    ? {
+                        status: 'complete',
+                        lastCodeCommit: context.checkResult,
+                        finalEvaluatedRevision: assessment.evaluatedRevision,
+                        allReviewsPassed: true,
+                    }
+                    : context.terminalOutput,
+            };
+        }),
+        finishReadyWithFindings: assign(({ context, event }) => {
+            const assessment = reviewVerdict(event, 'ready-with-findings');
+            return {
+                terminalOutput: assessment !== undefined && typeof context.checkResult === 'string'
+                    ? {
+                        status: 'ready-with-findings',
+                        lastCodeCommit: context.checkResult,
+                        finalEvaluatedRevision: assessment.evaluatedRevision,
+                        reviewerOutput: assessment.reviewerOutput,
+                    }
+                    : context.terminalOutput,
+            };
+        }),
+        finishBlocked: assign(({ context, event }) => {
+            const assessment = reviewVerdict(event, 'blocked');
+            return {
+                terminalOutput: assessment !== undefined && typeof context.checkResult === 'string'
+                    ? {
+                        status: 'review-blocked',
+                        lastCodeCommit: context.checkResult,
+                        assessment: {
+                            verdict: assessment.verdict,
+                            evaluatedRevision: assessment.evaluatedRevision,
+                            reviewerOutput: assessment.reviewerOutput,
+                        },
+                    }
+                    : context.terminalOutput,
+            };
+        }),
+        finishReviewInvalid: assign(({ context, event }) => ({
+            terminalOutput: typeof context.checkResult === 'string'
+                ? {
+                    status: 'review-failed',
+                    lastCodeCommit: context.checkResult,
+                    error: invalidReviewError(event),
+                }
+                : context.terminalOutput,
+        })),
+        finishReviewAuthoredFailure: assign(({ context, event }) => {
+            const result = authoredChildResult(actorError(event), REVIEW_PLAYBOOK_ID);
+            return {
+                terminalOutput: result !== undefined && typeof context.checkResult === 'string'
+                    ? {
+                        status: 'review-failed',
+                        lastCodeCommit: context.checkResult,
+                        error: compactChildError(result),
+                    }
+                    : context.terminalOutput,
+            };
+        }),
+        rememberMalformedOutput: assign((_args, params) => ({
+            lastError: {
+                name: 'MalformedActorOutput',
+                message: `State ${params.stateId} received actor output that matches no accepted outcome.`,
+            },
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        })),
+        rememberActorError: assign(({ event }) => ({
+            lastError: normalizeError(actorError(event)),
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        })),
+        rememberReplyError: assign(() => ({
+            lastError: {
+                name: 'InvalidBossReply',
+                message: 'BOSS_REPLY carried no answer for the pending question.',
+            },
+            pendingBossQuestion: undefined,
+            bossReply: undefined,
+        })),
+    },
+});
+export const codeMachine = machineSetup.createMachine({
     id: 'code',
-    initial: 'ready',
+    description: 'Coder carries out a coding request in phases of one commit each; the checked work goes to one review.',
     context: ({ input }) => ({
         runResults: typeof input?.runResults === 'string' ? input.runResults : '',
-        codeCommits: [],
-        codeCommitsText: '',
+        correctionSent: false,
     }),
-    output: ({ context }) => {
-        if (!isNonEmptyString(context.codeCommit)) {
-            throw new Error('CODE reached a final state without its last code-owned commit');
-        }
-        if (context.reviewError !== undefined) {
-            return {
-                status: 'review-failed',
-                lastCodeCommit: context.codeCommit,
-                error: context.reviewError,
-            };
-        }
-        const { assessment, codeCommit: lastCodeCommit } = context;
-        if (assessment === undefined) {
-            throw new Error('CODE completed without a final review assessment');
-        }
-        if (assessment.verdict === 'blocked') {
-            return { status: 'review-blocked', lastCodeCommit, assessment };
-        }
-        const finalEvaluatedRevision = assessment.evaluatedRevision;
-        if (assessment.verdict === 'ready-with-findings') {
-            return {
-                status: 'ready-with-findings',
-                lastCodeCommit,
-                finalEvaluatedRevision,
-                reviewerOutput: assessment.reviewerOutput,
-            };
-        }
-        return {
-            status: 'complete',
-            lastCodeCommit,
-            finalEvaluatedRevision,
-            allReviewsPassed: true,
-        };
-    },
+    initial: 'ready',
     on: {
-        BOSS_INTERRUPT: bossInterrupts(['firstPhase', 'irTaskPhase']),
+        BOSS_INTERRUPT: bossInterrupts(['firstPhase', 'taskPhase']),
+    },
+    output: ({ context }) => context.terminalOutput ?? {
+        status: 'review-failed',
+        lastCodeCommit: context.checkResult ?? '',
+        error: { name: 'MissingTerminalResult', message: 'The run recorded no terminal result.' },
     },
     states: {
         ready: {
             id: 'ready',
-            tags: 'playbook.parked',
-            description: STATE_DESCRIPTIONS.ready,
-            meta: meta('ready'),
+            description: 'Waiting for a coding request.',
+            tags: ['playbook.parked'],
+            meta: { playbook: { stateId: 'ready', description: 'Waiting for a coding request.' } },
             on: {
-                START_CODE: {
-                    guard: 'validStartCode',
-                    target: 'firstPhase',
-                    actions: 'startCode',
+                BOSS_INTENT: { guard: 'validIntent', target: 'setup', actions: 'startRequest' },
+            },
+        },
+        setup: {
+            id: 'setup',
+            description: 'Making sure that the folder has a repository with a commit.',
+            tags: ['playbook.busy'],
+            meta: {
+                playbook: {
+                    stateId: 'setup',
+                    description: 'Making sure that the folder has a repository with a commit.',
                 },
+            },
+            invoke: {
+                src: 'script',
+                input: () => ({
+                    stateId: 'setup',
+                    sourceItem: 'code-38',
+                    command: SETUP_COMMAND,
+                    values: {},
+                    result: {
+                        ready: "The command exited with status zero. Output shall include `baseCommit: <standard output>`.",
+                        refused: "The command exited with a nonzero status. Output shall include `baseCommit: <standard output>`.",
+                    },
+                    keepStdout: true,
+                }),
+                onDone: [
+                    { guard: 'setupReady', target: 'observe', actions: 'keepBaseCommit' },
+                    { guard: 'setupRefused', target: 'failed', actions: 'parkSetupRefused' },
+                    {
+                        target: 'failed',
+                        actions: { type: 'rememberMalformedOutput', params: { stateId: 'setup' } },
+                    },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
+            },
+        },
+        observe: {
+            id: 'observe',
+            description: 'Observing the folder before the work.',
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'observe', description: 'Observing the folder before the work.' } },
+            invoke: {
+                src: 'script',
+                input: () => ({
+                    stateId: 'observe',
+                    sourceItem: 'code-39',
+                    command: OBSERVE_COMMAND,
+                    values: {},
+                    result: {
+                        observed: "The command exited with status zero. Output shall include `observed: <standard output>`.",
+                        refused: "The command exited with a nonzero status. Output shall include `observed: <standard output>`.",
+                    },
+                    keepStdout: true,
+                }),
+                onDone: [
+                    { guard: 'observed', target: 'firstPhase', actions: 'keepBefore' },
+                    { guard: 'observeRefused', target: 'failed', actions: 'parkObserveRefused' },
+                    {
+                        target: 'failed',
+                        actions: { type: 'rememberMalformedOutput', params: { stateId: 'observe' } },
+                    },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
             },
         },
         firstPhase: {
             id: 'firstPhase',
-            tags: 'playbook.busy',
-            description: STATE_DESCRIPTIONS.firstPhase,
-            meta: meta('firstPhase', 'coder'),
+            description: 'Coder carries out the first phase of the coding request.',
+            tags: ['playbook.busy'],
+            meta: {
+                playbook: {
+                    stateId: 'firstPhase',
+                    description: 'Coder carries out the first phase of the coding request.',
+                    role: 'coder',
+                },
+            },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
                     stateId: 'firstPhase',
                     role: 'coder',
-                    sourceItem: 'CODE-1',
+                    sourceItem: 'code-1',
                     prompt: FIRST_PHASE_PROMPT,
-                    result: FIRST_PHASE_RESULT,
-                    ...(context.callerInput !== undefined
-                        ? { callerInput: context.callerInput }
-                        : {}),
+                    result: {
+                        directImplementation: "Coder completed a new change intent as a direct implementation in one new commit, and the request allows direct implementation. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. Output shall include `coderOutput: <verbatim final text>`.",
+                        newIr: "Coder started a new change intent by creating an IR in one new commit. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the requested obligations and their task assignments are recorded, and identifies the created IR. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`.",
+                        moreTasks: "Coder continued an existing IR and implemented its next unfinished task in one new commit, and an IR task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.",
+                        finalTask: "Coder continued an existing IR and implemented its next unfinished task in one new commit, and that task is the final one: Coder's IR work is complete. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.",
+                        needsBossReply: NEEDS_BOSS_REPLY,
+                    },
+                    ...(typeof context.callerInput === 'string' ? { callerInput: context.callerInput } : {}),
                     runResults: context.runResults,
-                    ...bossReplyFields(context),
-                }),
-                onDone: [
-                    suspendArm('firstPhase'),
-                    acceptPhaseArm('firstPhase', 'directCommit', 'acceptDirectCommit', 'reviewIntent'),
-                    acceptPhaseArm('firstPhase', 'irCommit', 'acceptIrCommit', 'irTaskPhase'),
-                    acceptPhaseArm('firstPhase', 'moreTasks', 'acceptMoreTasks', 'irTaskPhase'),
-                    acceptPhaseArm('firstPhase', 'finalTask', 'acceptFinalTask', 'reviewIntent'),
-                    malformedPlayerOutputArm,
-                ],
-                onError: playerOnError,
-            },
-        },
-        irTaskPhase: {
-            id: 'irTaskPhase',
-            tags: 'playbook.busy',
-            description: STATE_DESCRIPTIONS.irTaskPhase,
-            meta: meta('irTaskPhase', 'coder'),
-            invoke: {
-                src: 'player',
-                input: ({ context }) => ({
-                    stateId: 'irTaskPhase',
-                    role: 'coder',
-                    sourceItem: 'CODE-2',
-                    prompt: IR_TASK_PHASE_PROMPT,
-                    result: IR_TASK_PHASE_RESULT,
-                    ...(context.callerInput !== undefined
-                        ? { callerInput: context.callerInput }
-                        : {}),
-                    ...(context.irNumber !== undefined
-                        ? { irNumber: context.irNumber }
-                        : {}),
-                    runResults: context.runResults,
-                    ...bossReplyFields(context),
-                }),
-                onDone: [
-                    suspendArm('irTaskPhase'),
-                    acceptPhaseArm('irTaskPhase', 'moreTasks', 'acceptMoreTasks', 'irTaskPhase'),
-                    acceptPhaseArm('irTaskPhase', 'finalTask', 'acceptFinalTask', 'reviewIntent'),
-                    malformedPlayerOutputArm,
-                ],
-                onError: playerOnError,
-            },
-        },
-        reviewIntent: {
-            id: 'reviewIntent',
-            tags: 'playbook.suspended',
-            description: STATE_DESCRIPTIONS.reviewIntent,
-            meta: meta('reviewIntent'),
-            invoke: {
-                src: 'playbook',
-                input: ({ context }) => ({
-                    stateId: 'reviewIntent',
-                    sourceItem: 'CODE-3',
-                    playbookId: REVIEW_PLAYBOOK_ID,
-                    text: composeReviewText(REVIEW_INTENT_TEMPLATE, {
-                        '<caller-input>': context.callerInput,
-                        '<code-commits>': context.codeCommitsText ?? (context.codeCommits ?? []).join(', '),
-                        '<coder-output>': context.coderOutput,
-                        // An IR relays its number; a direct intent contributes no line.
-                        '<ir-number>': context.irNumber ?? '',
-                    }),
+                    ...continuation(context, 'firstPhase'),
                 }),
                 onDone: [
                     {
-                        guard: 'reviewPassed',
+                        guard: 'directImplementation',
+                        target: 'check',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: {
+                                    source: 'firstPhase',
+                                    target: 'check',
+                                    acceptedOutcome: 'directImplementation',
+                                },
+                            },
+                            'acceptDirectImplementation',
+                        ],
+                    },
+                    {
+                        guard: 'newIr',
+                        target: 'taskPhase',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: { source: 'firstPhase', target: 'taskPhase', acceptedOutcome: 'newIr' },
+                            },
+                            'acceptNewIr',
+                        ],
+                    },
+                    {
+                        guard: 'moreTasks',
+                        target: 'taskPhase',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: { source: 'firstPhase', target: 'taskPhase', acceptedOutcome: 'moreTasks' },
+                            },
+                            'acceptMoreTasks',
+                        ],
+                    },
+                    {
+                        guard: 'finalTask',
+                        target: 'check',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: { source: 'firstPhase', target: 'check', acceptedOutcome: 'finalTask' },
+                            },
+                            'acceptFinalTask',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: {
+                                    source: 'firstPhase',
+                                    target: 'awaitBossReply',
+                                    acceptedOutcome: 'needsBossReply',
+                                },
+                            },
+                            {
+                                type: 'setPendingBossQuestion',
+                                params: { stateId: 'firstPhase', sourceItem: 'code-1', roleId: 'coder' },
+                            },
+                        ],
+                    },
+                    {
+                        target: 'failed',
+                        actions: { type: 'rememberMalformedOutput', params: { stateId: 'firstPhase' } },
+                    },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
+            },
+        },
+        taskPhase: {
+            id: 'taskPhase',
+            description: 'Coder carries out the next unfinished IR task.',
+            tags: ['playbook.busy'],
+            meta: {
+                playbook: {
+                    stateId: 'taskPhase',
+                    description: 'Coder carries out the next unfinished IR task.',
+                    role: 'coder',
+                },
+            },
+            invoke: {
+                src: 'player',
+                input: ({ context }) => ({
+                    stateId: 'taskPhase',
+                    role: 'coder',
+                    sourceItem: 'code-2',
+                    prompt: TASK_PHASE_PROMPT,
+                    result: {
+                        moreTasks: "Coder implemented the next unfinished task of the IR in one new commit, and an IR task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.",
+                        finalTask: "Coder implemented the next unfinished task of the IR in one new commit, and that task is the final one: Coder's IR work is complete. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.",
+                        needsBossReply: NEEDS_BOSS_REPLY,
+                    },
+                    ...(typeof context.callerInput === 'string' ? { callerInput: context.callerInput } : {}),
+                    ...(typeof context.irNumber === 'string' ? { irNumber: context.irNumber } : {}),
+                    runResults: context.runResults,
+                    ...continuation(context, 'taskPhase'),
+                }),
+                onDone: [
+                    {
+                        guard: 'moreTasks',
+                        target: 'taskPhase',
+                        reenter: true,
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: { source: 'taskPhase', target: 'taskPhase', acceptedOutcome: 'moreTasks' },
+                            },
+                            'acceptMoreTasks',
+                        ],
+                    },
+                    {
+                        guard: 'finalTask',
+                        target: 'check',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: { source: 'taskPhase', target: 'check', acceptedOutcome: 'finalTask' },
+                            },
+                            'acceptFinalTask',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: {
+                                    source: 'taskPhase',
+                                    target: 'awaitBossReply',
+                                    acceptedOutcome: 'needsBossReply',
+                                },
+                            },
+                            {
+                                type: 'setPendingBossQuestion',
+                                params: { stateId: 'taskPhase', sourceItem: 'code-2', roleId: 'coder' },
+                            },
+                        ],
+                    },
+                    {
+                        target: 'failed',
+                        actions: { type: 'rememberMalformedOutput', params: { stateId: 'taskPhase' } },
+                    },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
+            },
+        },
+        check: {
+            id: 'check',
+            description: 'Checking that the work is committed.',
+            tags: ['playbook.busy'],
+            meta: { playbook: { stateId: 'check', description: 'Checking that the work is committed.' } },
+            invoke: {
+                src: 'script',
+                input: ({ context }) => ({
+                    stateId: 'check',
+                    sourceItem: 'code-40',
+                    command: CHECK_COMMAND,
+                    values: { before: context.before },
+                    result: {
+                        passed: "The command exited with status zero. Output shall include `checkResult: <standard output>`.",
+                        refused: "The command exited with a nonzero status. Output shall include `checkResult: <standard output>`.",
+                    },
+                    keepStdout: true,
+                }),
+                onDone: [
+                    { guard: 'checkPassed', target: 'review', actions: 'keepPassedCheck' },
+                    { guard: 'checkRefusedFirst', target: 'correction', actions: 'sendCoderBack' },
+                    { guard: 'checkRefusedAgain', target: 'failed', actions: 'parkCheckRefusedAgain' },
+                    {
+                        target: 'failed',
+                        actions: { type: 'rememberMalformedOutput', params: { stateId: 'check' } },
+                    },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
+            },
+        },
+        correction: {
+            id: 'correction',
+            description: 'Coder puts right what the check of the committed work refused.',
+            tags: ['playbook.busy'],
+            meta: {
+                playbook: {
+                    stateId: 'correction',
+                    description: 'Coder puts right what the check of the committed work refused.',
+                    role: 'coder',
+                },
+            },
+            invoke: {
+                src: 'player',
+                input: ({ context }) => ({
+                    stateId: 'correction',
+                    role: 'coder',
+                    sourceItem: 'code-41',
+                    prompt: CORRECTION_PROMPT,
+                    result: {
+                        replied: "Coder replied, whatever the reply says, unless Coder asked Boss a question.",
+                        needsBossReply: NEEDS_BOSS_REPLY,
+                    },
+                    ...(typeof context.checkResult === 'string' ? { checkResult: context.checkResult } : {}),
+                    ...continuation(context, 'correction'),
+                }),
+                onDone: [
+                    {
+                        guard: 'replied',
+                        target: 'check',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: { source: 'correction', target: 'check', acceptedOutcome: 'replied' },
+                            },
+                            'clearBossReplyContext',
+                        ],
+                    },
+                    {
+                        guard: 'asksBoss',
+                        target: 'awaitBossReply',
+                        actions: [
+                            {
+                                type: 'playbook.acceptedOutcome',
+                                params: {
+                                    source: 'correction',
+                                    target: 'awaitBossReply',
+                                    acceptedOutcome: 'needsBossReply',
+                                },
+                            },
+                            {
+                                type: 'setPendingBossQuestion',
+                                params: { stateId: 'correction', sourceItem: 'code-41', roleId: 'coder' },
+                            },
+                        ],
+                    },
+                    {
+                        target: 'failed',
+                        actions: { type: 'rememberMalformedOutput', params: { stateId: 'correction' } },
+                    },
+                ],
+                onError: { target: 'failed', actions: 'rememberActorError' },
+            },
+        },
+        review: {
+            id: 'review',
+            description: 'Playbook review reviews the checked work.',
+            tags: ['playbook.suspended'],
+            meta: { playbook: { stateId: 'review', description: 'Playbook review reviews the checked work.' } },
+            invoke: {
+                src: 'playbook',
+                input: ({ context }) => ({
+                    stateId: 'review',
+                    sourceItem: 'code-3',
+                    playbookId: REVIEW_PLAYBOOK_ID,
+                    text: composeReviewText(context),
+                }),
+                onDone: [
+                    {
+                        guard: 'reviewClean',
                         target: 'done',
-                        actions: 'rememberAssessment',
+                        actions: [
+                            'finishClean',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'code',
+                                    meaning: 'Reviewed work committed',
+                                    complete: true,
+                                    identifiers: [
+                                        { name: 'evaluatedRevision', from: 'result', path: ['evaluatedRevision'] },
+                                    ],
+                                },
+                            },
+                        ],
                     },
                     {
                         guard: 'reviewReadyWithFindings',
                         target: 'passedWithFindings',
-                        actions: 'rememberAssessment',
+                        actions: [
+                            'finishReadyWithFindings',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'code',
+                                    meaning: 'Work committed, review findings remain',
+                                    complete: true,
+                                    identifiers: [
+                                        { name: 'evaluatedRevision', from: 'result', path: ['evaluatedRevision'] },
+                                    ],
+                                },
+                            },
+                        ],
                     },
+                    { guard: 'reviewBlocked', target: 'reviewBlocked', actions: 'finishBlocked' },
+                    { guard: 'reviewInvalid', target: 'reviewFailed', actions: 'finishReviewInvalid' },
                     {
-                        guard: 'reviewBlocked',
-                        target: 'reviewBlocked',
-                        actions: 'rememberAssessment',
+                        target: 'failed',
+                        actions: { type: 'rememberMalformedOutput', params: { stateId: 'review' } },
                     },
-                    { target: 'reviewFailed', actions: 'rememberInvalidAssessment' },
                 ],
-                onError: reviewOnError,
+                onError: [
+                    {
+                        guard: 'reviewAuthoredFailure',
+                        target: 'reviewFailed',
+                        actions: 'finishReviewAuthoredFailure',
+                    },
+                    { target: 'failed', actions: 'rememberActorError' },
+                ],
             },
         },
         awaitBossReply: {
             id: 'awaitBossReply',
-            tags: 'playbook.parked',
-            description: STATE_DESCRIPTIONS.awaitBossReply,
-            meta: meta('awaitBossReply'),
+            description: "Waiting for Boss to answer the acting agent's question.",
+            tags: ['playbook.parked'],
+            meta: {
+                playbook: {
+                    stateId: 'awaitBossReply',
+                    description: "Waiting for Boss to answer the acting agent's question.",
+                },
+            },
             on: {
                 BOSS_REPLY: [
-                    {
-                        guard: 'emptyBossReply',
-                        target: 'failed',
-                        actions: ['rememberMalformedBossReply', 'clearBossReplyContext'],
-                    },
-                    ...resumableStates(['firstPhase', 'irTaskPhase']),
+                    ...resumableStates(['firstPhase', 'taskPhase', 'correction']),
+                    { target: 'failed', actions: 'rememberReplyError' },
                 ],
-                START_CODE: {
-                    guard: 'validStartCode',
-                    target: 'firstPhase',
-                    actions: 'startCode',
-                },
+                BOSS_INTENT: { guard: 'validIntent', target: 'setup', actions: 'startRequest' },
             },
         },
         failed: {
             id: 'failed',
-            tags: 'playbook.parked',
-            description: STATE_DESCRIPTIONS.failed,
-            meta: meta('failed'),
+            description: 'The run stopped on a failure that Boss can recover from.',
+            tags: ['playbook.parked'],
+            meta: {
+                playbook: {
+                    stateId: 'failed',
+                    description: 'The run stopped on a failure that Boss can recover from.',
+                },
+            },
             on: {
-                START_CODE: {
-                    guard: 'validStartCode',
-                    target: 'firstPhase',
-                    actions: 'startCode',
+                BOSS_INTENT: { guard: 'validIntent', target: 'setup', actions: 'startRequest' },
+            },
+        },
+        done: {
+            id: 'done',
+            type: 'final',
+            description: 'The coding request is complete and its one review was clean.',
+            meta: {
+                playbook: {
+                    stateId: 'done',
+                    description: 'The coding request is complete and its one review was clean.',
+                    terminal: 'success',
+                },
+            },
+        },
+        passedWithFindings: {
+            id: 'passedWithFindings',
+            type: 'final',
+            description: 'The coding request passed its one review as ready with findings.',
+            meta: {
+                playbook: {
+                    stateId: 'passedWithFindings',
+                    description: 'The coding request passed its one review as ready with findings.',
+                    terminal: 'success',
                 },
             },
         },
         reviewBlocked: {
             id: 'reviewBlocked',
             type: 'final',
-            description: STATE_DESCRIPTIONS.reviewBlocked,
-            meta: finalMeta('reviewBlocked', 'failure'),
+            description: 'The one review blocked the work of the coding request.',
+            meta: {
+                playbook: {
+                    stateId: 'reviewBlocked',
+                    description: 'The one review blocked the work of the coding request.',
+                    terminal: 'failure',
+                },
+            },
         },
         reviewFailed: {
             id: 'reviewFailed',
             type: 'final',
-            description: STATE_DESCRIPTIONS.reviewFailed,
-            meta: finalMeta('reviewFailed', 'failure'),
-        },
-        done: {
-            id: 'done',
-            type: 'final',
-            description: STATE_DESCRIPTIONS.done,
-            meta: finalMeta('done', 'success'),
-        },
-        passedWithFindings: {
-            id: 'passedWithFindings',
-            type: 'final',
-            description: STATE_DESCRIPTIONS.passedWithFindings,
-            meta: finalMeta('passedWithFindings', 'success'),
+            description: 'The one review returned an unknown verdict or an invalid record, or ended in an authored abort or failure; the run is unfinished.',
+            meta: {
+                playbook: {
+                    stateId: 'reviewFailed',
+                    description: 'The one review returned an unknown verdict or an invalid record, or ended in an authored abort or failure; the run is unfinished.',
+                    terminal: 'failure',
+                },
+            },
         },
     },
 });
-export default codeMachine;

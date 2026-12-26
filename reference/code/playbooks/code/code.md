@@ -12,11 +12,84 @@ A coding request supplies the work, relevant context and any IR requirement, rev
 
 A new change starts with an IR when the request requires one or the work needs multiple commits. Otherwise it follows one direct implementation phase.
 An existing IR follows one IR-task phase for each remaining unfinished task, starting with its next unfinished task.
-Each completed phase ends with one new Coder commit (owned by `code`).
+Coder ends each completed phase with one new commit.
 When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.
-After the direct phase or the final IR-task phase, Captain shall call the `review` playbook once over every `code`-owned commit of this run and wait for its result.
+After the direct phase or the final IR-task phase, Captain shall call the `review` playbook once over the checked work and wait for its result.
 Playbook `review` owns every review round and every review-fix commit.
 Do not rewrite any existing commit.
+
+When a coding request arrives, Captain shall make sure that the folder is in a repository with a commit and keep what the command prints, the commit or the reason for a refusal, as `<base-commit>` (`$`):
+
+> set -eu
+> fail() { printf '%s\n' "$1"; printf '%s\n' "$1" >&2; exit 1; }
+> command -v git >/dev/null || fail 'There is no git program to run, and this work needs Git.'
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> git() { command git -c core.hooksPath=/dev/null "$@"; }
+>
+> # The nearest folder, from this one up, that holds a .git, usable or not.
+> marked() { [ -e "$root/.git" ] || [ -L "$root/.git" ]; }
+> root=$(pwd -P)
+> until marked || [ -z "$root" ]; do root=${root%/*}; done
+>
+> if marked; then
+>   # Git passes by one it cannot use and takes the next one up.
+>   top=$(git rev-parse --show-toplevel) && [ "$top" -ef "${root:-/}" ] ||
+>     fail "Git cannot use the repository at ${root:-/} as the worktree of this folder."
+> elif git rev-parse --git-dir >/dev/null 2>&1; then
+>   fail 'This folder is in a repository without a worktree.'
+> else
+>   entries=$(LC_ALL=C ls -Aq) || fail 'The files of this folder cannot be listed.'
+>   [ -z "$entries" ] ||
+>     fail 'This folder holds files and is in no Git repository, and this work needs one. If this is the folder for the work, run "git init" in it and list in .gitignore what Git is to leave alone, then retry. If it is not, start in the folder of your project.'
+>   # An empty folder: a repository made here takes in nothing that was there before.
+>   git init --quiet --template= || fail 'Git cannot make a repository here.'
+> fi
+> if ! commit=$(git rev-parse -q --verify 'HEAD^{commit}'); then
+>   tree=$(git mktree </dev/null) &&
+>     commit=$(git -c user.useConfigOnly=true commit-tree --no-gpg-sign -m 'Initialize worktree' "$tree") ||
+>     fail 'Git cannot make the first commit. Does it have a name and an email to commit with?'
+>   # The empty old value: only where nothing stands under the branch's name yet.
+>   branch=$(git symbolic-ref HEAD) && git update-ref "$branch" "$commit" '' ||
+>     fail 'HEAD names a commit that Git cannot read.'
+> fi
+> printf %s "$commit"
+
+A refusal parks `code` as failed. Its report is "The setup of the repository refused.", then a line break, then the reason this refusal printed, `<base-commit>`, unchanged.
+
+Captain shall then observe the folder and keep what the command prints, the observation or the reason for a refusal, as `<observed>` (`$`):
+
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> export GIT_INDEX_FILE="$tmp/index"
+> git read-tree "$head"
+> git add --all
+> tree=$(git write-tree)
+> printf %s "$head $tree"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+When the observation succeeds, `<observed>` becomes `<before>`. A refusal keeps no `<before>` and parks `code` as failed. Its report is "The observation of the folder before the work refused.", then a line break, then the reason this refusal printed, `<observed>`, unchanged.
+
+The first phase follows. An answer from Boss, a retry, a correction and a jump keep `<before>`; a new request discards it and observes anew.
+Boss jumps to the first phase or to the later IR-task phase alone: to the first phase only once `<before>` is kept, and to the later IR-task phase only once `<before>` and `<ir-number>` are kept.
 
 At the start of the first phase, Captain shall relay to Coder the complete request and relevant run results in quotes (`>`), with this instruction:
 
@@ -64,7 +137,7 @@ At the start of *every* phase, Captain shall append the following instruction:
 ```markdown
 The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.
 Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.
-Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
+What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 
 In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 
@@ -92,9 +165,80 @@ Retain the string verbatim or convert the ordinal to unpadded decimal.
 Each semantic outcome requires affirmative support in Coder's result, but no phase transition shall depend on a fixed presentation format of Coder's reply.
 A commit statement alone does not establish semantic completion, and contradictory or insufficient evidence supports no forced commit outcome.
 Direct implementation requires that the request allow it. A direct or final-task result must account for every required check on inputs matching the commit. A missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
-Captain shall use the repository-effect receipt as the authoritative identity of the phase's new commit, and shall retain every phase's commit in order as this run's `code`-owned commits.
 
-After the direct phase or final IR-task phase, Captain shall give playbook `review` these instructions in the ordinary request:
+After the direct phase or the final IR-task phase, and after each correction, Captain shall check that the work is committed and keep what the command prints, the commit or the reason for a refusal, as `<check-result>` (`$`):
+
+> before='<before>'
+>
+> # The folder as it is now, taken as before the work.
+> tmp=$(mktemp -d) || { echo 'No temporary folder can be made: make room for one.'; exit 1; }
+> trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
+> fail() { printf '%s\n' "$@" >&2; exit 1; }
+> (
+> set -e
+> # The repository is the one this folder is in, whatever the environment names.
+> unset $(git rev-parse --local-env-vars | sed /CONFIG/d)
+> top=$(git rev-parse --show-toplevel)
+> cd "$top"
+> head=$(git rev-parse -q --verify 'HEAD^{commit}') || fail 'Git can read no commit at HEAD.'
+> # Unquoted, to split the observation into its two words.
+> set -f
+> set -- $before
+> [ $# = 2 ] && git cat-file -e "$2^{tree}" || fail 'The observation from before the work cannot be read: start the work anew.'
+> # The files as "git add --all" would stage them over HEAD, in an index of their own.
+> # A file that was untracked at the observation starts in that index, under what HEAD holds, and so is taken as it is now also where Git has come to ignore it.
+> export GIT_INDEX_FILE="$tmp/index"
+> git diff-tree -r --no-renames --diff-filter=A "$1" "$2" >"$tmp/raw"
+> LC_ALL=C sed 's/^:[0-7]* \([0-7]*\) [0-9a-f]* \([0-9a-f]*\) A/\1 \2/' "$tmp/raw" >"$tmp/entries"
+> git update-index --add --index-info <"$tmp/entries"
+> git read-tree "$(git write-tree)" "$head"
+> git add --all
+> tree=$(git write-tree)
+>
+> paths() { git -c core.quotePath=false diff-tree -r --no-renames --name-only "$2" "$3" >"$tmp/raw" && LC_ALL=C sort "$tmp/raw" >"$tmp/$1"; }
+> paths was "$1" "$2"
+> paths since "$2" "$tree"
+> paths open "$head" "$tree"
+> paths made "$1" "$head"
+> # Lost: a file that was uncommitted before the work is not as it was, while HEAD holds of it what it held before the work.
+> LC_ALL=C comm -12 "$tmp/was" "$tmp/since" >"$tmp/changed"
+> LC_ALL=C comm -23 "$tmp/changed" "$tmp/made" >"$tmp/lost"
+> # Left uncommitted: any other file that is uncommitted, unless it was so before the work and is as it was.
+> LC_ALL=C comm -23 "$tmp/was" "$tmp/since" >"$tmp/kept"
+> LC_ALL=C comm -23 "$tmp/open" "$tmp/kept" >"$tmp/rest"
+> LC_ALL=C comm -23 "$tmp/rest" "$tmp/lost" >"$tmp/left"
+> {
+>   LC_ALL=C sed 's/^/Lost: /' "$tmp/lost"
+>   LC_ALL=C sed 's/^/Left uncommitted: /' "$tmp/left"
+>   [ "$1" != "$head" ] || echo 'There is no new commit.'
+>   git merge-base --is-ancestor "$1" "$head" || echo "HEAD does not descend from $1."
+>   [ ! -s "$tmp/lost" ] || echo "A lost file was uncommitted before the work and is not as it was, while HEAD holds of that file what it held before the work. Bring each back from the top folder of the worktree with \"git --literal-pathspecs restore --source=$2 --worktree --\" and the name of the file, written as it is on disk, or commit the file where the work builds on what it held."
+> } >"$tmp/wrong"
+> [ ! -s "$tmp/wrong" ] || fail "$(cat "$tmp/wrong")" "Commit the work on top of $1 and leave nothing of it uncommitted."
+> printf %s "$head"
+> ) 2>"$tmp/said"
+> code=$?
+> # What was said of a failure, by Git too, goes whole to standard error, and to standard output as far as a step may keep it.
+> cat "$tmp/said" >&2
+> if [ $code = 0 ]; then :
+> elif [ ! -s "$tmp/said" ]; then echo 'A command failed and did not say why: make room for temporary files.'
+> elif [ "$(wc -c <"$tmp/said")" -le 8000 ]; then cat "$tmp/said"
+> else echo '(and more)'; tail -c 8000 "$tmp/said" | LC_ALL=C sed 1d; fi
+> rm -rf "$tmp"
+> exit $code
+
+The first refusal after a completed phase sends Coder back once. Captain shall relay the reason in quotes (`>`) to Coder, with this instruction:
+
+> Reason: <check-result>
+
+```markdown
+The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+```
+
+Apart from a question, this step has one outcome: Coder replied, whatever the reply says. The work is then checked again, and `<coder-output>` stays that of the phase. A question suspends for Boss, and the matching answer reenters this step.
+After that correction, every further refusal of the check, on a retry too, parks `code` as failed. Its report is "The check of the committed work refused it again. Where the reason below is cut, this step's record holds more of it.", then a line break, then the reason this refusal printed, `<check-result>`, unchanged.
+
+After the check passes, Captain shall give playbook `review` these instructions in the ordinary request:
 
 ```markdown
 Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.
@@ -103,20 +247,20 @@ When making a review fix, rerun required checks whose definitions or inputs chan
 Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.
 ```
 
-Captain shall append this context in quotes (`>`), with the `code`-owned commits oldest first:
+Captain shall append this context in quotes (`>`):
 
 > Original intent: \<caller-input\>
-> Review scope: all requested work, including \<code-commits\> and the resulting repository state.
+> Review scope: all requested work, including the commits after \<base-commit\> up to \<check-result\>, and the resulting repository state.
 > Coder output: \<coder-output\>
 
 For an IR, Captain shall additionally input the following in quotes (`>`):
 
 > IR number: \<ir-number\>
 
-Validate the correlated REVIEW result as exactly `{verdict,evaluatedRevision,reviewerOutput}` with a full lowercase Git OID (40 or 64 hexadecimal digits) from the final review receipt and a nonblank report. Take `lastCodeCommit` from the last phase receipt, and copy REVIEW's revision and report verbatim where returned.
+Validate the correlated REVIEW result as exactly `{verdict,evaluatedRevision,reviewerOutput}` with a full lowercase Git OID (40 or 64 hexadecimal digits) and a nonblank report. Take `lastCodeCommit` from the passed check, as `<check-result>`, never from Coder's report, and copy REVIEW's revision and report verbatim where returned.
 
-- `clean` reaches `done` with `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}`.
-- `ready-with-findings` reaches `passedWithFindings` with `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}`.
+- `clean` reaches `done` with `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}` (`complete milestone: code`): "Reviewed work committed", identified by `<evaluated-revision>`.
+- `ready-with-findings` reaches `passedWithFindings` with `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}` (`complete milestone: code`): "Work committed, review findings remain", identified by `<evaluated-revision>`.
 - `blocked` reaches the failure terminal `reviewBlocked` with `{status:'review-blocked',lastCodeCommit,assessment}`, preserving the entire assessment.
 - An unknown verdict, invalid record, authored abort or authored child failure reaches `reviewFailed` with `{status:'review-failed',lastCodeCommit,error}`. Retain this unfinished final for resumption.
 

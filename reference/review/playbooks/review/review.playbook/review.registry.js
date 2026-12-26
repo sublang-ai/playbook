@@ -3,8 +3,8 @@
 import createPlaybookRuntime from './review.playbook.js';
 export const reviewStateCountLabels = {
     firstReview: 'review round',
-    reviewAfterFix: 'review round',
-    reviewAfterRejection: 'rebuttal',
+    fixReview: 'review round',
+    rebuttalReview: 'rebuttal',
 };
 export const reviewCopyPasteGuardNames = [
     'hasFindings',
@@ -49,23 +49,17 @@ export const reviewPlaybookRegistryEntry = {
     id: 'review',
     command: 'review',
     intent: 'assess committed changes against the requested intent, criteria, required checks and intended use',
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
         compat: createPlaybookRuntime.compat,
     }),
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [],
-    repositoryEntry: Object.freeze({
-        firstReview: 'existing-work',
-    }),
     summaryPolicy: reviewSummaryPolicy,
     validateOptions: validateReviewOptions,
-    createRuntime(options, hostCapabilities) {
-        return createPlaybookRuntime({
-            configuredOptions: options,
-            hostCapabilities,
-        });
+    createRuntime(options) {
+        return createPlaybookRuntime(options);
     },
 };
 export default reviewPlaybookRegistryEntry;

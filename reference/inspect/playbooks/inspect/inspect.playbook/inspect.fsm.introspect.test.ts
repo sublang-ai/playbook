@@ -15,7 +15,7 @@ const PINNED = {
     {
       "state": "inspecting",
       "actor": "player",
-      "sourceItem": "INSPECT-1",
+      "sourceItem": "inspect-1",
       "player": "",
       "role": "inspector",
       "resultKeys": [
@@ -60,7 +60,7 @@ const PINNED = {
       "state": "ready",
       "final": false,
       "on": {
-        "START": [
+        "BOSS_INTENT": [
           {
             "index": 0,
             "target": "inspecting",
@@ -84,6 +84,26 @@ const PINNED = {
             "target": "failed",
             "guarded": false
           }
+        ],
+        "BOSS_INTENT": [
+          {
+            "index": 0,
+            "target": "inspecting",
+            "guarded": true
+          }
+        ]
+      }
+    },
+    {
+      "state": "failed",
+      "final": false,
+      "on": {
+        "BOSS_INTENT": [
+          {
+            "index": 0,
+            "target": "inspecting",
+            "guarded": true
+          }
         ]
       }
     },
@@ -96,23 +116,20 @@ const PINNED = {
       "state": "unavailable",
       "final": true,
       "on": {}
-    },
-    {
-      "state": "failed",
-      "final": false,
-      "on": {
-        "START": [
-          {
-            "index": 0,
-            "target": "inspecting",
-            "guarded": true
-          }
-        ]
-      }
     }
   ],
-  "rootOn": {},
-  "interruptTargets": []
+  "rootOn": {
+    "BOSS_INTERRUPT": [
+      {
+        "index": 0,
+        "target": "inspecting",
+        "guarded": true
+      }
+    ]
+  },
+  "interruptTargets": [
+    "inspecting"
+  ]
 } as const;
 
 describe("inspect: FSM introspection", () => {

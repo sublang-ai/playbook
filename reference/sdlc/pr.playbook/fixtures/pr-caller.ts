@@ -28,15 +28,15 @@ const factory = createXStatePlaybookRuntime(createMachine({
     failed: { type: 'final', meta: { playbook: { stateId: 'failed', description: 'PR delivery stopped.', terminal: 'failure' } } },
   },
 }), {
-  compat: { artifactSchema: 3, runtimeAbi: 1 }, snapshotOptions: () => ({}),
-  entryEvent: { type: 'START', textField: 'text' }, roleStates: {},
+  compat: { artifactSchema: 4, runtimeAbi: 1 }, snapshotOptions: () => ({}),
   outcomeAuthority: { governedPlayerStates: {} },
+  entryEvent: { type: 'START', textField: 'text' }, roleStates: {},
 });
 
 // The child must be uninitialized. The real caller actor establishes its call
 // identity; the bridge preserves questions and checkpoints until the child ends.
-export async function createPrCaller(child: PlaybookRuntime, session: PlaybookSession, hostCapabilities: object) {
-  const runtime = factory({ configuredOptions: {}, hostCapabilities });
+export async function createPrCaller(child: PlaybookRuntime, session: PlaybookSession) {
+  const runtime = factory({});
   const requests: PlaybookCallRequest[] = [];
   let childResult: PlaybookRunResult;
   let callerResult: PlaybookRunResult;
@@ -49,7 +49,7 @@ export async function createPrCaller(child: PlaybookRuntime, session: PlaybookSe
   });
   await runtime.init({
     playbookId: 'pr-caller', sessionId: session.rootSessionId, rootSessionId: session.rootSessionId,
-    depth: 0,
+    depth: 0, cwd: session.cwd,
     ports: {
       ...session.ports,
       async callPlaybook(request) {

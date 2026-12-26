@@ -16,6 +16,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { parse, stringify } from 'yaml';
 
+// The first major of the packages for an artifact schema: 1.x declares schema 3, which this engine refuses.
+const FIRST_MAJOR = { 4: 2 };
 const IDS = ['branch', 'code', 'decide', 'dev', 'inspect', 'pr', 'review'];
 const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)));
 const reference = join(root, 'reference');
@@ -92,7 +94,10 @@ async function checkCheckoutLoads(id) {
     join(reference, 'sdlc/code.playbook/playbook-captain.js'),
     `${id}: @sublang/playbook is not this checkout`,
   );
-  assert.equal((await import(pathToFileURL(path).href)).default.id, id, `${id}: registry`);
+  const { default: entry } = await import(pathToFileURL(path).href);
+  assert.equal(entry.id, id, `${id}: registry`);
+  assert.ok(Number.parseInt(manifests[id].version, 10) >= FIRST_MAJOR[entry.artifactSchema],
+    `${id}: version ${manifests[id].version} is of an earlier artifact schema than ${entry.artifactSchema}`);
 }
 
 function checkInstalledLoads() {

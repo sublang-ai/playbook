@@ -2,120 +2,32 @@ import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-/** Canonical lowercase local id of the source role Coder. */
-export type CodeRole = 'coder';
-/** One role-id array per parallel group; CODE declares no parallel group. */
-export declare const concurrentRoleSets: readonly (readonly CodeRole[])[];
-/** Delegated-player working leaves (CODE-1, CODE-2). */
-export type WorkingStateId = 'firstPhase' | 'irTaskPhase';
-/** Working leaves that may suspend for, and resume from, a Boss reply. */
-export type ResumableStateId = WorkingStateId;
-/** Root `BOSS_INTERRUPT` targets. */
-export type JumpableStateId = WorkingStateId;
-/** The one nested `review` call state (CODE-3). */
-export type ReviewStateId = 'reviewIntent';
-export type CodeSourceItem = 'CODE-1' | 'CODE-2' | 'CODE-3';
-/** The accepted phase outcome whose `review` call decides the next step. */
-export type PhaseOutcome = 'directCommit' | 'irCommit' | 'moreTasks' | 'finalTask';
-/** The literal nested-call target shared by both call states and guards. */
-declare const REVIEW_PLAYBOOK_ID = "review";
+export type ResumableStateId = 'firstPhase' | 'taskPhase' | 'correction';
+export type JumpTargetId = 'firstPhase' | 'taskPhase';
 export interface PendingBossQuestion {
-    readonly questionId: ResumableStateId;
-    readonly resumeStateId: ResumableStateId;
-    readonly sourceItem: 'CODE-1' | 'CODE-2';
+    readonly questionId: string;
+    readonly resumeStateId: string;
+    readonly sourceItem: string;
     readonly asker: {
+        readonly kind: 'captain';
+    } | {
         readonly kind: 'role';
-        readonly roleId: CodeRole;
+        readonly roleId: string;
     };
     readonly question: string;
 }
-interface PlayerInputBase {
-    readonly role: CodeRole;
-    /** The source item's full final prompt, verbatim. */
-    readonly prompt: string;
-    /** This state's local result contract: guard name → description. */
-    readonly result: Readonly<Record<string, string>>;
-    /** `<caller-input>`: the caller's complete coding request. */
-    readonly callerInput?: string;
-    /** `<run-results>`: relevant run results; empty when none were supplied. */
-    readonly runResults: string;
-    readonly pendingBossQuestion?: PendingBossQuestion;
-    readonly bossReply?: string;
-}
-export interface FirstPhasePlayerInput extends PlayerInputBase {
-    readonly stateId: 'firstPhase';
-    readonly sourceItem: 'CODE-1';
-}
-export interface IrTaskPhasePlayerInput extends PlayerInputBase {
-    readonly stateId: 'irTaskPhase';
-    readonly sourceItem: 'CODE-2';
-    /** `<ir-number>`: the IR whose next unfinished task this phase implements. */
-    readonly irNumber?: string;
-}
-export type PlayerInput = FirstPhasePlayerInput | IrTaskPhasePlayerInput;
-export type PlayerOutput<IrReference extends string | number = string | number> = {
-    readonly guard: 'directCommit';
-    readonly coderOutput: string;
-    readonly latestCommit: string;
-} | {
-    readonly guard: 'irCommit';
-    readonly coderOutput: string;
-    readonly latestCommit: string;
-    readonly irNumber: IrReference;
-} | {
-    readonly guard: 'moreTasks';
-    readonly coderOutput: string;
-    readonly latestCommit: string;
-    readonly irNumber: IrReference;
-    readonly irTask: IrReference;
-} | {
-    readonly guard: 'finalTask';
-    readonly coderOutput: string;
-    readonly latestCommit: string;
-    readonly irNumber: IrReference;
-    readonly irTask: IrReference;
-} | {
-    readonly guard: 'needsBossReply';
-    readonly question: string;
-};
-export interface PlaybookInput {
-    readonly stateId: ReviewStateId;
-    readonly sourceItem: 'CODE-3';
-    readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
-    readonly text: string;
-}
-/** A successful call yields the child's own JSON-safe machine output. */
-export type PlaybookOutput = JsonValue | undefined;
-type ReviewAssessment = {
-    readonly evaluatedRevision: string;
-    readonly reviewerOutput: string;
-} & ({
-    readonly verdict: 'clean';
-} | {
-    readonly verdict: 'ready-with-findings';
-} | {
-    readonly verdict: 'blocked';
-});
-export interface CompactError {
-    readonly name: string;
-    readonly message: string;
-}
-export interface ErrorRecord {
+export interface NormalizedMachineError {
     readonly name: string;
     readonly message: string;
     readonly stack?: string;
 }
-/** Sanitized completed-result evidence of the `review` call that ended CODE. */
-export type CompletedReviewResult = {
-    readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
-    readonly status: 'ok';
-    readonly output?: JsonValue;
-} | {
-    readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
-    readonly status: 'aborted' | 'error';
-    readonly error: CompactError;
-};
-/** Public output interface of the packaged builtin `code`. */
+export interface CompactError {
+    readonly name: string;
+    readonly message: string;
+}
+export interface CodeMachineInput {
+    readonly runResults?: string;
+}
 export type CodeOutput = {
     readonly status: 'complete';
     readonly lastCodeCommit: string;
@@ -129,79 +41,126 @@ export type CodeOutput = {
 } | {
     readonly status: 'review-blocked';
     readonly lastCodeCommit: string;
-    readonly assessment: Extract<ReviewAssessment, {
-        verdict: 'blocked';
-    }>;
+    readonly assessment: JsonValue;
 } | {
     readonly status: 'review-failed';
     readonly lastCodeCommit: string;
     readonly error: CompactError;
 };
-export interface CodeInput {
-    /** Optional seed for `<run-results>`; `START_CODE` may supply its own. */
-    readonly runResults?: string;
-}
 export interface CodeContext {
-    /** `<run-results>`: relevant run results relayed to every phase. */
-    readonly runResults: string;
-    /** `<caller-input>`: the caller's coding request and relevant context. */
+    runResults: string;
+    callerInput?: string | undefined;
+    baseCommit?: string | undefined;
+    observed?: string | undefined;
+    before?: string | undefined;
+    irNumber?: string | undefined;
+    irTask?: string | undefined;
+    coderOutput?: string | undefined;
+    checkResult?: string | undefined;
+    correctionSent: boolean;
+    pendingBossQuestion?: PendingBossQuestion | undefined;
+    bossReply?: string | undefined;
+    terminalOutput?: CodeOutput | undefined;
+    lastError?: NormalizedMachineError | undefined;
+}
+export type CodeEvent = {
+    type: 'BOSS_INTENT';
+    bossIntent: string;
+} | {
+    type: 'BOSS_INTERRUPT';
+    targetId: JumpTargetId;
+} | {
+    type: 'BOSS_REPLY';
+    answer: string;
+    questionId?: string;
+};
+export interface PlayerInput {
+    readonly stateId: ResumableStateId;
+    readonly role: 'coder';
+    readonly sourceItem: string;
+    readonly prompt: string;
+    readonly result: Readonly<Record<string, string>>;
     readonly callerInput?: string;
-    readonly assessment?: ReviewAssessment;
-    /** The accepted `latestCommit` of the latest phase: the last `code`-owned commit. */
-    readonly codeCommit?: string;
-    /** `<code-commits>`: every phase's accepted commit of this run, oldest first. */
-    readonly codeCommits: readonly string[];
-    /** Derived comma-separated review text; older retained contexts may omit it. */
-    readonly codeCommitsText?: string;
-    /** `<coder-output>`: Coder's verbatim final text for the latest phase. */
-    readonly coderOutput?: string;
-    /** `<ir-number>`: the created or continued IR. */
+    readonly runResults?: string;
     readonly irNumber?: string;
-    /** `<ir-task>`: the IR task the latest IR-task phase implemented. */
-    readonly irTask?: string;
-    /** The accepted outcome of the latest phase. */
-    readonly phaseOutcome?: PhaseOutcome;
-    /** Compact failure CODE reports when review did not pass a phase. */
-    readonly reviewError?: CompactError;
-    /** Sanitized evidence of the review result that ended CODE. */
-    readonly reviewEvidence?: CompletedReviewResult;
-    readonly lastError?: ErrorRecord;
+    readonly checkResult?: string;
     readonly pendingBossQuestion?: PendingBossQuestion;
     readonly bossReply?: string;
 }
-export type CodeEvent = {
-    readonly type: 'START_CODE';
-    readonly callerInput: string;
-    readonly runResults?: string;
+export type PlayerOutput = {
+    readonly guard: 'directImplementation';
+    readonly coderOutput: string;
 } | {
-    readonly type: 'BOSS_INTERRUPT';
-    readonly targetId: JumpableStateId;
+    readonly guard: 'newIr';
+    readonly irNumber: string | number;
 } | {
-    readonly type: 'BOSS_REPLY';
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    readonly guard: 'moreTasks';
+    readonly irNumber: string | number;
+    readonly irTask: string | number;
+} | {
+    readonly guard: 'finalTask';
+    readonly coderOutput: string;
+    readonly irNumber: string | number;
+    readonly irTask: string | number;
+} | {
+    readonly guard: 'replied';
+} | {
+    readonly guard: 'needsBossReply';
+    readonly question: string;
 };
-/**
- * Recognizes an authored rejected child result: an aborted or error call, or
- * a child that completed at its own authored failure terminal.
- */
+export interface ScriptInput {
+    readonly stateId: string;
+    readonly sourceItem: string;
+    readonly command: string;
+    readonly values: Readonly<Record<string, string | undefined>>;
+    readonly result: Readonly<Record<string, string>>;
+    readonly keepStdout?: true;
+}
+export type ScriptOutput = {
+    readonly guard: 'ready';
+    readonly exitStatus: number;
+    readonly stdout: string;
+} | {
+    readonly guard: 'observed';
+    readonly exitStatus: number;
+    readonly stdout: string;
+} | {
+    readonly guard: 'passed';
+    readonly exitStatus: number;
+    readonly stdout: string;
+} | {
+    readonly guard: 'refused';
+    readonly exitStatus: number;
+    readonly stdout: string;
+};
+export interface PlaybookInput {
+    readonly stateId: string;
+    readonly playbookId: string;
+    readonly text: string;
+    readonly sourceItem?: string;
+}
+export type PlaybookOutput = JsonValue | undefined;
+export declare const concurrentRoleSets: readonly (readonly string[])[];
 export declare function authoredChildResult(error: unknown, expectedPlaybookId: string): PlaybookCallResult | undefined;
 export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
-    readonly type: "START_CODE";
-    readonly callerInput: string;
-    readonly runResults?: string;
+    type: "BOSS_INTENT";
+    bossIntent: string;
 } | {
-    readonly type: "BOSS_INTERRUPT";
-    readonly targetId: JumpableStateId;
+    type: "BOSS_INTERRUPT";
+    targetId: JumpTargetId;
 } | {
-    readonly type: "BOSS_REPLY";
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    type: "BOSS_REPLY";
+    answer: string;
+    questionId?: string;
 }, {
-    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput<string | number>, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
+    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
 }, {
     src: "player";
-    logic: import("xstate").PromiseActorLogic<PlayerOutput<string | number>, PlayerInput, import("xstate").EventObject>;
+    logic: import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>;
+    id: string | undefined;
+} | {
+    src: "script";
+    logic: import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>;
     id: string | undefined;
 } | {
     src: "playbook";
@@ -210,82 +169,159 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
 }, {
     type: "playbook.acceptedOutcome";
     params: {
-        readonly source: string;
-        readonly target: string;
-        readonly acceptedOutcome: string;
+        source: string;
+        target: string;
+        acceptedOutcome: string;
     };
 } | {
-    type: "rememberActorError";
+    type: "playbook.deliveryMilestone";
+    params: JsonValue;
+} | {
+    type: "rememberMalformedOutput";
+    params: {
+        stateId: string;
+    };
+} | {
+    type: "prepareJump";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "resetForInterrupt";
+    type: "acceptBossReply";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberBossReply";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberMalformedPlayerOutput";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "clearBossReplyContext";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberAuthoredReviewFailure";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "startCode";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberPhaseCommit";
+    type: "startRequest";
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "setPendingBossQuestion";
     params: {
-        readonly resumeStateId: ResumableStateId;
+        stateId: ResumableStateId;
+        sourceItem: string;
+        roleId: string;
     };
 } | {
-    type: "rememberAssessment";
+    type: "clearBossReplyContext";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberInvalidAssessment";
+    type: "keepBaseCommit";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberMalformedBossReply";
+    type: "keepBefore";
     params: import("xstate").NonReducibleUnknown;
-}, {
-    type: "acceptDirectCommit";
-    params: unknown;
 } | {
-    type: "acceptIrCommit";
-    params: unknown;
+    type: "acceptDirectImplementation";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "acceptNewIr";
+    params: import("xstate").NonReducibleUnknown;
 } | {
     type: "acceptMoreTasks";
-    params: unknown;
+    params: import("xstate").NonReducibleUnknown;
 } | {
     type: "acceptFinalTask";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "keepPassedCheck";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "sendCoderBack";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "parkCheckRefusedAgain";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "parkSetupRefused";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "parkObserveRefused";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "finishClean";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "finishReadyWithFindings";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "finishBlocked";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "finishReviewInvalid";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "finishReviewAuthoredFailure";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberActorError";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberReplyError";
+    params: import("xstate").NonReducibleUnknown;
+}, {
+    type: "directImplementation";
     params: unknown;
 } | {
-    type: "authoredReviewFailure";
+    type: "newIr";
+    params: unknown;
+} | {
+    type: "moreTasks";
+    params: unknown;
+} | {
+    type: "finalTask";
+    params: unknown;
+} | {
+    type: "replied";
+    params: unknown;
+} | {
+    type: "observed";
+    params: unknown;
+} | {
+    type: "canJumpTo";
+    params: {
+        targetId: JumpTargetId;
+    };
+} | {
+    type: "canResume";
+    params: {
+        stateId: ResumableStateId;
+    };
+} | {
+    type: "validIntent";
+    params: unknown;
+} | {
+    type: "setupReady";
+    params: unknown;
+} | {
+    type: "setupRefused";
+    params: unknown;
+} | {
+    type: "observeRefused";
+    params: unknown;
+} | {
+    type: "asksBoss";
+    params: unknown;
+} | {
+    type: "checkPassed";
+    params: unknown;
+} | {
+    type: "checkRefusedFirst";
+    params: unknown;
+} | {
+    type: "checkRefusedAgain";
+    params: unknown;
+} | {
+    type: "reviewClean";
+    params: unknown;
+} | {
+    type: "reviewReadyWithFindings";
     params: unknown;
 } | {
     type: "reviewBlocked";
     params: unknown;
 } | {
-    type: "needsBossReplyWithQuestion";
+    type: "reviewInvalid";
     params: unknown;
 } | {
-    type: "validStartCode";
+    type: "reviewAuthoredFailure";
     params: unknown;
-} | {
-    type: "emptyBossReply";
-    params: unknown;
-} | {
-    type: "reviewPassed";
-    params: unknown;
-} | {
-    type: "reviewReadyWithFindings";
-    params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "firstPhase" | "irTaskPhase" | "reviewIntent" | "reviewBlocked" | "reviewFailed" | "passedWithFindings", string, CodeInput, {
+}, never, "done" | "failed" | "awaitBossReply" | "ready" | "firstPhase" | "taskPhase" | "correction" | "review" | "reviewBlocked" | "setup" | "observe" | "check" | "passedWithFindings" | "reviewFailed", string, CodeMachineInput, {
     readonly status: "complete";
     readonly lastCodeCommit: string;
     readonly finalEvaluatedRevision: string;
@@ -298,9 +334,7 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
 } | {
     readonly status: "review-blocked";
     readonly lastCodeCommit: string;
-    readonly assessment: Extract<ReviewAssessment, {
-        verdict: "blocked";
-    }>;
+    readonly assessment: JsonValue;
 } | {
     readonly status: "review-failed";
     readonly lastCodeCommit: string;
@@ -311,14 +345,26 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
         readonly ready: {
             id: "ready";
         };
+        readonly setup: {
+            id: "setup";
+        };
+        readonly observe: {
+            id: "observe";
+        };
         readonly firstPhase: {
             id: "firstPhase";
         };
-        readonly irTaskPhase: {
-            id: "irTaskPhase";
+        readonly taskPhase: {
+            id: "taskPhase";
         };
-        readonly reviewIntent: {
-            id: "reviewIntent";
+        readonly check: {
+            id: "check";
+        };
+        readonly correction: {
+            id: "correction";
+        };
+        readonly review: {
+            id: "review";
         };
         readonly awaitBossReply: {
             id: "awaitBossReply";
@@ -326,18 +372,17 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
         readonly failed: {
             id: "failed";
         };
-        readonly reviewBlocked: {
-            id: "reviewBlocked";
-        };
-        readonly reviewFailed: {
-            id: "reviewFailed";
-        };
         readonly done: {
             id: "done";
         };
         readonly passedWithFindings: {
             id: "passedWithFindings";
         };
+        readonly reviewBlocked: {
+            id: "reviewBlocked";
+        };
+        readonly reviewFailed: {
+            id: "reviewFailed";
+        };
     };
 }>;
-export default codeMachine;
