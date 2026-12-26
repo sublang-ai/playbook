@@ -9,7 +9,6 @@
 import { createMachine } from 'xstate';
 import {
   createXStatePlaybookRuntime,
-  emptyPlaybookEffectLedger,
   RUNTIME_ABI,
 } from '../xstate-runtime.js';
 
@@ -36,6 +35,7 @@ const machine = createMachine({
           stateId: 'check',
           sourceItem: 'GATE-1',
           command,
+          values: {},
           result: { passed: 'Exit zero.', failed: 'Exit nonzero.' },
         },
         onDone: 'done',
@@ -46,11 +46,6 @@ const machine = createMachine({
   },
 });
 
-const identity = { worktree: '/fixture', gitDir: '/fixture/.git' };
-const ledger = emptyPlaybookEffectLedger();
-const unavailable = async () => {
-  throw new Error('repository work is outside this fixture');
-};
 const unused = async () => {
   throw new Error('this fixture makes no agent call');
 };
@@ -58,40 +53,18 @@ const payloads = [];
 const sessionId = '43000000-0000-4000-8000-000000000001';
 const runtime = createXStatePlaybookRuntime(machine, {
   label: 'GATE',
-  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task' },
   roleStates: {},
   outcomeAuthority: { governedPlayerStates: {} },
-})({
-  configuredOptions: {},
-  hostCapabilities: {
-    authority: {
-      playbookId: 'gate',
-      artifactSchema: 3,
-      cwd: identity.worktree,
-      sessionId,
-      leaseOwnerToken: '43000000-0000-4000-8000-000000000002',
-      canonicalWorktree: identity,
-      requiredRoleIds: [],
-      concurrentRoleSets: [],
-    },
-    repository: {
-      identity,
-      observe: unavailable,
-      acquire: unavailable,
-      runExclusive: unavailable,
-      runCohort: unavailable,
-      runDeferred: unavailable,
-    },
-    effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger },
-  },
-});
+})({});
 await runtime.init({
   sessionId,
   rootSessionId: sessionId,
   playbookId: 'gate',
   depth: 0,
+  cwd: process.cwd(),
   ports: {
     callPlayer: unused,
     callCaptain: unused,

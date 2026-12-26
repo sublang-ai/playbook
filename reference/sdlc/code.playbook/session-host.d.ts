@@ -7,7 +7,6 @@ import type { SessionTurnInput } from './session-assets.js';
 export type { SessionTurnInput, SessionAssetRef, SessionRecord, PlaybookEvidenceRecord } from './session-assets.js';
 import type { PlaybookControlAction } from '@sublang/playbook/runtime';
 import type { PlaybookCaptainSettlement, PlaybookCaptainShell, PlaybookCaptainShellSnapshot } from './playbook-captain.js';
-import type { PlaybookEffectLedger } from './host-capabilities.js';
 import type { PlaybookSessionLifecycle, SessionExecutionProjection, SessionStructuralProjection, SessionFreshBoundary, SessionRecovery } from './session-store.js';
 
 export interface SessionHost {
@@ -21,7 +20,6 @@ export interface SessionHost {
     [key: string]: any;
   };
   readonly snapshot: PlaybookCaptainShellSnapshot;
-  reconcileRepositoryEffects(): Promise<PlaybookEffectLedger>;
 }
 export interface SessionHostOptions {
   /** Ephemeral host callback; persisted turn IDs, no hidden control calls. */
@@ -46,7 +44,6 @@ export declare function installRetainedGenerationsForLaunch(options: {
   onInvalidRecord?: (record: any) => void | Promise<void>;
   mayAdoptFrom?: SessionFreshBoundary['mayAdoptFrom'];
   retainedGenerations?: Readonly<Record<string, any>>;
-  reconcileRepositoryEffects?: () => Promise<PlaybookEffectLedger>;
 }): Promise<Readonly<Record<string, any>>>;
 export declare function executionConfigFromPlan(plan: any): SessionExecutionProjection;
 export declare function validateFrozenExecutionConfig(structural: SessionStructuralProjection, execution: SessionExecutionProjection, dependencies: { loadModule: (specifier: string) => Promise<any>; prepareRegistryModule?: (request: {id: string; from: string; authoredFrom: string}) => Promise<string | void> }): Promise<SessionExecutionProjection>;
@@ -110,9 +107,8 @@ export interface SessionHostController {
   /**
    * The active leaf's currently advertised runtime actions, read live between
    * turns; empty whenever nothing is advertised, a turn is active, or the
-   * leaf's control view cannot be read. Each pair carries the leaf's own
-   * `standing` and its `reason`, so a host never draws a control without
-   * saying what running it would do (DR-063).
+   * leaf's control view cannot be read. Each is `{ id, label }`: offer every
+   * one listed; the choice is checked again when it is submitted.
    */
   listRuntimeActions(): readonly PlaybookControlAction[];
   /**
@@ -123,8 +119,8 @@ export interface SessionHostController {
   submitRuntimeAction(actionId: string): Promise<SessionRecovery>;
   /**
    * List the shell's advertised controls between turns. An eligible parked
-   * run with complete delivery proof offers `close-delivered`. Render its
-   * advertised label and standing. `listRuntimeActions` reads the leaf.
+   * run with complete delivery proof offers `close-delivered`. Offer every
+   * control listed, with its label. `listRuntimeActions` reads the leaf.
    */
   listShellActions(): readonly PlaybookControlAction[];
   /**
@@ -141,4 +137,4 @@ export interface SessionHostController {
   dispose(): Promise<void>;
 }
 export declare function openSessionHost(options: OpenSessionHostOptions): Promise<SessionHostController>;
-export declare function discardSessionUncertain(store: SharedSessionStore, sessionId: string): Promise<SessionRecovery | undefined>;
+export declare function discardSessionUncertain(store: SharedSessionStore, sessionId: string): Promise<SessionRecovery>;

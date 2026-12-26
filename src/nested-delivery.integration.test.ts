@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createMachine } from 'xstate';
 
-import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import type {
   PlaybookCallResult,
   PlaybookDeliveryView,
@@ -30,7 +25,7 @@ const meta = (stateId: string) => ({
   playbook: { stateId, description: `${stateId} state` },
 });
 const spec = {
-  compat: { artifactSchema: 3 as const, runtimeAbi: RUNTIME_ABI },
+  compat: { artifactSchema: 4 as const, runtimeAbi: RUNTIME_ABI },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'text' },
   roleStates: {},
@@ -89,7 +84,7 @@ function childFactory(revision: string, suspend: boolean) {
         invoke: {
           src: 'script',
           input: {
-            stateId: 'verify', sourceItem: 'FIXTURE-2', command: 'exit 0',
+            stateId: 'verify', sourceItem: 'FIXTURE-2', command: 'exit 0', values: {},
             prompt: 'Verify the selected revision.', result: { verified: 'Verification exited zero.' },
           },
           onDone: [
@@ -131,7 +126,7 @@ function childFactory(revision: string, suspend: boolean) {
     ...spec,
     roleStates: { inspect: { role: 'worker', label: meta('inspect').playbook.description } },
     outcomeAuthority: {
-      governedPlayerStates: { inspect: { checked: { fields: {}, repositoryDisposition: 'unchanged' } } },
+      governedPlayerStates: { inspect: { checked: { fields: {} } } },
     },
     classifyBossText: async (text) => ({ type: text === 'Restart delivery' ? 'START' : 'FINISH' }),
   });
@@ -176,32 +171,19 @@ function callerFactory(relay: boolean, acceptsResult: boolean, inputStateId: str
   return createXStatePlaybookRuntime(machine, spec);
 }
 
-async function deliveryFixture() {
-  const cwd = await mkdtemp(join(tmpdir(), 'playbook-nested-delivery-'));
+function deliveryFixture() {
   const cleanups: Array<() => Promise<void>> = [];
   onTestFinished(async () => {
-    try {
-      for (const cleanup of cleanups.reverse()) await cleanup();
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
-    }
+    for (const cleanup of cleanups.reverse()) await cleanup();
   });
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-  git('init', '-q');
-  git('-c', 'user.name=Nested Delivery', '-c', 'user.email=test@example.invalid',
-    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'Selected revision');
-  const revision = git('rev-parse', 'HEAD');
-  const hostCapabilities = await createWorktreeHostCapabilities({
-    cwd, playbookId: childId, requiredRoleIds: ['worker'],
-  });
-  const construction = { configuredOptions: {}, hostCapabilities };
+  const revision = 'a'.repeat(40);
 
   function makePair({
     relay = true, suspend = true, acceptsResult = true, malformedResult = false, inputStateId = 'call',
     rootSessionId = randomUUID(), childSessionId = randomUUID(),
   } = {}) {
-    const caller = callerFactory(relay, acceptsResult, inputStateId)(construction);
-    const child = childFactory(revision, suspend)(construction);
+    const caller = callerFactory(relay, acceptsResult, inputStateId)({});
+    const child = childFactory(revision, suspend)({});
     const finishes: Array<{ trace: PlaybookTraceEvent; view: PlaybookDeliveryView }> = [];
     let ownedEdge: PlaybookPendingCall | undefined;
     let disposing = false;
@@ -215,7 +197,7 @@ async function deliveryFixture() {
     function childSession(edge: PlaybookPendingCall): PlaybookSession {
       return {
         sessionId: edge.childSessionId, playbookId: childId, rootSessionId,
-        depth: 1, parentSessionId: rootSessionId, parentCallId: edge.callId,
+        depth: 1, parentSessionId: rootSessionId, parentCallId: edge.callId, cwd: process.cwd(),
         ports: ports({
           callPlayer: async () => ({ status: 'ok', finalText: 'Checked the revision.' }),
           callJudge: async () => '{"guard":"checked"}',
@@ -288,7 +270,6 @@ async function deliveryFixture() {
   return {
     makePair,
     revision,
-    boundaryIds: () => hostCapabilities.effectLedger.snapshot().boundaries.map(({ boundaryId }) => boundaryId),
     milestones: [{ key: `${childId}/verified`, meaning, complete: true,
       identifiers: [{ name: 'revision', value: revision }] }],
   };
@@ -308,7 +289,7 @@ function roundTrip(snapshot: PlaybookRuntimeSnapshot | undefined): PlaybookRunti
 describe('delivery through a runtime-owned nested call', () => {
   it.each(['accepted', 'routing failure', 'bridge rejection'] as const)(
     'keeps opening handoff evidence through %s', async (route) => {
-      const fixture = await deliveryFixture();
+      const fixture = deliveryFixture();
       const pair = fixture.makePair({
         suspend: false, acceptsResult: route !== 'routing failure', malformedResult: route === 'bridge rejection',
       });
@@ -322,10 +303,8 @@ describe('delivery through a runtime-owned nested call', () => {
         expect(run).not.toHaveProperty('delivery');
       }
 
-      const boundaryIds = fixture.boundaryIds();
-      expect(boundaryIds).toHaveLength(1);
       const view = pair.caller.describeDelivery!();
-      expect(view).toEqual({ record: { scopeId: expect.any(String), milestones: fixture.milestones, boundaryIds } });
+      expect(view).toEqual({ record: { scopeId: expect.any(String), milestones: fixture.milestones } });
       expect(pair.finishes).toHaveLength(1);
       expect(pair.finishes[0]!.view).toEqual(view);
       expect(pair.finishes[0]!.trace).toMatchObject({
@@ -345,16 +324,14 @@ describe('delivery through a runtime-owned nested call', () => {
     { name: 'undeclared relay', relay: false, inputStateId: 'call' },
     { name: 'undeclared relay naming another call state', relay: false, inputStateId: 'otherCall' },
   ])('hands off a suspended child through $name', async ({ relay, inputStateId }) => {
-    const fixture = await deliveryFixture();
+    const fixture = deliveryFixture();
     const pair = fixture.makePair({ relay, inputStateId });
     const edge = pending(await pair.open());
-    const boundaryIds = fixture.boundaryIds();
-    expect(boundaryIds).toHaveLength(1);
     const child = pair.child.describeDelivery!();
-    expect(child).toEqual({ record: { scopeId: expect.any(String), milestones: fixture.milestones, boundaryIds } });
+    expect(child).toEqual({ record: { scopeId: expect.any(String), milestones: fixture.milestones } });
     const caller = pair.caller.describeDelivery!();
     expect(caller).toEqual({
-      record: { scopeId: expect.any(String), milestones: [], boundaryIds: [] },
+      record: { scopeId: expect.any(String), milestones: [] },
       ...(relay ? { relay: edge } : {}),
     });
     expect(pair.caller.describe!().delivery).toEqual(caller);
@@ -365,7 +342,6 @@ describe('delivery through a runtime-owned nested call', () => {
     const handedOff = {
       scopeId: caller.record.scopeId,
       milestones: relay ? child.record.milestones : [],
-      boundaryIds,
     };
     expect(pair.finishes).toHaveLength(1);
     expect(pair.finishes[0]!.view.record).toEqual(handedOff);
@@ -373,7 +349,7 @@ describe('delivery through a runtime-owned nested call', () => {
   });
 
   it('admits an identical handoff once and rejects wrong edges, altered proof and a settled edge', async () => {
-    const fixture = await deliveryFixture();
+    const fixture = deliveryFixture();
     const pair = fixture.makePair();
     pending(await pair.open());
     const handoff = pair.getHandoff();
@@ -384,7 +360,6 @@ describe('delivery through a runtime-owned nested call', () => {
       { ...handoff, playbookId: 'different-playbook' },
       { ...handoff, childSessionId: randomUUID() },
       { ...handoff, unexpected: true },
-      { ...handoff, delivery: { ...handoff.delivery, boundaryIds: [randomUUID()] } },
     ]) {
       expect(() => accept(wrongEdge)).toThrow();
       expect(pair.caller.describeDelivery!()).toEqual(before);
@@ -406,7 +381,7 @@ describe('delivery through a runtime-owned nested call', () => {
   });
 
   it('rejects a conflicting repeat even when it matches the current owned child', async () => {
-    const fixture = await deliveryFixture();
+    const fixture = deliveryFixture();
     const pair = fixture.makePair();
     const edge = pending(await pair.open());
     const original = pair.getHandoff();
@@ -417,7 +392,7 @@ describe('delivery through a runtime-owned nested call', () => {
       outcome: 'quiescent', state: { stateId: 'fresh' },
     });
     const current = pair.getHandoff();
-    expect(current).toEqual({ ...edge, delivery: { scopeId: expect.any(String), milestones: [], boundaryIds: [] } });
+    expect(current).toEqual({ ...edge, delivery: { scopeId: expect.any(String), milestones: [] } });
     expect(current.delivery.scopeId).not.toBe(original.delivery.scopeId);
     expect(() => pair.caller.acceptChildDelivery!(current)).toThrow(/conflicting child delivery handoff/i);
     expect(pair.caller.describeDelivery!()).toEqual(accepted);
@@ -425,7 +400,7 @@ describe('delivery through a runtime-owned nested call', () => {
 
   it.each(['live', 'restore', 'adopt'] as const)(
     'uses the current child scope on the same owned edge after %s', async (mode) => {
-      const fixture = await deliveryFixture();
+      const fixture = deliveryFixture();
       const source = fixture.makePair();
       const sourceEdge = pending(await source.open());
       const original = source.getHandoff();
@@ -469,9 +444,8 @@ describe('delivery through a runtime-owned nested call', () => {
         outcome: 'quiescent', state: { stateId: 'fresh' },
       });
       const current = pair.getHandoff();
-      expect(current).toEqual({ ...edge, delivery: { scopeId: expect.any(String), milestones: [], boundaryIds: [] } });
+      expect(current).toEqual({ ...edge, delivery: { scopeId: expect.any(String), milestones: [] } });
       expect(current.delivery.scopeId).not.toBe(original.delivery.scopeId);
-      expect(fixture.boundaryIds()).toEqual(original.delivery.boundaryIds);
       expect(pair.caller.describeDelivery!()).toEqual(before);
       expect(() => pair.caller.acceptChildDelivery!({ ...edge, delivery: original.delivery })).toThrow();
       expect(pair.caller.describeDelivery!()).toEqual(before);

@@ -174,8 +174,10 @@ If a review fix changes a check or its inputs, REVIEW requires a fresh passing
 result before completing. DECIDE runs its own design review.
 
 On the pull request path, PR resolves the merge method before pushing and asks
-you if your instructions conflict with the repository's rules. It publishes the
-exact reviewed revision and opens or reuses the intended pull request. When
+you if your instructions conflict with the repository's rules. Before DEV calls
+PR, its own command requires that the commit at HEAD is the one CODE returned
+as reviewed, and stops with nothing published where it is another. PR publishes
+that commit and opens or reuses the intended pull request. When
 opening a PR for a named issue, it includes `Closes #N` for the target repository or `Closes OWNER/REPO#N` for another repository on the same host.
 PR waits for checks on that head and confirms whether any required check remains
 outstanding when none appear. It diagnoses a failed wait and calls CODE for a
@@ -331,14 +333,19 @@ playbook run --session 4f2c0000-0000-4000-8000-000000009ab1
 Bare `--continue` prefers the newest durable record whose stored working
 directory equals the directory where the command is invoked. If none matches,
 it reports that absence on stderr and selects the globally newest record,
-naming that session and its stored working directory. Use `--session <id>` to
-select one exact session without applying the directory preference. The
+naming that session and its stored working directory. Sessions that cannot be
+continued, such as those an earlier Playbook saved, are passed over, and one line
+on stderr gives their number. Where they are the only sessions of the directory,
+the command stops and says so rather than select another directory's session.
+Use `--session <id>` to
+select one exact session without applying the directory preference, or to see why
+it cannot be continued. The
 uncertainty rules below still apply to whichever record is selected
 ([DR-041](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/041-working-directory-aware-continuation.md)).
 
 A missing headless reply is read verbatim from stdin. Reopening restores the
 Captain recovery journal, engagement stack, nested child boundary,
-stable-player ledger, and absolute working directory without replaying a
+player conversations, and absolute working directory without replaying a
 settled or pending child start. One exclusive writer owns the session, so a
 detached interactive pane child remains the owner until it shuts down; a
 competing front end fails closed instead of forking the history.
@@ -362,9 +369,12 @@ preserves the session selection.
 A concrete model switches it. `fastMode: false` is a literal
 disabled request; omission selects the provider default or inherits the player
 value at a role binding.
-Provider conversations are local hints. Missing hints start fresh from stored
-context; a definite pre-execution rejection permits one fresh attempt.
-Unsupported settings and ambiguous failures do not trigger that fallback
+Provider conversations are local hints. A player step's
+first call begins a new conversation from stored context when no hint is held.
+A later call of the step begins one only when your answer or the retry you select
+starts it. A call whose hint is definitely rejected stops the run, whoever
+started it, and its retry says that it begins a new conversation. Unsupported
+settings and ambiguous failures do not trigger a fresh start
 ([[playbook-cli-22](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-cli.md#playbook-cli-22)],
 [DR-032](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/032-explicit-roles-session-players.md)).
 
@@ -380,7 +390,7 @@ Large values, segment lists and records can span multiple verified parts in
 version-1 envelopes with contiguous writer-assigned sequences and optional
 local roles.
 
-The hydrated manifest remains logical schema 7 and contains token-free recovery.
+The hydrated manifest is logical schema 8 and contains token-free recovery.
 Replay carries immutable configuration and graph records, so history does not
 require installed modules. Provider continuation hints live separately in
 `<session-id>.hints.json` and stay local. Its v2 `jobs` map holds separate
@@ -393,8 +403,8 @@ provider conversations fresh from the saved work.
 Before an upgraded writer saves job-scoped hints, stop every older writer and
 upgrade the CLI, Spex, embedded hosts, and synced devices sharing the store
 together. A matching v1 sidecar preserves only its Captain hint. Unscoped
-legacy player tokens are discarded even for an active job. The saved step,
-clarifications, and effect evidence remain available. A new call without a
+legacy player tokens are discarded even for an active job. The saved step
+and clarifications remain available. A new call without a
 hint starts fresh normally. An already admitted call or durable Captain
 conversation records a continuity reset when its hint is missing.
 
@@ -435,7 +445,9 @@ playbook sessions upgrade [<dir>] [--recursive] [--dry-run] [--with <path>]...
 Without a directory it converts the configured sessions directory. With
 `--recursive` it finds every directory named `sessions` under the given one,
 following no link and skipping `.git`, `node_modules` and `.legacy-sessions`.
-`--dry-run` lists what it would convert. Each session is verified completely,
+`--dry-run` lists what it would convert. For a session an earlier Playbook saved
+that is already in schema 9, the report says that its history can be read and
+that it cannot be continued. Each session is verified completely,
 written in schema 9 under its lease, and switched only when its logical manifest,
 exact replay bytes and replay digest match; the former files then move to
 `.legacy-sessions/<session-id>/` beside the sessions directory, outside sync.
@@ -443,64 +455,105 @@ Sessions already converted, in another format or in use are skipped; a stopped
 run can be run again. Records older than schema 7 and desktop sidecars are not
 converted: migrate them with an earlier Playbook version first.
 
-### Reconciling possible repository effects
+A converted session, like any session an earlier Playbook saved, can be read,
+exported and deleted, but not continued. Finish or give up open work with the
+earlier version before you upgrade.
 
-Git entry works the same when these workflows run directly or as nested calls.
-At the first authorized CODE authoring step or DECIDE synthesis step, Playbook
-initializes Git if no enclosing worktree exists and creates an empty root commit
-if there is no HEAD commit. This uses your configured Git author and committer
-identity and preserves the files and index. Playbook reports that setup
-separately before the player starts. BRANCH, REVIEW, and PR require an existing
-commit. Planning, discussion, and inspection can run in a folder without commits.
-If Git entry fails, Playbook reports the phase and reason and parks at that step
-so it can retry after the prerequisite is restored. [DR-116](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/116-end-to-end-development.md)
+### Working in a folder
 
-For each governed player call, Playbook records a Git baseline before the call
-and a durable receipt afterward. CODE and DECIDE commit arms, and REVIEW's
-Coder commit arm, take the last new commit in the receipt. CODE and DECIDE also accept the existing HEAD when the final text names it. These arms confirm that remaining local work matches the baseline. REVIEW's
-Reviewer calls, DECIDE's proposal calls, every DEV Analyst planning call,
-BRANCH's Coder call, and PR's opening and diagnosis calls require the current
-commit, index, and worktree contents to stay the same. BRANCH takes its base
-revision from the receipt. BRANCH's checks and branch checkout, and PR's check
-waits, fix publication, merge, and local checkout and update, are script steps.
-After an interruption during a fix push or merge, PR checks GitHub before
-retrying the operation.
+`playbook` runs each session in one working directory, which need not be a Git
+repository. It takes no note of changes there and holds no claim on the folder,
+so do not run two sessions in one folder at once. A workflow that needs Git does
+that work in its own steps and says what it lacks. Every command of a workflow
+runs with `sh` from `PATH`; on Windows that is, for example, the one that Git
+for Windows installs. Where that folder no longer exists or `sh` is missing, the
+step fails and says which.
 
-If interruption, missing semantic evidence, concurrent work, or an ambiguous
-repository delta prevents those facts from agreeing, the workflow parks
-without replaying the player. Captain reports whether a change was observed or
-could not be excluded, with the available baseline, after-HEAD, and proven
-commit identity but no repository paths. While parked, ask Captain either to
-retry reconciliation from the retained evidence or to abandon the unresolved
-attempt. Reconciliation may complete the saved evidence or restore an exact
-deferred Boss-question checkpoint, but it starts no replacement player call;
-abandonment disposes the complete engagement without claiming an authored
-workflow outcome. The same restricted recovery survives process restart
-([DR-040](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/040-outcome-authority-effect-reconciliation.md)).
+CODE and DECIDE need a Git repository. In a new, empty folder they make one,
+and in a repository with no commit an empty first commit, which needs your name
+and email in the Git configuration. In a folder that holds files and is in no
+repository they make none and stop before any agent works: if it is the folder
+for the work, run `git init` in it, list in `.gitignore` what Git is to leave
+alone, then choose the retry. Release 22.0.0 made that repository itself.
+REVIEW, BRANCH and PR need a commit at HEAD.
+
+You can start CODE, DECIDE or REVIEW beside your own uncommitted changes. Before
+an agent may commit, the workflow stores in `.git` a copy of every changed or
+untracked file that Git does not ignore, so list large files in `.gitignore`
+first. When the agent is done, a command compares the folder with that copy and
+accepts the work only if all of this holds:
+
+- There is a new commit on top of the earlier one.
+- Each file you had left uncommitted is as you left it, or what is committed of
+  that file has changed.
+- Nothing else is uncommitted.
+
+So a run that stashes, resets, deletes or overwrites your change, and leaves
+what is committed of that file as it was, is refused, and the reason calls the
+file lost and gives the command that brings it back from the copy. A new rule in
+`.gitignore` does not hide such a file from the check. The first refusal sends
+the agent back once to put things right. A later one stops the run with the reason, cut where it is long:
+put the folder right, then choose the retry.
+
+What this does not cover:
+
+- Where the run's commits change what is committed of a file that held your
+  change, the workflow takes them as building on it. Your earlier content stays
+  in the copy: from the top folder of the worktree,
+  `git --literal-pathspecs restore --source=<tree> --worktree -- <file>`, where `<tree>` is the
+  second word that the step's recorded command binds as `before`. Git keeps the
+  copy for two weeks by default.
+- The agent cannot drop or move a file you left uncommitted, even on your
+  request, unless it commits that file. Do that yourself before the run.
+- A built file that lay untracked in the folder, and that the run builds again,
+  is refused as lost in the same way. List such files in `.gitignore` before the
+  run.
+- A file of yours that the agent commits, as `git add --all` commits an
+  untracked one, is not named to you unless the agent's report or the review
+  names it. List in `.gitignore` what must never be committed.
+- What you had staged may come back unstaged; content that only the index held
+  is not kept.
+- While the workflow runs, and while it waits for your answer, leave the folder
+  to it: it takes a change you make there as its own work.
+- A step that is told to change nothing is not checked, with one exception: in
+  REVIEW, an agent that rebuts every finding must leave the folder exactly as it
+  was, files made by its test runs included, or the run stops and names what
+  changed.
+
+REVIEW hands findings to the agent only while HEAD is the commit that was
+reviewed. Where HEAD has moved, it stops before the agent works and names that
+commit.
+
+Every other stop of these workflows also gives its reason in the reply, after
+the mark `runtime-defect`, which here means that the workflow stopped itself.
+The reply to a successful `/code` or `/decide` begins with the commit that was
+reviewed. To see every commit of a run, use `git log`.
 
 ### Preparing a stopped step
 
-Captain automatically tries to prepare and resume a step stopped by an operation in the current turn. You can also supply a missing answer or ask for a repair:
+Captain automatically tries to prepare and resume a step stopped by an operation in the current turn when nothing would be repeated: the step had not started, or its player's reply is saved and the same conversation goes on. A player call that ended without a reply, a lost conversation, a script step and a step Captain performs itself wait for you, because what they already did is not known. Choose the retry, supply a missing answer or ask for a repair:
 
 ```sh
 playbook run --session <id> "Install the missing dependency and continue."
 ```
 
-This also works in the interactive Boss pane. Captain may inspect prerequisites, prepare local tools, put generated files aside, and adjust local ignore settings. It preserves user work and the task's scope. It cannot do the remaining specialist work, change saved session data, invent a result, or skip a step.
+This also works in the interactive Boss pane. Captain may inspect prerequisites, prepare local tools and put generated files aside. It preserves user work and the task's scope. It cannot do the remaining specialist work, change saved session data, invent a result, or skip a step.
 
-The runtime checks the continuation. It retries the interrupted step, keeps earlier commits, and uses saved output when only its assessment was interrupted. If a read-only check left unwanted files, retry requires restoring its original files and HEAD; the original failure stays recorded. A waiting player's repository checkpoint must remain intact.
+When a retry has to begin a new conversation, its label says so: `Retry in a new conversation with the step's whole instruction: …`. The player then receives the whole instruction again. When a question is waiting instead, Captain's reply says that your answer begins one.
 
-Captain asks Boss for a real missing decision, uncertain permission, or a missing or contradictory playbook transition. Repository checks alone cannot prove that publishing or another outside action is safe to repeat; Captain must check that separately.
+The runtime checks the continuation. It retries the interrupted step and uses saved output when only its assessment was interrupted. The original failure stays recorded.
 
-Preparation allows at most two automatic attempts, each following a stop produced by work in this turn. Resuming saved work or refusing new text does not start preparation. Each preparation has a 150-second deadline. When a turn with recorded progress throws and its calls drain safely, the latest stopped step is saved and accepts a new instruction; the interactive pane stays open. Before every player, script or preparation step, the runner saves its position; it saves the result before advancing. After process loss, Retry only restores and reports. Boss chooses what happens next. Custom hosts must provide cancellation before preparation is available.
+Captain asks Boss for a real missing decision, uncertain permission, or a missing or contradictory playbook transition. Files alone cannot prove that publishing or another outside action is safe to repeat; Captain must check that separately.
+
+Preparation allows at most two automatic attempts, each following a stop produced by work in this turn. Resuming saved work or refusing new text does not start preparation. Each preparation has a 150-second deadline. When a turn with recorded progress throws and its calls drain safely, the latest stopped step is saved and accepts a new instruction; the interactive pane stays open. Before every player, script or preparation step, the runner saves its position; it saves a player's reply before judging it, and the result before advancing. After process loss, Retry only restores and reports. Boss chooses what happens next. Custom hosts must provide cancellation before preparation is available.
 
 Custom runtimes can provide the same recovery offer: step prompt, optional preparation conditions and evidence, and a continuation they will validate. Captain needs no list of repair tools or error strings. Failed checkpoints without an invocation position have no step retry; restarting the whole playbook could repeat completed work.
 
-Captain may answer a player from the original task when it already answers the question. It reports what it reused, respects later Boss instructions and never sends that original answer twice automatically.
+Captain may answer a player from the original task when it already answers the question and the player's conversation is still held. It reports what it reused, respects later Boss instructions and never sends that original answer twice automatically.
 
 If a process loses the exact stopping point, retry settles the attempt in chat without repeating player work. Files and recorded evidence remain; unrelated saved workflows remain available. This also works when the attempt began from chat or used a custom runtime.
 
-Stop and upgrade all applications sharing a session store, including Spex and the CLI, before running this version. Every saved shell snapshot now carries `reportedEvidence`. Hosts through 20.0.0 reject that field as unknown and cannot reopen those snapshots. This version still reads the older `presentedEffectPrefix` when `reportedEvidence` is absent.
+Stop and upgrade all applications sharing a session store, including Spex and the CLI, before running this version. A session saved by an earlier version can be read, exported and deleted, but not continued.
 
 ### Recovering an uncertain turn
 
@@ -515,10 +568,10 @@ playbook run --session 4f2c0000-0000-4000-8000-000000009ab1 --discard-uncertain
 ```
 
 Retry reads no input and restores the recorded attempt only to report it. It runs no model work. Later turns use the current compatible configuration. A completed step can use its saved result without running again. Before repeating an unfinished step, Boss must confirm that the old worker has stopped and check any outside actions; unchanged files do not prove nothing happened. A runtime that cannot save its position returns to Captain with the work preserved. Discard
-reads no input and runs no model: it restores the exact prior settled boundary,
-or deletes a never-settled fresh session, while abandoning the attempted work.
+reads no input and runs no model: it restores the exact prior settled boundary
+and abandons the attempt.
 An interrupted interactive turn that could not save a normal pause uses the same uncertain record and these headless recovery commands. Discard preserves the attempt's replay history and
-refuses if the effect ledger has advanced beyond the prior checkpoint or any step was recorded. It does not undo files or commits. Captain never selects discard automatically.
+refuses if any step was recorded. It does not undo changes to files. Captain never selects discard automatically.
 
 The CLI no longer imports sessions from the former
 `${XDG_STATE_HOME:-$HOME/.local/state}/playbook/sessions` default; those files

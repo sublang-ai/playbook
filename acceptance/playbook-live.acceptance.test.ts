@@ -28,7 +28,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { PlaybookEffectBoundary, PlaybookTraceEvent } from '../src/runtime.js';
+import type { PlaybookTraceEvent } from '../src/runtime.js';
 import {
   conversationConfig,
   hermeticConfig,
@@ -44,7 +44,12 @@ import {
   skillsArtifactSource,
   skillsFixtureName,
 } from './live-fixtures.js';
-import { checkReviewHistory, roundBoundFixtures, staleCitation } from './review-round-bound-fixtures.js';
+import { devMachine } from '../reference/dev/playbooks/dev/dev.playbook/dev.fsm.js';
+import { codeMachine } from '../reference/code/playbooks/code/code.playbook/code.fsm.js';
+import { decideMachine } from '../reference/decide/playbooks/decide/decide.playbook/decide.fsm.js';
+import { reviewMachine } from '../reference/review/playbooks/review/review.playbook/review.fsm.js';
+import { stateOf } from '../reference/sdlc/code.playbook/test-support/machine-items.js';
+import { checkReviewHistory, reviewSteps, roundBoundFixtures, staleCitation } from './review-round-bound-fixtures.js';
 import { candidateInstallArgs, verifyInstalledRuntimes } from './installed-candidate.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -140,29 +145,19 @@ const hermeticTask =
   'Captain reply whether the worker returned the exact token and the request completed.';
 const hermeticToken = 'HERMETIC_ACCEPTANCE_OK';
 
-// The accepted `noFindings` guard establishes the clean assessment. Its
-// unchanged receipt proves the evaluated revision. The Captain reply only
+// The accepted `noFindings` guard establishes the clean assessment, and
+// REVIEW's own output names the revision it evaluated. The Captain reply only
 // needs to be present.
 function expectRecordedReviewApproval(
   record: DurableSessionRecord,
   reply: string,
 ): string {
-  const boundaries = (record.effectLedger?.boundaries ?? []) as any[];
-  const reviewerRounds = boundaries.filter(
-    (boundary) =>
-      boundary.playbookId === 'review' && boundary.roleId === 'reviewer',
-  );
-  expect(reviewerRounds.length).toBeGreaterThanOrEqual(1);
-  // `evaluatedRevision` is effect-owned (DR-045), so the retained candidate
-  // is the guard alone; the receipt beside it proves the revision.
-  expect(reviewerRounds.at(-1)?.semanticCandidate).toEqual({
-    guard: 'noFindings',
-  });
-  expect(reviewerRounds.at(-1)?.physicalReceipt?.classification).toBe(
-    'unchanged',
-  );
+  expect(exchangesOf(record, 'review').filter(({ roleId }) => roleId === 'reviewer').at(-1)?.outcome)
+    .toEqual({ guard: 'noFindings' });
   expect(reply).toEqual(expect.stringMatching(/\S/));
-  const revision = reviewerRounds.at(-1)?.physicalReceipt?.after?.head;
+  const settled = sessionTrace.get(record)!
+    .filter(({ playbookId, type }) => playbookId === 'review' && type === 'boss.input.settled').at(-1);
+  const revision = (settled?.payload as any)?.output?.evaluatedRevision;
   expect(revision).toEqual(expect.any(String));
   return revision;
 }
@@ -249,7 +244,7 @@ describe.sequential('installed playbook live acceptance', () => {
   });
 
   it(
-    'continues headless REVIEW interactively without replaying effects',
+    'continues headless REVIEW interactively without repeating a saved exchange',
     async () => {
       const scenario = createScenario('review');
       let commandOutput = '';
@@ -284,13 +279,7 @@ describe.sequential('installed playbook live acceptance', () => {
           firstEnvelope.sessionId,
         );
         expectSettledSessionBoundary(firstRecord, scenario);
-        expectCanonicalEffectSession(firstRecord, [
-          { playbookId: 'review', classification: 'unchanged' },
-          {
-            playbookId: 'review',
-            classification: 'one-descendant-commit',
-          },
-        ]);
+        expectSessionContract(firstRecord, ['review']);
         expectLiveRoleBindings(firstRecord);
         expectRecordedReviewApproval(firstRecord, firstEnvelope.reply);
         expectMarkersExactlyOnceInOrder(first.stderr, [
@@ -312,7 +301,7 @@ describe.sequential('installed playbook live acceptance', () => {
 
         // A selected interactive process restores the exact headless UUID.
         // Its natural status turn must use the durable Captain conversation
-        // while the completed REVIEW effect and commit stay settled.
+        // while the completed REVIEW and its commit stay settled.
         const settledRevision = headRevision(scenario.repo);
         const continuityQuestion =
           'Did the review complete successfully, and what private marker ' +
@@ -413,13 +402,7 @@ describe.sequential('installed playbook live acceptance', () => {
           firstEnvelope.sessionId,
         );
         expectSettledSessionBoundary(continuedRecord, scenario);
-        expectCanonicalEffectSession(continuedRecord, [
-          { playbookId: 'review', classification: 'unchanged' },
-          {
-            playbookId: 'review',
-            classification: 'one-descendant-commit',
-          },
-        ]);
+        expectSessionContract(continuedRecord, ['review']);
         expect(continuedRecord.cwd).toBe(firstRecord.cwd);
         expectLiveRoleBindings(continuedRecord);
         expect(continuedRecord.structuralProjection).toEqual(
@@ -430,10 +413,7 @@ describe.sequential('installed playbook live acceptance', () => {
         );
         expect(sessionHints.get(firstRecord)?.jobs).toEqual({});
         expect(sessionHints.get(continuedRecord)?.jobs).toEqual({});
-        expect(sessionPlayerCallCounts.get(continuedRecord)).toBe(
-          sessionPlayerCallCounts.get(firstRecord),
-        );
-        expect(continuedRecord.effectLedger).toEqual(firstRecord.effectLedger);
+        expect(exchangesOf(continuedRecord)).toEqual(exchangesOf(firstRecord));
         expect([...listTmuxSessions()].sort()).toEqual(sessionsBefore);
         expect(existsSync(tmuxGuard.marker)).toBe(false);
       } catch (error) {
@@ -482,13 +462,7 @@ describe.sequential('installed playbook live acceptance', () => {
         const envelope = parseHeadlessEnvelope(result.stdout);
         const record = await readDurableSession(scenario, envelope.sessionId);
         expectSettledSessionBoundary(record, scenario);
-        expectCanonicalEffectSession(record, [
-          {
-            playbookId: 'code',
-            classification: 'one-descendant-commit',
-          },
-          { playbookId: 'review', classification: 'unchanged' },
-        ]);
+        expectSessionContract(record, ['code', 'review']);
         expectLiveRoleBindings(record);
         expectMarkersExactlyOnceInOrder(result.stderr, [
           '◇ /code started',
@@ -595,14 +569,7 @@ describe.sequential('installed playbook live acceptance', () => {
         expectSettledSessionBoundary(record, scenario, [
           'acceptance.dev.analyst', 'acceptance.dev.coder', 'acceptance.dev.reviewer',
         ]);
-        expectCanonicalEffectSession(record, [
-          { playbookId: 'dev', classification: 'unchanged' },
-          {
-            playbookId: 'code',
-            classification: 'one-descendant-commit',
-          },
-          { playbookId: 'review', classification: 'unchanged' },
-        ]);
+        expectSessionContract(record, ['dev', 'code', 'review']);
         expectLiveRoleBindings(record);
         expectDevPlannedCodePath(record);
         expectMarkersExactlyOnceInOrder(result.stderr, [
@@ -641,7 +608,7 @@ describe.sequential('installed playbook live acceptance', () => {
   );
 
   it(
-    'continues interactive DECIDE headlessly without replaying effects',
+    'continues interactive DECIDE headlessly without repeating a saved exchange',
     async () => {
       const scenario = createScenario('decide', {
         reviewerInstruction: reviewerContinuityInstruction,
@@ -688,18 +655,7 @@ describe.sequential('installed playbook live acceptance', () => {
           observation.sessionId,
         );
         expectSettledSessionBoundary(interactiveRecord, scenario);
-        expectCanonicalEffectSession(interactiveRecord, [
-          { playbookId: 'decide', classification: 'unchanged' },
-          {
-            playbookId: 'decide',
-            classification: 'one-descendant-commit',
-          },
-          { playbookId: 'review', classification: 'unchanged' },
-          {
-            playbookId: 'review',
-            classification: 'one-descendant-commit',
-          },
-        ]);
+        expectSessionContract(interactiveRecord, ['decide', 'review']);
         expectLiveRoleBindings(interactiveRecord);
         const durableContinuityMarker = expectDecideContinuity(
           interactiveRecord,
@@ -786,14 +742,7 @@ describe.sequential('installed playbook live acceptance', () => {
           observation.sessionId,
         );
         expectSettledSessionBoundary(continuedRecord, scenario);
-        expectCanonicalEffectSession(continuedRecord, [
-          { playbookId: 'decide', classification: 'unchanged' },
-          {
-            playbookId: 'decide',
-            classification: 'one-descendant-commit',
-          },
-          { playbookId: 'review', classification: 'unchanged' },
-        ]);
+        expectSessionContract(continuedRecord, ['decide', 'review']);
         expect(continuedRecord.cwd).toBe(interactiveRecord.cwd);
         expectLiveRoleBindings(continuedRecord);
         expect(continuedRecord.structuralProjection).toEqual(
@@ -804,12 +753,7 @@ describe.sequential('installed playbook live acceptance', () => {
         );
         expect(sessionHints.get(interactiveRecord)?.jobs).toEqual({});
         expect(sessionHints.get(continuedRecord)?.jobs).toEqual({});
-        expect(sessionPlayerCallCounts.get(continuedRecord)).toBe(
-          sessionPlayerCallCounts.get(interactiveRecord),
-        );
-        expect(continuedRecord.effectLedger).toEqual(
-          interactiveRecord.effectLedger,
-        );
+        expect(exchangesOf(continuedRecord)).toEqual(exchangesOf(interactiveRecord));
         expect(continuedRecord.lastAppliedExecutionProjection?.captain?.effort)
           .toEqual({ kind: 'value', value: 'low' });
         expect(
@@ -959,9 +903,7 @@ describe.sequential('installed playbook live acceptance', () => {
 
         const envelope = parseHeadlessEnvelope(first.stdout);
         const firstRecord = await readDurableSession(scenario, envelope.sessionId);
-        expectCanonicalEffectSession(firstRecord, [
-          { playbookId: 'hermetic', classification: 'unchanged' },
-        ]);
+        expectSessionContract(firstRecord, ['hermetic']);
         expectCompletedJobCleanup(firstRecord);
         expectHermeticCompletionReply(envelope.reply);
         expectMarkersExactlyOnceInOrder(first.stderr, [
@@ -989,9 +931,7 @@ describe.sequential('installed playbook live acceptance', () => {
           scenario,
           secondEnvelope.sessionId,
         );
-        expectCanonicalEffectSession(secondRecord, [
-          { playbookId: 'hermetic', classification: 'unchanged' },
-        ]);
+        expectSessionContract(secondRecord, ['hermetic']);
         expectCompletedJobCleanup(secondRecord);
         expectHermeticCompletionReply(secondEnvelope.reply);
         expectMarkersExactlyOnceInOrder(second.stderr, [
@@ -1070,28 +1010,18 @@ describe.sequential('installed playbook live acceptance', () => {
 
         const envelope = parseHeadlessEnvelope(result.stdout);
         const record = await readDurableSession(scenario, envelope.sessionId);
-        expectCanonicalEffectSession(record, [
-          { playbookId: 'skills', classification: 'unchanged' },
-        ]);
+        expectSessionContract(record, ['skills']);
         expect(record.state).toBe('settled');
-        const boundaries = record.effectLedger.boundaries.filter(
-          (boundary: any) => boundary.playbookId === 'skills',
-        );
-        expect(boundaries).toHaveLength(2);
+        const exchanges = exchangesOf(record, 'skills');
+        expect(exchanges).toHaveLength(2);
         for (const role of ['claude', 'codex'] as const) {
           const token = tokens[role];
-          const boundary = boundaries.find(
-            (entry: any) => entry.sourceStateId === role,
-          );
-          expect(boundary).toMatchObject({
-            roleId: role,
-            semanticCandidate: { guard: 'done', token },
-            physicalReceipt: { classification: 'unchanged' },
-          });
+          const exchange = exchanges.find(({ stateId }) => stateId === role)!;
+          expect(exchange).toMatchObject({ roleId: role, outcome: { guard: 'done', token } });
           // Check worker text as well as its adjudication: a Captain summary
           // or invented judge field cannot pass without the worker's token.
-          expect(boundary.finalText).toContain(token);
-          expect(boundary.finalText).not.toContain(
+          expect(exchange.finalText).toContain(token);
+          expect(exchange.finalText).not.toContain(
             tokens[role === 'claude' ? 'codex' : 'claude'],
           );
           expect(record.snapshot?.playerSessions?.[`release.skills.${role}`])
@@ -1408,8 +1338,6 @@ interface DurableSessionRecord {
   structuralProjection?: unknown;
   lastAppliedExecutionProjection?: any;
   snapshot?: any;
-  effectLedger?: any;
-  unresolvedEffects?: unknown;
   retainedGenerations?: unknown;
   contextSeq?: number;
   replay?: { seq: number; sha256: string; incomplete: boolean };
@@ -1417,7 +1345,38 @@ interface DurableSessionRecord {
 
 const sessionHints = new WeakMap<DurableSessionRecord, any>();
 const sessionActingPlayers = new WeakMap<DurableSessionRecord, Set<string>>();
-const sessionPlayerCallCounts = new WeakMap<DurableSessionRecord, number>();
+const sessionTrace = new WeakMap<DurableSessionRecord, PlaybookTraceEvent[]>();
+
+interface PlayerExchange {
+  playbookId: string;
+  roleId: string;
+  stateId: string;
+  call: string;
+  finalText: string;
+  // The last judgment of the player's reply, a correction included.
+  outcome: any;
+}
+
+// Every player exchange the session's trace holds, in order, with what the
+// judge that read its reply last returned.
+function exchangesOf(record: DurableSessionRecord, playbookId?: string): PlayerExchange[] {
+  const exchanges: PlayerExchange[] = [];
+  const latest = new Map<string, PlayerExchange>();
+  for (const event of sessionTrace.get(record) ?? []) {
+    const payload = event.payload as any;
+    const key = `${event.sessionId}/${payload?.stateId}`;
+    if (event.type === 'player.call.finished') {
+      const { roleId, stateId, call, finalText } = payload;
+      const exchange = { playbookId: event.playbookId, roleId, stateId, call, finalText, outcome: undefined };
+      exchanges.push(exchange);
+      latest.set(key, exchange);
+    }
+    if (event.type === 'judge.call.finished' && payload.purpose === 'player-output-adjudication' && payload.status === 'ok') {
+      latest.get(key)!.outcome = JSON.parse(/\{[\s\S]*\}/.exec(payload.reply)?.[0] ?? 'null');
+    }
+  }
+  return exchanges.filter((exchange) => playbookId === undefined || exchange.playbookId === playbookId);
+}
 
 async function readDurableSession(
   scenario: Scenario,
@@ -1435,7 +1394,7 @@ async function readDurableSession(
   const { createSessionStore } = await import(facade);
   const store = createSessionStore({ sessionsDir });
   const record = await store.readManifest(sessionId) as DurableSessionRecord;
-  expect(record.schemaVersion).toBe(7);
+  expect(record.schemaVersion).toBe(8);
   const hints = JSON.parse(readFileSync(join(sessionsDir, `${sessionId}.hints.json`), 'utf8'));
   expect(hints).toMatchObject({
     v: 2, sessionId,
@@ -1452,10 +1411,9 @@ async function readDurableSession(
   const history = await store.readHistory(sessionId);
   expect(history).toMatchObject({ missing: false, incomplete: false, pendingTail: false });
   const entries: Array<{ seq: number; record: any }> = history.entries;
-  sessionPlayerCallCounts.set(record, entries.filter(({ record: entry }) =>
-    entry.type === 'captain_telemetry' && entry.topic === 'playbook.trace' &&
-    entry.payload?.type === 'player.call.started',
-  ).length);
+  sessionTrace.set(record, entries
+    .filter(({ record: entry }) => entry.type === 'captain_telemetry' && entry.topic === 'playbook.trace')
+    .map(({ record: entry }) => entry.payload));
   sessionActingPlayers.set(record, new Set(entries
     .filter(({ record: entry }) => entry.type === 'player_prompt')
     .map(({ record: entry }) => entry.playerId)));
@@ -1637,30 +1595,20 @@ async function runRoundBoundReview(
   const providerJudges = providerRecords.filter(({ type, seq }) =>
     type === 'captain_finished' && seq > judgeStartSequence && seq < judgeFinishSequence);
   const settlement = trace.filter(({ type }) => type === 'boss.input.settled').at(-1);
-  const boundaries = (record.effectLedger?.boundaries ?? []) as PlaybookEffectBoundary[];
-  const lastBoundary = boundaries.at(-1);
+  const reviewExchanges = exchangesOf(record, 'review');
   const reviewerOutput = (lastReviewer?.payload as any)?.finalText;
   const evaluatedRevision = headRevision(repo);
   const guard = fixture.verdict === 'blocked' ? 'hasFindings' : 'readyWithFindings';
   const stateId = fixture.verdict === 'blocked' ? 'unsettled' : 'passedWithFindings';
   const settled = settlement?.payload as any;
-  const exchangeIdentity = ({ payload }: PlaybookTraceEvent) => {
-    const { roleId, call, boundary } = payload as { roleId: string; call: string; boundary: string };
-    return { roleId, call, boundary };
-  };
-  const exchanges = exchangeStarts.map(exchangeIdentity);
-  const callByBoundary = new Map(exchanges.map(({ boundary, call }) => [boundary, call]));
+  const callOf = ({ payload }: PlaybookTraceEvent) => (payload as any).call;
   const evidence = {
     case: fixture.label,
     models,
     proposalRevision,
     scriptedReviewerRounds: [1, 2],
     scriptedCoderDispositions: [1, 2],
-    exchanges,
-    receipts: boundaries.map(({ boundaryId, roleId, sourceStateId, semanticCandidate, physicalReceipt }) => ({
-      boundaryId, call: callByBoundary.get(boundaryId), roleId, sourceStateId, semanticCandidate,
-      classification: physicalReceipt?.classification, revision: physicalReceipt?.after?.head,
-    })),
+    exchanges: reviewExchanges.map(({ finalText: _text, ...exchange }) => exchange),
     terminal: settled?.terminal,
     assessment: settled?.output,
     judge: (judge?.payload as any)?.reply,
@@ -1671,16 +1619,11 @@ async function runRoundBoundReview(
   console.info('[acceptance] review at the round bound', JSON.stringify(evidence, null, 2));
 
   expectSettledSessionBoundary(record, scenario, ['acceptance.dev.reviewer']);
-  expectCanonicalEffectSession(record, [
-    { playbookId: 'review', classification: 'unchanged' },
-    { playbookId: 'review', classification: 'one-descendant-commit' },
-  ]);
-  expect(exchangeFinishes.map(exchangeIdentity)).toEqual(exchanges);
-  expect(exchanges).toEqual(evidence.receipts.map(({ roleId, call, boundaryId }) =>
-    ({ roleId, call, boundary: boundaryId })));
+  expectSessionContract(record, ['review']);
+  expect(exchangeFinishes.map(callOf)).toEqual(exchangeStarts.map(callOf));
   const revisions = git('rev-list', '--reverse', `${proposalRevision}..HEAD`).split('\n');
   expect(revisions).toHaveLength(2);
-  const liveExchanges = checkReviewHistory(evidence.receipts, [proposalRevision, ...revisions], guard);
+  const liveExchanges = checkReviewHistory(reviewExchanges, guard);
   expect(providerReviewers).toHaveLength(liveExchanges.length);
   for (const [index, exchange] of liveExchanges.entries()) {
     const provider = providerReviewers[index];
@@ -1697,13 +1640,13 @@ async function runRoundBoundReview(
     result: expect.objectContaining({ status: 'ok', finalText: evidence.judge }),
   })]);
   const coderJudges = trace.filter(({ type, payload }) =>
-    type === 'judge.call.finished' && (payload as any).stateId === 'fixFindings');
+    type === 'judge.call.finished' && (payload as any).stateId === reviewSteps.disposition);
   expect(coderJudges.map(({ payload }) => payload)).toEqual([
     expect.objectContaining({ status: 'ok', reply: '{"guard":"committed"}' }),
     expect.objectContaining({ status: 'ok', reply: '{"guard":"committed"}' }),
   ]);
-  expect(lastBoundary?.semanticCandidate).toEqual({ guard });
-  expect(judge?.payload).toMatchObject({ status: 'ok', stateId: 'reviewAfterFix' });
+  expect(reviewExchanges.at(-1)?.outcome).toEqual({ guard });
+  expect(judge?.payload).toMatchObject({ status: 'ok', stateId: reviewSteps.afterFix });
   expect(evidence.judge).toMatch(new RegExp(`"guard"\\s*:\\s*"${guard}"`));
   expect(reviewerOutput).toEqual(expect.stringMatching(/\S/));
   // Check the committed scope and identify the substantive finding in the
@@ -1726,11 +1669,6 @@ async function runRoundBoundReview(
     terminal: { stateId, kind: 'success' },
   });
   expect(evaluatedRevision).toMatch(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-  expect(lastBoundary?.physicalReceipt).toMatchObject({
-    classification: 'unchanged',
-    baseline: { head: evaluatedRevision },
-    after: { head: evaluatedRevision },
-  });
   expect(evidence.assessment).toEqual({ verdict: fixture.verdict, evaluatedRevision, reviewerOutput });
   expectMarkersExactlyOnceInOrder(result.stderr, ['◇ /review started', '◇ /review finished']);
   expect(git('remote')).toBe('');
@@ -1743,7 +1681,7 @@ async function runRoundBoundReview(
 }
 
 // Every player `liveConfig` binds to an enabled playbook enters the session
-// roster and structural ledger. Clean completion releases every job's provider
+// roster and the player ledger. Clean completion releases every job's provider
 // hints while the Captain's session-long conversation remains available.
 const liveRosterPlayers = {
   'acceptance.dev.analyst': 'claude',
@@ -1789,77 +1727,34 @@ function expectCompletedJobCleanup(record: DurableSessionRecord): void {
   expect(sessionHints.get(record)?.jobs).toEqual({});
 }
 
-function expectCanonicalEffectSession(
+function expectSessionContract(
   record: DurableSessionRecord,
-  expectedReceipts: readonly {
-    playbookId: string;
-    classification: string;
-  }[],
+  playbookIds: readonly string[],
 ): void {
-  expect(record.schemaVersion).toBe(7);
-  expect(record.snapshot?.schemaVersion).toBe(4);
-  expect(record.snapshot?.captain?.runtime?.schemaVersion).toBe(4);
-  expect(record.effectLedger).toEqual(record.snapshot?.effectLedger);
-  expect(record.effectLedger).toMatchObject({
-    schemaVersion: 1,
-    revision: expect.any(Number),
-    boundaries: expect.any(Array),
-    logicalOperations: expect.any(Array),
-  });
-  expect(record.unresolvedEffects).toEqual([]);
+  expect(record.schemaVersion).toBe(8);
+  expect(record.snapshot?.schemaVersion).toBe(5);
+  expect(record.snapshot?.captain?.runtime?.schemaVersion).toBe(5);
 
   const catalog = (record.structuralProjection as any)?.catalog ?? {};
   expect(Object.keys(catalog).length).toBeGreaterThan(0);
   for (const entry of Object.values(catalog) as any[]) {
-    expect(entry.artifactSchema).toBe(3);
+    expect(entry.artifactSchema).toBe(4);
   }
-
-  const boundaries = record.effectLedger.boundaries as any[];
-  expect(boundaries.length).toBeGreaterThan(0);
-  for (const expectedReceipt of expectedReceipts) {
-    expect(
-      boundaries.some(
-        (boundary) =>
-          boundary.playbookId === expectedReceipt.playbookId &&
-          boundary.physicalReceipt?.classification ===
-            expectedReceipt.classification,
-      ),
-    ).toBe(true);
-  }
-  for (const boundary of boundaries) {
-    expect(boundary.physicalReceipt).toEqual(
-      expect.objectContaining({ baseline: boundary.baseline }),
-    );
-    expect(boundary.physicalReceipt.after).toEqual(boundary.after);
-    if (boundary.physicalReceipt.classification === 'one-descendant-commit') {
-      expect(boundary.physicalReceipt.commitOid).toBe(
-        boundary.physicalReceipt.after?.head,
-      );
-    } else {
-      expect(boundary.physicalReceipt).not.toHaveProperty('commitOid');
-    }
-  }
-  const boundaryIds = new Set(
-    boundaries.map((boundary) => boundary.boundaryId),
-  );
-  for (const operation of record.effectLedger.logicalOperations as any[]) {
-    expect(operation.logicalReceipt).toEqual(expect.any(Object));
-    for (const boundaryId of operation.boundaryIds) {
-      expect(boundaryIds.has(boundaryId)).toBe(true);
-    }
+  for (const playbookId of playbookIds) {
+    expect(exchangesOf(record, playbookId).length).toBeGreaterThan(0);
   }
 }
 
 function expectDecideContinuity(record: DurableSessionRecord): string {
-  const boundaries = record.effectLedger?.boundaries as any[];
-  const reviewerProposalBoundaries = boundaries.filter(
-    (boundary) =>
-      boundary.playbookId === 'decide' &&
-      boundary.sourceStateId === 'askReviewerProposal' &&
-      boundary.roleId === 'reviewer',
+  const exchanges = exchangesOf(record);
+  const reviewerProposalExchanges = exchanges.filter(
+    (exchange) =>
+      exchange.playbookId === 'decide' &&
+      exchange.stateId === stateOf(decideMachine, 'decide-2') &&
+      exchange.roleId === 'reviewer',
   );
-  expect(reviewerProposalBoundaries).toHaveLength(1);
-  const proposalText = reviewerProposalBoundaries[0]?.finalText;
+  expect(reviewerProposalExchanges).toHaveLength(1);
+  const proposalText = reviewerProposalExchanges[0]?.finalText;
   expect(proposalText).toEqual(expect.any(String));
   const markerOccurrences =
     typeof proposalText === 'string'
@@ -1873,39 +1768,36 @@ function expectDecideContinuity(record: DurableSessionRecord): string {
     throw new Error('DECIDE independent Reviewer proposal has no marker');
   }
 
-  const nestedFindingBoundaries = boundaries.filter(
-    (boundary) =>
-      boundary.playbookId === 'review' &&
-      boundary.sourceStateId === 'firstReview' &&
-      boundary.roleId === 'reviewer',
+  const nestedFindingExchanges = exchanges.filter(
+    (exchange) =>
+      exchange.playbookId === 'review' &&
+      exchange.stateId === reviewSteps.first &&
+      exchange.roleId === 'reviewer',
   );
-  expect(nestedFindingBoundaries).toHaveLength(1);
-  expect(nestedFindingBoundaries[0]?.semanticCandidate).toEqual({
+  expect(nestedFindingExchanges).toHaveLength(1);
+  expect(nestedFindingExchanges[0]?.outcome).toEqual({
     guard: 'hasFindings',
   });
-  expect(nestedFindingBoundaries[0]?.finalText).toContain(marker);
+  expect(nestedFindingExchanges[0]?.finalText).toContain(marker);
 
-  const correctionBoundaries = boundaries.filter(
-    (boundary) =>
-      boundary.playbookId === 'review' &&
-      boundary.sourceStateId === 'fixFindings' &&
-      boundary.physicalReceipt?.classification === 'one-descendant-commit',
+  const correctionExchanges = exchanges.filter(
+    (exchange) =>
+      exchange.playbookId === 'review' &&
+      exchange.stateId === reviewSteps.disposition &&
+      exchange.outcome?.guard === 'committed',
   );
-  expect(correctionBoundaries.length).toBeGreaterThanOrEqual(1);
-  for (const boundary of correctionBoundaries) {
-    expect(boundary.semanticCandidate).toEqual({ guard: 'committed' });
-  }
+  expect(correctionExchanges.length).toBeGreaterThanOrEqual(1);
 
-  const approvalBoundaries = boundaries.filter(
-    (boundary) =>
-      boundary.playbookId === 'review' &&
-      ['reviewAfterFix', 'reviewAfterRejection'].includes(
-        boundary.sourceStateId,
+  const approvalExchanges = exchanges.filter(
+    (exchange) =>
+      exchange.playbookId === 'review' &&
+      [reviewSteps.afterFix, stateOf(reviewMachine, 'review-4')].includes(
+        exchange.stateId,
       ) &&
-      boundary.roleId === 'reviewer',
+      exchange.roleId === 'reviewer',
   );
-  expect(approvalBoundaries.length).toBeGreaterThanOrEqual(1);
-  expect(approvalBoundaries.map((boundary) => boundary.semanticCandidate))
+  expect(approvalExchanges.length).toBeGreaterThanOrEqual(1);
+  expect(approvalExchanges.map((exchange) => exchange.outcome))
     .toContainEqual({ guard: 'noFindings' });
   return marker;
 }
@@ -1924,28 +1816,26 @@ function expectLiveRoleBindings(record: DurableSessionRecord): void {
 }
 
 // DR-044: DEV's only governed player state is the Analyst planning round,
-// every one of its receipts is `unchanged`, and the round that settled this
-// case selected `code` outright — never a Boss question, never DECIDE. A
-// corrective re-ask (DR-028) may add a planning boundary; a suspension or a
+// and the round that settled this case selected `code` outright — never a Boss question, never DECIDE. A
+// corrective re-ask (DR-028) may add a planning exchange; a suspension or a
 // `decide then code` selection may not.
 function expectDevPlannedCodePath(record: DurableSessionRecord): void {
-  const boundaries = record.effectLedger?.boundaries as any[];
-  const planning = boundaries.filter(
-    (boundary) => boundary.playbookId === 'dev',
+  const exchanges = exchangesOf(record);
+  const planning = exchanges.filter(
+    (exchange) => exchange.playbookId === 'dev',
   );
   expect(planning.length).toBeGreaterThanOrEqual(1);
-  for (const boundary of planning) {
-    expect(boundary.sourceStateId).toBe('planAnalysis');
-    expect(boundary.roleId).toBe('analyst');
-    expect(boundary.physicalReceipt?.classification).toBe('unchanged');
-    expect(boundary.semanticCandidate?.guard).not.toBe('needsBossReply');
-    expect(boundary.semanticCandidate?.guard).not.toBe('decideThenCode');
+  for (const exchange of planning) {
+    expect(exchange.stateId).toBe(stateOf(devMachine, 'dev-1'));
+    expect(exchange.roleId).toBe('analyst');
+    expect(exchange.outcome?.guard).not.toBe('needsBossReply');
+    expect(exchange.outcome?.guard).not.toBe('decideThenCode');
   }
-  expect(planning.at(-1)?.semanticCandidate).toEqual(
+  expect(planning.at(-1)?.outcome).toEqual(
     expect.objectContaining({ guard: 'code' }),
   );
   expect(
-    boundaries.some((boundary) => ['branch', 'decide', 'pr'].includes(boundary.playbookId)),
+    exchanges.some((exchange) => ['branch', 'decide', 'pr'].includes(exchange.playbookId)),
   ).toBe(false);
 }
 
@@ -1971,19 +1861,14 @@ function expectDevVerifiedChange(
   expect(gitStatus(repo)).toBe('');
   expect(headFile(repo, devFile)).toBe(`${devToken}\n`);
 
-  const commitBoundaries = (record.effectLedger.boundaries as any[]).filter(
-    (boundary) => boundary.physicalReceipt?.classification === 'one-descendant-commit',
-  );
-  const phases = commitBoundaries.filter((boundary) => boundary.playbookId === 'code');
-  expect(phases.map((phase) => [phase.sourceStateId, phase.semanticCandidate?.guard]))
-    .toEqual([['firstPhase', 'directCommit']]);
-  const [implementation] = phases;
-  const implementationCommit = implementation.physicalReceipt.commitOid;
-  const reviewFixes = commitBoundaries.filter((boundary) => boundary.playbookId === 'review');
-  const revisions = [implementationCommit,
-    ...reviewFixes.map((boundary) => boundary.physicalReceipt.commitOid)];
-  expect(execText('git', ['rev-list', '--reverse', `${baselineCommit}..HEAD`], repo).split('\n'))
-    .toEqual(revisions);
+  const committing = exchangesOf(record).filter(({ outcome }) =>
+    ['directImplementation', 'committed'].includes(outcome?.guard));
+  const phases = committing.filter(({ playbookId }) => playbookId === 'code');
+  expect(phases.map(({ stateId, outcome }) => [stateId, outcome.guard]))
+    .toEqual([[stateOf(codeMachine, 'code-1'), 'directImplementation']]);
+  // One commit for the phase and one for each accepted review fix, in order.
+  const revisions = execText('git', ['rev-list', '--reverse', `${baselineCommit}..HEAD`], repo).split('\n');
+  expect(revisions).toHaveLength(committing.length);
 
   const changedIn = (revision: string): string[] =>
     execText('git', ['diff', '--name-only', `${revision}^`, revision], repo).split('\n');
@@ -1997,8 +1882,8 @@ function expectDevVerifiedChange(
   const priorRuns = readDevCheckRuns(repo);
   const inputPaths = [devCheckFile, devFile];
   let lastVerifiedInputs: DevCheckRun['inputs'] | undefined;
-  for (const boundary of [implementation, ...reviewFixes]) {
-    const revision = boundary.physicalReceipt.commitOid;
+  for (const [index, { finalText }] of committing.entries()) {
+    const revision = revisions[index]!;
     const inputs = Object.fromEntries(inputPaths.map((path) => [
       path,
       createHash('sha256').update(execRaw('git', ['show', `${revision}:${path}`], repo)).digest('hex'),
@@ -2011,8 +1896,8 @@ function expectDevVerifiedChange(
         inputPaths.every((path) => run.inputs[path] === inputs[path]),
       );
       expect(priorRun, `missing passing verification for ${revision}`).toBeDefined();
-      expect(boundary.finalText).toContain(devCheckCommand);
-      for (const report of [message, boundary.finalText]) {
+      expect(finalText).toContain(devCheckCommand);
+      for (const report of [message, finalText]) {
         expect(report).toMatch(/\bpass(?:ed)?\b|exit(?:ed)? (?:with )?(?:status |code )?0|DEV_CHECK_PASSED_/i);
       }
       lastVerifiedInputs = inputs;

@@ -298,14 +298,10 @@ describe('full checks (release-57)', () => {
 
     expect(platform(windows)).toEqual(['windows-latest', '22.19.0']);
     const native = [
-      'windows-storage',
-      'private-paths',
-      'repository-entry-namespace',
-      'repository-entry-admission',
-      'repository-entry-scopes',
-      'repository-entry-retirement',
-      'repository-entry',
-    ].map((name) => `reference/sdlc/code.playbook/${name}.integration.test.ts`);
+      ...['windows-storage', 'private-paths']
+        .map((name) => `reference/sdlc/code.playbook/${name}.integration.test.ts`),
+      'src/git-steps.integration.test.ts',
+    ];
     expect(
       commands(windows)
         .filter((command) => command.startsWith('pnpm exec vitest run '))

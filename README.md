@@ -30,7 +30,7 @@ Run `playbook` for an interactive tmux UI powered by [cligent](https://github.co
 
 ## Quick start
 
-Out of the box, Playbook includes **CODE** for implementation, **REVIEW** for commit-based review and fixes, **DECIDE** for independently proposed and reviewed specification decisions, **DEV** for end-to-end development, **BRANCH** for checking out a delivery branch, **PR** for publishing, checking, and merging that branch through a pull request, and **INSPECT** for explaining supplied material or a running interface without changing the repository.
+Out of the box, Playbook includes **CODE** for implementation, **REVIEW** for commit-based review and fixes, **DECIDE** for independently proposed and reviewed specification decisions, **DEV** for end-to-end development, **BRANCH** for checking out a delivery branch, **PR** for publishing, checking, and merging that branch through a pull request, and **INSPECT** for explaining supplied material or a running interface.
 When you authorize development with `/dev` in a repository with a remote, DEV defaults to delivering through a pull request, with or without a GitHub issue. It works locally when you ask for local work or the repository has no remote. If the destination, commit scope, or ability to deliver is unresolved, DEV asks a routing question.
 DEV calls DECIDE when the work needs a design decision. Its CODE run passes the required checks and calls REVIEW once after implementation. CODE implements a one-commit change directly, creates an intent record (IR) when you ask for one or the work needs several commits, and continues an unfinished one. On the pull request path, PR diagnoses failed checks, repairs actionable failures, and confirms the merge on GitHub.
 
@@ -55,11 +55,12 @@ Prerequisites:
 
 - Node.js >= 20.6.0
 - Credentials for the configured adapter: authenticated [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` for Claude; authenticated [Codex CLI](https://github.com/openai/codex) or `OPENAI_API_KEY` / `CODEX_ACCESS_TOKEN` for Codex
+- `git` and a POSIX `sh` on `PATH` for `/code`, `/decide`, `/review`, `/branch`, `/pr` and `/dev`, which run Git in commands of their own. On Windows, Git for Windows supplies both. Playbook itself and `/inspect` need neither.
 - [GitHub CLI](https://cli.github.com/) (`gh`) authenticated for the repository's GitHub remote, for `/branch`, `/pr`, and GitHub issue lookup or delivery through `/dev`
 
 Interactive `playbook` additionally needs tmux 3.3 or newer and [`glow`](https://github.com/charmbracelet/glow#installation) on `PATH`; headless `playbook run` does not.
 
-Workflows use the current directory and preserve unrelated local work, including staged, unstaged, and untracked changes. When CODE or DECIDE first needs to commit in a project with no commits, Playbook creates an empty Git root using your configured author and committer identity.
+Workflows use the current directory. CODE, DECIDE and REVIEW can start beside your uncommitted changes: they accept an agent's work only when each file you had left uncommitted is as you left it or what is committed of it has changed, and otherwise name the file and the command that brings your change back. CODE and DECIDE need a Git repository: they make one in a new, empty folder, and in a folder that holds files and is in none they say to run `git init`. Where there is no commit they first create an empty root commit using your configured author and committer identity. [Working in a folder](docs/cli.md#working-in-a-folder) lists what is not covered.
 
 ```sh
 cd /path/to/your/project
@@ -109,6 +110,14 @@ playbook run "/my-workflow <your task>"
 SLC writes `my-workflow.mjs` as real JavaScript beside the source and prepares one private ESM environment under `my-workflow.playbook/`, with owned Playbook/XState links and a checked `build-manifest.json`. It uses its own compiler tools and selected runtime pair independently of enclosing project settings. Managed loading requires Node >=23.6 and validates current executable identity before import; missing compiler archives alone do not block runtime loading. Historical `.ts` entries retain their legacy loading path. This shared preparation and library lifecycle also supports native Windows; the POSIX interactive host keeps its own platform requirements.
 `playbook add` registers the entry and binds its declared roles in the shared config. The agent and model flags set the new workflow's dedicated Captain and execution roles. Use its slash command with `playbook run` to start the dedicated session. For advanced configuration see [External playbooks](docs/configuration.md#external-playbooks) and the [SLC documentation](https://github.com/sublang-ai/slc#quick-start).
 
+To have Playbook tell you what a run has delivered, even when it stops early, mark the outcome in your procedure with what it means and the values that identify it:
+
+```markdown
+- When the upload succeeds, the release is published (`complete milestone: release`): "Release published", identified by <version> and <page-url>.
+```
+
+Write `partial milestone` where work remains, and `` (`relay milestones`) `` beside a call to a playbook whose milestones are also yours. See [Delivery milestones](slc/text2gears.md#delivery-milestones).
+
 ## How it compiles
 
 SLC's `playbook` pipeline has three phases:
@@ -117,7 +126,8 @@ SLC's `playbook` pipeline has three phases:
 2. **GEARS → FSM** ([slc/gears2fsm.md](slc/gears2fsm.md)) — maps each action item to an XState state that cites it and invokes the Captain, a player, another playbook, or a local script, and realizes the other requirements in its transitions.
 3. **FSM → runtime** ([slc/link.md](slc/link.md)) — links the machine to a host-independent interface for user input, agent calls, status, and telemetry.
 
-The default passes run between the first two phases: the [optimization pass](slc/optimize.md) replaces eligible mechanical steps with local shell scripts, and the [prompt-prefix pass](slc/prefix.md) moves each prompt's relayed runtime values after its instructions so repeated runs share a cacheable prompt prefix; `--no-optimize` skips both.
+One default pass runs between the first two phases: the [prompt-prefix pass](slc/prefix.md) moves each prompt's relayed runtime values after its instructions so repeated runs share a cacheable prompt prefix; `--no-optimize` skips it.
+A local script comes only from a command your text states: introduce its blockquote with a paragraph marked (`$`).
 Inspect the complete [Captain](reference/sdlc/captain.md), [CODE](reference/code/playbooks/code/code.md), [REVIEW](reference/review/playbooks/review/review.md), and [DECIDE](reference/decide/playbooks/decide/decide.md) examples.
 
 ## Contributing

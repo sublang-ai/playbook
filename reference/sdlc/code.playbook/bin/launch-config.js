@@ -29,7 +29,6 @@ import {
   stringify as stringifyYaml,
 } from "yaml";
 import { ultracodeForCall } from "../ultracode.js";
-import { captureRegistryRepositoryEntry } from "../registry-repository-entry.js";
 import {
   assertSubagentModelSupported,
   defaultAgentModels,
@@ -50,7 +49,6 @@ const DEFAULT_TEMPLATE_PATH = resolve(
 // PBCLI-1/8: the tmux projection uses the Playbook Captain shell adapter.
 export const PLAYBOOK_CAPTAIN_MODULE = "@sublang/playbook/playbook-captain";
 const PLAYBOOK_LAUNCHER_KEYS = ["from", "command", "roles"];
-const HOST_CAPABILITIES_OPTION_KEY = "hostCapabilities";
 const PLAYBOOK_TOP_LEVEL_KEYS = new Set([
   "captain",
   "skills",
@@ -574,7 +572,6 @@ async function normalizeSelectedLaunchPlanDataOnlyWith(
     if (hasOwn(block, "players")) {
       throw legacyPlayersError(`playbooks.${id}.players`, configPath);
     }
-    rejectConfiguredHostCapabilities(block, `playbooks.${id}`);
     const hasFrom = hasOwn(block, "from");
     if (
       hasFrom &&
@@ -854,19 +851,6 @@ function resolveExecutionCaptain(value, path) {
   return config;
 }
 
-function rejectConfiguredHostCapabilities(value, path) {
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    hasOwn(value, HOST_CAPABILITIES_OPTION_KEY)
-  ) {
-    throw new Error(
-      `${path}.${HOST_CAPABILITIES_OPTION_KEY} is host-owned and cannot be configured`,
-    );
-  }
-}
-
 // PBCLI-46: normalize into a detached, deeply frozen JSON plan. The plan has
 // only execution data and presentation data; imported registry functions are
 // consulted for validation and then discarded.
@@ -976,7 +960,6 @@ async function normalizeLaunchPlanWith(
     if (hasOwn(block, "players")) {
       throw legacyPlayersError(`playbooks.${id}.players`, configPath);
     }
-    rejectConfiguredHostCapabilities(block, `playbooks.${id}`);
     const hasFrom = hasOwn(block, "from");
     if (
       hasFrom &&
@@ -1227,7 +1210,7 @@ async function normalizeLaunchPlanWith(
       );
     }
     const entryLabel = `${fromLabel} "${from}" exposes no valid registry entry`;
-    const entry = snapshotRegistryEntry(mod?.default, entryLabel);
+    const entry = snapshotRegistryEntry(mod?.default);
     const registryProblem = invalidRegistryEntryReason(entry);
     if (registryProblem !== undefined) {
       throw new Error(`${entryLabel}: ${registryProblem}`);
@@ -2003,9 +1986,8 @@ function assertNoRetiredProfiles(top, configPath) {
 // host consumes once, then validate and project only the detached record so a
 // getter or later mutation cannot make those two phases observe different
 // compatibility declarations or identities.
-export function snapshotRegistryEntry(value, label = "registry entry") {
+export function snapshotRegistryEntry(value) {
   if (!isObject(value)) return value;
-  const repositoryEntry = captureRegistryRepositoryEntry(value, label);
   return {
     id: value.id,
     command: value.command,
@@ -2014,7 +1996,6 @@ export function snapshotRegistryEntry(value, label = "registry entry") {
     runtimeProfile: value.runtimeProfile,
     requiredRoleIds: value.requiredRoleIds,
     concurrentRoleSets: value.concurrentRoleSets,
-    ...(repositoryEntry === undefined ? {} : { repositoryEntry }),
     validateOptions: value.validateOptions,
     createRuntime: value.createRuntime,
   };
@@ -2037,8 +2018,8 @@ export function invalidRegistryEntryReason(value) {
     return "command must be a canonical trimmed nonblank string";
   }
   if (typeof value.intent !== "string") return "intent must be a string";
-  if (value.artifactSchema !== 3) {
-    return "artifactSchema must be 3";
+  if (value.artifactSchema !== 4) {
+    return "artifactSchema must be 4";
   }
   const runtimeProfileProblem = invalidRuntimeProfileReason(
     value.runtimeProfile,
@@ -2193,15 +2174,11 @@ function validateStoredStructuralProjection(value) {
     ) {
       throw new Error(`stored structural catalog.${id} is malformed`);
     }
-    if (item.artifactSchema !== 3) {
+    if (item.artifactSchema !== 4) {
       throw new Error(
-        `stored structural catalog.${id}.artifactSchema must be 3`,
+        `stored structural catalog.${id}.artifactSchema must be 4`,
       );
     }
-    rejectConfiguredHostCapabilities(
-      item.options,
-      `stored structural catalog.${id}.options`,
-    );
     if (
       JSON.stringify(Object.keys(item.roles)) !==
       JSON.stringify(item.requiredRoleIds)

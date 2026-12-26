@@ -13,41 +13,28 @@
 // them, driving the real shell over the shipped CODE and DECIDE registry
 // entries.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assign, createActor, createMachine } from 'xstate';
 
 import {
-  assertPlaybookEffectLedger,
   createXStatePlaybookRuntime,
-  emptyPlaybookEffectLedger,
-  playerReceiptAccount,
   RUNTIME_ABI,
 } from '../../../src/xstate-runtime.js';
 import type {
   PlaybookChildDelivery,
   PlaybookDeliveryRecord,
-  PlaybookEffectBoundary,
-  PlaybookEffectBoundaryStart,
-  PlaybookEffectLedger,
-  PlaybookEffectLedgerCommandBatch,
-  PlaybookEffectLogicalOperation,
-  PlaybookRepositoryObservation,
-  PlaybookRepositoryReceipt,
 } from '../../../src/runtime.js';
-import type {
-  RepositoryEntryOptions,
-  RepositoryEntryResult,
-} from '../code.playbook/host-capabilities.js';
 
 import {
   assertPlaybookCaptainShellSnapshot,
   createPlaybookCaptainShell,
   _internal as captainShellInternal,
   type PlaybookCaptainRetainedGeneration,
-  type PlaybookCaptainRegistryEntryV3,
+  type PlaybookCaptainRegistryEntry,
   type PlaybookCaptainShellSnapshot,
 } from '../code.playbook/playbook-captain.js';
 import createPlaybookRuntime, {
@@ -57,8 +44,6 @@ import createPlaybookRuntime, {
   type CaptainControllerSelection,
   type CaptainParsedResolution,
   type CaptainResult,
-  type PlaybookControlReceipt,
-  type PlaybookControlView,
   type PlaybookPorts,
   type PlaybookRunResult,
   type PlaybookRuntime,
@@ -68,12 +53,17 @@ import createPlaybookRuntime, {
   type SettlementEvidence,
 } from './captain.playbook.js';
 import { captainMachine } from './captain.fsm.js';
+import type {
+  PlaybookControlReceipt,
+  PlaybookControlView,
+} from '../../../src/runtime.js';
 // The shipped registry entries the A-29 rows drive for real (IR-036 task 4):
 // the linked CODE and DECIDE artifacts over the shared factory, DECIDE
 // through its parallel profile (DR-067).
 import codeRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import decideRegistryEntry from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
 import reviewRegistryEntry from '../../review/playbooks/review/review.playbook/review.registry.js';
+import { commitWork, git, initWorktree } from '../code.playbook/test-support/worktree.js';
 import { INCIDENT_BOSS_TURNS } from './acceptance-fixtures/incident-boss-turns.js';
 
 const ENABLED_PLAYBOOKS = [
@@ -166,7 +156,6 @@ interface HarnessOptions {
   readonly resolveParsedTurn?: (
     text: string,
   ) => CaptainParsedResolution | undefined;
-  readonly omitController?: boolean;
   readonly playbookId?: string;
 }
 
@@ -176,7 +165,6 @@ function okSettlement(
   return {
     status: 'ok',
     facts: ['Executed the selected action.'],
-    unresolvedEffects: [],
     leafStateSummary: 'leaf parked at a working state',
     ...overrides,
   };
@@ -244,7 +232,7 @@ function makeHarness(options: HarnessOptions = {}) {
 
   const runtime = createPlaybookRuntime({
     enabledPlaybooks: ENABLED_PLAYBOOKS.map((entry) => ({ ...entry })),
-    ...(options.omitController ? {} : { controller }),
+    controller,
   });
 
   const session: PlaybookSession = {
@@ -292,12 +280,16 @@ function describeView(runtime: PlaybookRuntime) {
   return runtime.describe();
 }
 
+// What the machine keeps between turns. The Captain names no context member
+// for its control view, so the saved machine is where it is read.
 function contextOf(runtime: PlaybookRuntime): Record<string, unknown> {
-  const context = describeView(runtime).context;
-  if (context === null || typeof context !== 'object' || Array.isArray(context)) {
-    throw new Error('control view carries no context record');
+  const machine = runtime.exportSnapshot?.()?.machine as
+    | { readonly context?: Record<string, unknown> }
+    | undefined;
+  if (machine?.context === undefined) {
+    throw new Error('the parked Captain exports no machine context');
   }
-  return context as Record<string, unknown>;
+  return machine.context;
 }
 
 function tracesOf(
@@ -320,19 +312,20 @@ describe('captain.playbook options and construction (CAPPLAY-7, CAPPLAY-9)', () 
     const make = (enabledPlaybooks: unknown) =>
       createPlaybookRuntime({
         enabledPlaybooks,
+        controller: { submit: async () => okSettlement() },
       } as never);
     expect(() => make([{ id: 'code', command: 'code' }])).toThrow(
-      /exactly id, command, and intent/,
+      /requires non-empty string `id`, `command`, and `intent`/,
     );
     expect(() =>
       make([{ id: 'code', command: 'code', intent: 'x', extra: 'y' }]),
-    ).toThrow(/exactly id, command, and intent/);
+    ).toThrow(/has undeclared key "extra"/);
     expect(() =>
       make([
         { id: 'code', command: 'code', intent: 'x' },
         { id: 'code', command: 'other', intent: 'y' },
       ]),
-    ).toThrow(/duplicated/);
+    ).toThrow(/repeats id/);
     expect(() => make('nope')).toThrow(/must be an array/);
   });
 
@@ -342,31 +335,25 @@ describe('captain.playbook options and construction (CAPPLAY-7, CAPPLAY-9)', () 
         enabledPlaybooks: [],
         players: [],
       } as never),
-    ).toThrow(/options\.players is not declared/);
+    ).toThrow(/undeclared option "players"/);
     expect(() =>
       createPlaybookRuntime({
         enabledPlaybooks: [],
         controller: { submit: 'nope' },
       } as never),
-    ).toThrow(/controller\.submit must be a function/);
+    ).toThrow(/`controller\.submit` must be a function/);
     expect(() =>
       createPlaybookRuntime({
         enabledPlaybooks: [],
         controller: { submit: () => undefined, resolveParsedTurn: 42 },
       } as never),
-    ).toThrow(/resolveParsedTurn must be a function/);
+    ).toThrow(/resolveParsedTurn` must be a function/);
   });
 
-  it('fails a Boss turn fast when the controller port is absent', async () => {
-    const harness = makeHarness({
-      omitController: true,
-      captains: [json(RESPOND_REPLY)],
-    });
-    await harness.init();
-    await expect(harness.turn('hello there')).rejects.toThrow(
-      /controller port is required/,
-    );
-    await harness.runtime.dispose();
+  it('refuses construction without the controller port', () => {
+    expect(() =>
+      createPlaybookRuntime({ enabledPlaybooks: [] } as never),
+    ).toThrow(/`controller` is required/);
   });
 });
 
@@ -376,7 +363,7 @@ describe('captain.playbook chat turns (CAPPLAY-12, CAPPLAY-20, A29-15 economy)',
     await harness.init();
     const result = await harness.turn('how is it going?');
     expect(result.outcome).toBe('quiescent');
-    expect(result.state.stateId).toBe('hub');
+    expect(result.state.stateId).toBe('ready');
     // One durable call settles the chat turn; no judge, player, or child.
     expect(harness.captainCalls).toHaveLength(1);
     expect(harness.judgeCalls).toHaveLength(0);
@@ -389,15 +376,27 @@ describe('captain.playbook chat turns (CAPPLAY-12, CAPPLAY-20, A29-15 economy)',
     await harness.runtime.dispose();
   });
 
-  it('runs every decision call hidden with the DR-013 A1 tool posture (CAPPLAY-17)', async () => {
-    const harness = makeHarness({ captains: [json(RESPOND_REPLY)] });
-    await harness.init();
-    await harness.turn('status?');
-    expect(harness.captainCalls[0]?.options).toEqual({
-      visibility: 'hidden',
-      resume: false,
-      allowedTools: [],
+  it('runs every Captain call hidden and asks for no tools (captain-playbook-8, CAPPLAY-17)', async () => {
+    const harness = makeHarness({
+      captains: [json(START_REPLY), ok('Started.'), ok('code is idle.')],
+      resolveParsedTurn: (text) =>
+        text === '/code' ? { kind: 'respond' } : undefined,
     });
+    await harness.init();
+    await harness.turn('start it');
+    await harness.turn('/code');
+    expect(harness.captainCalls.map(({ prompt }) => prompt)).toEqual([
+      DECISION_PROMPT,
+      CLOSING_REPLY_PROMPT,
+      COMMAND_RESPOND_PROMPT,
+    ]);
+    for (const { options } of harness.captainCalls) {
+      expect(options).toEqual({
+        visibility: 'hidden',
+        resume: false,
+        allowedTools: [],
+      });
+    }
     await harness.runtime.dispose();
   });
 
@@ -490,7 +489,6 @@ describe('captain.playbook chat turns (CAPPLAY-12, CAPPLAY-20, A29-15 economy)',
       const payload = event.payload as Record<string, unknown>;
       expect(payload.visibility).toBe('hidden');
       expect('resume' in payload).toBe(false);
-      expect(payload.allowedTools).toEqual([]);
     }
     expect(started[0]?.callId).toBe(finished[0]?.callId);
     await harness.runtime.dispose();
@@ -511,7 +509,7 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     await harness.init();
     const result = await harness.turn('please start coding the retry fix');
     expect(result.outcome).toBe('quiescent');
-    expect(result.state.stateId).toBe('hub');
+    expect(result.state.stateId).toBe('ready');
     expect(harness.submissions).toEqual([
       {
         action: 'start',
@@ -539,11 +537,10 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     await harness.init();
     const result = await harness.turn('continue coding');
     expect(result.outcome).toBe('quiescent');
-    expect(result.state.stateId).toBe('hub');
+    expect(result.state.stateId).toBe('ready');
     expect(harness.submissions).toEqual([RESUME_REPLY]);
     expect(harness.captainCalls).toHaveLength(2);
     expect(harness.captainCalls[1]?.prompt).toBe(CLOSING_REPLY_PROMPT);
-    expect(contextOf(harness.runtime).selectedAction).toBe('resume');
     await harness.runtime.dispose();
   });
 
@@ -555,7 +552,6 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
         {
           status: 'rejected',
           facts: ['Rejected: no engagement is active to apply a runtime action to.'],
-          unresolvedEffects: [],
           reason: 'no engagement is active to apply a runtime action to',
         },
       ],
@@ -563,13 +559,12 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     await harness.init();
     const result = await harness.turn('Why did the last run stop?');
     expect(result.outcome).toBe('quiescent');
-    expect(result.state.stateId).toBe('hub');
+    expect(result.state.stateId).toBe('ready');
     // The machine hands the id to the controller port unchanged, with no
     // corrective re-ask; the refusal is the host's settlement.
     expect(harness.submissions).toEqual([investigate]);
     expect(harness.captainCalls).toHaveLength(2);
     expect(harness.captainCalls[1]?.prompt).toBe(CLOSING_REPLY_PROMPT);
-    expect(contextOf(harness.runtime).selectedAction).toBe('runtime');
     await harness.runtime.dispose();
   });
 
@@ -598,14 +593,13 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     // (8) a relayed question ends with its own words; a step's ending
     // carries every fact the step reported.
     expect(prompt).toContain(
-      "Name who is asking and give all choices, constraints, and uncertainty needed to answer, then end with the question's own asking sentence, unchanged; add no other question and no settlement fact.",
+      "Name who is asking and give all choices, constraints, and uncertainty needed to answer, then end with the question's own asking sentence, unchanged; add no other question, and put anything else you report before the question.",
     );
     expect(prompt).toContain(
-      "When a step's ending is supplied, give every fact that step reported — paths, record ids, commit hashes, names — as it gave them, before anything you say about them; leave none out and add none.",
+      "When a step's ending is supplied, give every fact that step reported — paths, record ids, identifiers, names — as it gave them, before anything you say about them; leave none out and add none.",
     );
-    // DR-090 §4: each commit the report states is named with its branch.
     expect(prompt).toContain(
-      "Where the report states a step's commits, name each commit by its hash and the branch it landed on, exactly as the report gives them.",
+      "When there is anything else to say, omit routine acknowledgements: that Boss's message was delivered, or that the requested work started.",
     );
     // No sentence of the prompt asks for the opposite.
     expect(prompt).not.toContain('state the actual decision Boss must make');
@@ -616,20 +610,11 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
   });
 
   it('retains only settlement evidence in machine context (CAPPLAY-10)', async () => {
-    const unresolvedEffects = [
-      {
-        classification: 'one-descendant-commit' as const,
-        baselineHead: 'a'.repeat(40),
-        afterHead: 'b'.repeat(40),
-        commitOid: 'b'.repeat(40),
-      },
-    ];
     const harness = makeHarness({
       captains: [json(START_REPLY), ok('closing reply')],
       settlements: [
         okSettlement({
           facts: ['Started code.', 'Delivered the request.'],
-          unresolvedEffects,
           leafStateSummary: 'code parked awaiting review',
         }),
       ],
@@ -637,33 +622,19 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     await harness.init();
     await harness.turn('start it');
     const context = contextOf(harness.runtime);
-    // PBRT-52: "Captain-visible context" is the artifact's declared
-    // projection, so the retention rule is an enumerated set rather than
-    // whatever survived JSON serialization of the FSM context.
     expect(Object.keys(context).sort()).toEqual([
       'bossText',
-      'leafStateSummary',
-      'selectedAction',
-      'settlementFacts',
-      'settlementStatus',
-      'settlementUnresolvedEffects',
+      'enabledPlaybooks',
+      'selfPlaybookId',
+      'settlement',
     ]);
-    expect(context.selectedAction).toBe('start');
-    expect(context.settlementStatus).toBe('ok');
-    expect(context.settlementFacts).toEqual([
-      'Started code.',
-      'Delivered the request.',
-    ]);
-    expect(context.leafStateSummary).toBe('code parked awaiting review');
-    expect(context.settlementUnresolvedEffects).toEqual(unresolvedEffects);
-    expect(context.settlementUnresolvedEffects).not.toBe(unresolvedEffects);
-    expect(Object.isFrozen(context.settlementUnresolvedEffects)).toBe(true);
-    unresolvedEffects[0]!.baselineHead = 'c'.repeat(40);
-    expect(
-      (
-        context.settlementUnresolvedEffects as typeof unresolvedEffects
-      )[0]?.baselineHead,
-    ).toBe('a'.repeat(40));
+    expect(context.settlement).toEqual({
+      status: 'ok',
+      outcomeReport: ['Started code.', 'Delivered the request.'],
+      leafState: 'code parked awaiting review',
+    });
+    // The view of the session Captain names no context member.
+    expect(describeView(harness.runtime).context).toBeUndefined();
     const serialized = JSON.stringify(context);
     expect(serialized).not.toContain('resumeToken');
     expect(serialized).not.toContain('sessionId');
@@ -681,7 +652,6 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
         {
           status: 'rejected',
           facts: ['Rejected: no active engagement to dismiss.'],
-          unresolvedEffects: [],
           reason: 'no active engagement',
         },
       ],
@@ -689,10 +659,13 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     await harness.init();
     const result = await harness.turn('dismiss it');
     expect(result.outcome).toBe('quiescent');
-    expect(result.state.stateId).toBe('hub');
+    expect(result.state.stateId).toBe('ready');
     expect(harness.captainCalls).toHaveLength(2);
     expect(harness.captainCalls[1]?.prompt).toBe(CLOSING_REPLY_PROMPT);
-    expect(contextOf(harness.runtime).settlementStatus).toBe('rejected');
+    expect(contextOf(harness.runtime).settlement).toMatchObject({
+      status: 'rejected',
+      rejectionReason: 'no active engagement',
+    });
     await harness.runtime.dispose();
   });
 
@@ -713,7 +686,6 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
             'Dismissed code.',
             'Start discuss failed: init exploded.',
           ],
-          unresolvedEffects: [],
         },
       ],
     });
@@ -721,10 +693,13 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     const result = await harness.turn('drop this and discuss the design');
     expect(result.outcome).toBe('quiescent');
     expect(harness.captainCalls).toHaveLength(2);
-    expect(contextOf(harness.runtime).settlementFacts).toEqual([
-      'Dismissed code.',
-      'Start discuss failed: init exploded.',
-    ]);
+    expect(contextOf(harness.runtime).settlement).toMatchObject({
+      status: 'failed',
+      outcomeReport: [
+        'Dismissed code.',
+        'Start discuss failed: init exploded.',
+      ],
+    });
     await harness.runtime.dispose();
   });
 
@@ -746,7 +721,9 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     expect(harness.submissions).toEqual([
       { action: 'runtime', actionId: 'retry:BOSS_TURN' },
     ]);
-    expect(contextOf(harness.runtime).receiptDisposition).toBe('executed');
+    expect(contextOf(harness.runtime).settlement).toMatchObject({
+      receipt: { disposition: 'executed' },
+    });
     await harness.runtime.dispose();
   });
 
@@ -786,68 +763,11 @@ describe('captain.playbook acting turns (CAPPLAY-9, CAPPLAY-10, CAPPLAY-13)', ()
     });
     await harness.init();
     await expect(harness.turn('start it')).rejects.toThrow(
-      /settlement carries undeclared stackLedger/,
+      /returned an invalid settlement: undeclared member "stackLedger"/,
     );
     await harness.runtime.dispose();
   });
 
-  it.each([
-    [
-      'missing schema-3 unresolved evidence',
-      { status: 'ok', facts: ['x'] },
-      /unresolvedEffects is required/,
-    ],
-    [
-      'an internal unresolved member',
-      {
-        status: 'ok',
-        facts: ['x'],
-        unresolvedEffects: [
-          {
-            classification: 'incomplete',
-            baselineHead: 'a'.repeat(40),
-            boundaryId: 'internal-boundary',
-          },
-        ],
-      },
-      /carries undeclared boundaryId/,
-    ],
-    [
-      'an invalid baseline OID',
-      {
-        status: 'ok',
-        facts: ['x'],
-        unresolvedEffects: [
-          { classification: 'incomplete', baselineHead: 'not-an-oid' },
-        ],
-      },
-      /baselineHead must be a Git OID/,
-    ],
-    [
-      'a mismatched proven commit',
-      {
-        status: 'ok',
-        facts: ['x'],
-        unresolvedEffects: [
-          {
-            classification: 'one-descendant-commit',
-            baselineHead: 'a'.repeat(40),
-            afterHead: 'b'.repeat(40),
-            commitOid: 'c'.repeat(40),
-          },
-        ],
-      },
-      /commitOid must equal afterHead/,
-    ],
-  ])('rejects %s as control-plane', async (_label, settlement, expected) => {
-    const harness = makeHarness({
-      captains: [json(START_REPLY)],
-      settlements: [settlement as never],
-    });
-    await harness.init();
-    await expect(harness.turn('start it')).rejects.toThrow(expected);
-    await harness.runtime.dispose();
-  });
 });
 
 describe('captain.playbook decision validation and the corrective re-ask (CAPPLAY-18, CAPPLAY-19, CAPPLAY-24)', () => {
@@ -859,41 +779,32 @@ describe('captain.playbook decision validation and the corrective re-ask (CAPPLA
     {
       name: 'unrecoverable JSON',
       reply: ok('I think we should probably start the coding workflow.'),
-      reason: /no recoverable JSON object/,
+      reason: /the reply holds no JSON object/,
     },
     {
       name: 'an unknown action',
       reply: json({ action: 'escalate' }),
-      reason: /names no known action/,
+      reason: /the reply selects the undeclared action "escalate"/,
     },
     {
       name: 'a missing required payload field',
       reply: json({ action: 'start', playbookId: 'code' }),
-      reason: /omits required field `input`/,
+      reason: /missing the required field `input`/,
     },
     {
       name: 'a resume missing its target',
       reply: json({ action: 'resume' }),
-      reason: /omits required field `playbookId`/,
-    },
-    {
-      name: 'a resume carrying fresh input',
-      reply: json({
-        action: 'resume',
-        playbookId: 'code',
-        input: 'start over',
-      }),
-      reason: /undeclared field `input`/,
+      reason: /missing the required field `playbookId`/,
     },
     {
       name: 'an out-of-catalog resume target',
       reply: json({ action: 'resume', playbookId: 'nope' }),
-      reason: /not an enabled catalog id/,
+      reason: /not an id in the catalog of enabled playbooks/,
     },
     {
       name: 'a self resume target',
       reply: json({ action: 'resume', playbookId: 'captain' }),
-      reason: /never be this Captain playbook itself/,
+      reason: /names this Captain playbook itself as its target/,
     },
     {
       name: 'an invalid catalog target',
@@ -902,7 +813,7 @@ describe('captain.playbook decision validation and the corrective re-ask (CAPPLA
         playbookId: 'nope',
         input: 'x',
       }),
-      reason: /not an enabled catalog id/,
+      reason: /not an id in the catalog of enabled playbooks/,
     },
     {
       name: 'a self target',
@@ -911,17 +822,12 @@ describe('captain.playbook decision validation and the corrective re-ask (CAPPLA
         playbookId: 'captain',
         input: 'x',
       }),
-      reason: /never be this Captain playbook itself/,
-    },
-    {
-      name: 'an undeclared field',
-      reply: json({ action: 'dismiss', text: 'goodbye' }),
-      reason: /undeclared field `text`/,
+      reason: /names this Captain playbook itself as its target/,
     },
     {
       name: 'an empty standalone start input',
       reply: json({ action: 'start', playbookId: 'code', input: '   ' }),
-      reason: /`input` must be a non-empty string/,
+      reason: /missing the required field `input`/,
     },
     {
       name: 'a non-string switch input',
@@ -930,7 +836,7 @@ describe('captain.playbook decision validation and the corrective re-ask (CAPPLA
         playbookId: 'discuss',
         input: { text: 'talk it over' },
       }),
-      reason: /`input` must be a non-empty string/,
+      reason: /missing the required field `input`/,
     },
   ];
 
@@ -947,14 +853,12 @@ describe('captain.playbook decision validation and the corrective re-ask (CAPPLA
       // The corrective call appends the rejection reason and the restated
       // reply contract to the same prompt.
       expect(retryPrompt.startsWith(DECISION_PROMPT)).toBe(true);
-      expect(retryPrompt).toContain('Your previous control reply was rejected:');
+      expect(retryPrompt).toContain('Your previous reply was rejected:');
       expect(retryPrompt).toMatch(malformed.reason);
       expect(retryPrompt).toContain(
-        'Reply again with exactly one JSON object `{ "action": …, … }` and no other text',
+        'Reply with exactly one JSON object and no other text, in one of these forms:',
       );
-      expect(retryPrompt).toContain(
-        '`{ "action": "resume", "playbookId": … }`',
-      );
+      expect(retryPrompt).toContain('{ "action": "resume", "playbookId": … }');
       // The settled selection is the second reply's.
       expect(harness.submissions).toEqual([
         { action: 'respond', text: RESPOND_REPLY.text },
@@ -963,19 +867,32 @@ describe('captain.playbook decision validation and the corrective re-ask (CAPPLA
     });
   }
 
-  it('settles a second malformed reply back at the hub after exactly two decision calls', async () => {
+  it.each([
+    [{ ...RESUME_REPLY, input: 'start over' }, RESUME_REPLY],
+    [{ action: 'dismiss', text: 'goodbye' }, { action: 'dismiss' }],
+  ])('submits only the declared fields of %j', async (reply, submitted) => {
+    const harness = makeHarness({ captains: [json(reply), ok('closing')] });
+    await harness.init();
+    await harness.turn('do something');
+    expect(harness.submissions).toEqual([submitted]);
+    await harness.runtime.dispose();
+  });
+
+  it('settles a second malformed reply as a failure after exactly two decision calls', async () => {
     const harness = makeHarness({
       captains: [ok('not json'), ok('still not json')],
     });
     await harness.init();
     const result = await harness.turn('do something');
-    // The turn settles — no throw, no action executed, machine at its hub.
-    expect(result.outcome).toBe('quiescent');
-    expect(result.state.stateId).toBe('hub');
+    // The turn settles — no throw, no action executed, machine parked for
+    // the next turn.
+    expect(result.outcome).toBe('failed');
+    expect(result.state.stateId).toBe('failed');
+    expect(result.state.tags).toContain('playbook.parked');
     expect(harness.captainCalls).toHaveLength(2);
     expect(harness.submissions).toHaveLength(0);
     const view = describeView(harness.runtime);
-    expect(view.lastError?.name).toBe('ControllerDecisionError');
+    expect(view.lastError?.message).toMatch(/^Captain decision reply was malformed twice: /);
     await harness.runtime.dispose();
   });
 
@@ -1111,7 +1028,7 @@ describe('captain.playbook parse-resolved turns (CAPTAIN-7 seam, CAPPLAY-6)', ()
     await harness.init();
     const result = await harness.turn('/code');
     expect(result.outcome).toBe('quiescent');
-    expect(result.state.stateId).toBe('hub');
+    expect(result.state.stateId).toBe('ready');
     expect(harness.captainCalls).toHaveLength(1);
     expect(harness.captainCalls[0]?.prompt).toBe(COMMAND_RESPOND_PROMPT);
     expect(harness.captainCalls[0]?.options.visibility).toBe('hidden');
@@ -1142,18 +1059,24 @@ describe('captain.playbook parse-resolved turns (CAPTAIN-7 seam, CAPPLAY-6)', ()
     await harness.runtime.dispose();
   });
 
-  it('rejects a malformed injected decision as a host error, not a re-ask', async () => {
+  it('neither asks nor executes for an incomplete injected decision, and takes the next turn', async () => {
     const harness = makeHarness({
-      resolveParsedTurn: () => ({
-        kind: 'action',
-        decision: { action: 'start', playbookId: 'code' } as never,
-      }),
+      captains: [json(RESPOND_REPLY)],
+      resolveParsedTurn: (text) =>
+        text === '/code fix'
+          ? {
+              kind: 'action',
+              decision: { action: 'start', playbookId: 'code' } as never,
+            }
+          : undefined,
     });
     await harness.init();
-    await expect(harness.turn('/code fix')).rejects.toThrow(
-      /parse-resolved decision input must be a non-empty string/,
-    );
+    const result = await harness.turn('/code fix');
+    expect(result.state.stateId).toBe('ready');
     expect(harness.captainCalls).toHaveLength(0);
+    expect(harness.submissions).toHaveLength(0);
+    await harness.turn('status?');
+    expect(harness.captainCalls).toHaveLength(1);
     await harness.runtime.dispose();
   });
 });
@@ -1179,9 +1102,12 @@ describe('captain.playbook session mechanics', () => {
     expect(typeof harness.runtime.describe).toBe('function');
     expect(typeof harness.runtime.apply).toBe('function');
     const view = describeView(harness.runtime);
-    expect(view.state.stateId).toBe('hub');
+    expect(view.state.stateId).toBe('ready');
     expect(view.actions).toEqual([]);
     expect(view.pendingQuestions).toEqual([]);
+    // captain-playbook-11: initialization itself calls and submits nothing.
+    expect(harness.captainCalls).toHaveLength(0);
+    expect(harness.submissions).toHaveLength(0);
     await harness.runtime.dispose();
   });
 
@@ -1191,6 +1117,69 @@ describe('captain.playbook session mechanics', () => {
     const result = await harness.turn('chat');
     expect(result.state.tags).toContain('playbook.parked');
     expect(result.state.quiescent).toBe(true);
+    await harness.runtime.dispose();
+  });
+
+  it.each([
+    ['its hub', 'ready', [json(START_REPLY), ok('Started.')]],
+    ['its failure state', 'failed', [ok('not a decision'), ok('nor this')]],
+  ] as const)(
+    'restores its snapshot at %s without a call and takes the next turn (captain-playbook-21)',
+    async (_place, stateId, captains) => {
+      const before = makeHarness({ captains });
+      await before.init();
+      await before.turn('fix the parser');
+      const snapshot = JSON.parse(
+        JSON.stringify(before.runtime.exportSnapshot!()),
+      );
+      expect(snapshot).toMatchObject({
+        schemaVersion: 5,
+        playbookId: 'captain',
+        state: { stateId, tags: ['playbook.parked'] },
+      });
+      await before.runtime.dispose();
+
+      const after = makeHarness({
+        captains: [json({ action: 'deliver' }), ok('Delivered.')],
+      });
+      await after.runtime.restore!(after.session, snapshot);
+      expect(describeView(after.runtime).state.stateId).toBe(stateId);
+      expect(after.captainCalls).toHaveLength(0);
+      expect(after.submissions).toHaveLength(0);
+      const result = await after.turn('go on');
+      expect(result.state.stateId).toBe('ready');
+      expect(after.submissions).toEqual([{ action: 'deliver' }]);
+      await after.runtime.dispose();
+    },
+  );
+
+  // Written once, by the final artifact of the first release that saves
+  // session manifest version 8. Never write it again: where it no longer
+  // restores, the manifest needs a new version (session-storage-2).
+  it('restores the committed snapshot without a call and settles the next turn (captain-playbook-22)', async () => {
+    const snapshot = JSON.parse(readFileSync(new URL(
+      './acceptance-fixtures/captain-manifest-8.snapshot.json', import.meta.url,
+    ), 'utf8'));
+    const harness = makeHarness({
+      captains: [json({ action: 'deliver' }), ok('Delivered.')],
+    });
+    await harness.runtime.restore!(harness.session, snapshot);
+    expect(harness.captainCalls).toEqual([]);
+    expect(harness.submissions).toEqual([]);
+    expect(harness.statuses).toEqual([]);
+    expect(harness.traces).toEqual([]);
+    expect(harness.runtime.exportSnapshot!()).toEqual(snapshot);
+    expect(JSON.stringify(contextOf(harness.runtime))).toContain(
+      'The final Captain recorded the marker amber.',
+    );
+
+    const result = await harness.turn('Go on.');
+    expect(result.state.stateId).toBe('ready');
+    expect(harness.submissions).toEqual([{ action: 'deliver' }]);
+    expect(harness.runtime.exportSnapshot!()!.sequences).toMatchObject({
+      turn: snapshot.sequences.turn + 1,
+      captainCall: snapshot.sequences.captainCall + 2,
+    });
     await harness.runtime.dispose();
   });
 
@@ -1224,7 +1213,7 @@ describe('captain.playbook session mechanics', () => {
       fileURLToPath(new URL('./captain.playbook.ts', import.meta.url)),
       'utf8',
     );
-    expect(source).toContain('compat: { artifactSchema: 3, runtimeAbi: 1 }');
+    expect(source).toContain('compat: { artifactSchema: 4, runtimeAbi: 1 }');
     expect(source).not.toContain('  RUNTIME_ABI,');
     expect(source).toContain('roleStates: {}');
     expect(source).toContain(
@@ -1234,36 +1223,29 @@ describe('captain.playbook session mechanics', () => {
 
     const harness = makeHarness();
     await harness.init();
-    expect(harness.runtime.exportSnapshot?.()?.effectLedger).toEqual(
-      emptyPlaybookEffectLedger(),
-    );
+    expect(harness.runtime.exportSnapshot?.()?.schemaVersion).toBe(5);
     await harness.runtime.dispose();
   });
 });
 
 describe('captain machine session loop (CAPPLAY-11)', () => {
   it('keeps exactly one reachable final state entered only by SHUTDOWN', () => {
-    const config = captainMachine.config as {
-      states?: Record<string, { type?: string; on?: Record<string, unknown> }>;
-    };
-    const states = config.states ?? {};
-    const finalStates = Object.entries(states).filter(
-      ([, state]) => state.type === 'final',
-    );
-    expect(finalStates.map(([key]) => key)).toEqual(['shutdown']);
-    // Only the two parked states accept SHUTDOWN; no other route reaches it.
-    const shutdownSources = Object.entries(states).filter(
-      ([, state]) => state.on !== undefined && 'SHUTDOWN' in state.on,
-    );
-    expect(shutdownSources.map(([key]) => key).sort()).toEqual([
-      'failed',
-      'hub',
-    ]);
+    const { root } = captainMachine;
+    const finalIds = Object.values(root.states)
+      .filter((state) => state.type === 'final')
+      .map((state) => state.key);
+    expect(finalIds).toEqual(['shutdown']);
+    // Every transition into it, wherever the machine declares one.
+    const entering = [root, ...Object.values(root.states)]
+      .flatMap((state) => [...state.transitions.values()].flat())
+      .filter(({ target }) => target?.some(({ key }) => key === 'shutdown'))
+      .map(({ eventType }) => eventType);
+    expect(new Set(entering)).toEqual(new Set(['SHUTDOWN']));
   });
 
   it('declares no terminal output and no dynamic playbook actor', () => {
     const actor = createActor(captainMachine, {
-      input: { enabledPlaybooks: [...ENABLED_PLAYBOOKS] },
+      input: { enabledPlaybooks: [], selfPlaybookId: 'captain' },
     });
     actor.start();
     actor.send({ type: 'SHUTDOWN' });
@@ -1297,10 +1279,9 @@ describe('captain machine session loop (CAPPLAY-11)', () => {
   it('composes the verbatim domain body with no placeholder substitution', () => {
     const composed = _internal.composeCaptainPrompt({
       stateId: 'deciding',
-      sourceItem: 'CAPTAIN-1',
+      sourceItem: 'captain-1',
       prompt: DECISION_PROMPT,
       result: {},
-      allowedTools: [],
     });
     expect(composed).toBe(DECISION_PROMPT);
   });
@@ -1442,10 +1423,6 @@ class ScriptedRuntime {
     });
   }
 
-  unresolvedEffectEnvelopes(): readonly [] {
-    return [];
-  }
-
   async handleBossInput(turn: {
     text: string;
     signal: AbortSignal;
@@ -1483,8 +1460,8 @@ function shellEntry(
       id,
       command,
       intent: `${id} playbook`,
-      artifactSchema: 3,
-      runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
+      artifactSchema: 4,
+      runtimeProfile: { kind: 'bespoke', artifactSchema: 4 },
       requiredRoleIds: ['worker'],
       concurrentRoleSets: [],
       ...(summaryPolicy === undefined ? {} : { summaryPolicy }),
@@ -1534,12 +1511,28 @@ interface RegisteredEntry {
   } & Record<string, unknown>;
 }
 
+/**
+ * The repository the compiled playbooks of one test work in: their commands
+ * run for real, so a player that reports a commit has made one.
+ */
+let repository: string | undefined;
+afterEach(() => {
+  if (repository !== undefined) rmSync(repository, { recursive: true, force: true });
+  repository = undefined;
+});
+
+/** A player's report of work it has committed. */
+function committed(finalText: string, resumeToken?: string): PlayerScriptResult {
+  commitWork(repository!, finalText);
+  return { status: 'ok', finalText, ...(resumeToken === undefined ? {} : { resumeToken }) };
+}
+
+const headCommit = () => git(repository!, 'rev-parse', 'HEAD');
+
 function realEntry(entry: unknown, options?: unknown) {
+  repository ??= initWorktree();
   const source = entry as RegisteredEntry['entry'] & {
-    createRuntime: (
-      input: unknown,
-      hostCapabilities?: unknown,
-    ) => PlaybookRuntime;
+    createRuntime: (input: unknown) => PlaybookRuntime;
   };
   const runtimes: PlaybookRuntime[] = [];
   return {
@@ -1548,11 +1541,8 @@ function realEntry(entry: unknown, options?: unknown) {
     runtimes,
     entry: {
       ...source,
-      createRuntime: (input: unknown, hostCapabilities?: unknown) => {
-        const runtime =
-          source.artifactSchema === 3
-            ? source.createRuntime(input, hostCapabilities)
-            : source.createRuntime(input);
+      createRuntime: (input: unknown) => {
+        const runtime = source.createRuntime(input);
         runtimes.push(runtime);
         return runtime;
       },
@@ -1598,703 +1588,12 @@ interface ShellHarnessOptions {
   readonly sessionNamespace?: string;
   /** Current-session adapter selection for a named Captain-session player. */
   readonly playerAdapters?: Readonly<Record<string, string>>;
-  /** Physical repository results consumed by successive real schema-3 calls. */
-  readonly repositoryClassifications?: readonly TestRepositoryClassification[];
   /**
    * troubleshooting-1: the host supplies the session's replay record — here
    * every telemetry event the shell emitted, in order — and the deadline's
    * abort, so the shell can offer its investigation.
    */
   readonly runRecord?: boolean;
-}
-
-type TestRepositoryClassification =
-  | 'unchanged'
-  | 'one-descendant-commit';
-
-interface TestRepositoryCompletionEvidence {
-  readonly finalText?: string;
-  readonly semanticCandidate?: unknown;
-  readonly deferred?: {
-    readonly operationId: string;
-    readonly pendingQuestion: PlaybookEffectLogicalOperation['pendingQuestion'];
-    readonly playerContinuation: unknown;
-  };
-  readonly unresolved?: true;
-}
-
-interface TestRepositoryOperationSettlement {
-  readonly status: 'fulfilled' | 'rejected';
-  readonly value?: unknown;
-  readonly reason?: unknown;
-}
-
-interface TestRepositoryOperationContext {
-  readonly baseline: PlaybookRepositoryObservation;
-  readonly identity: { readonly worktree: string; readonly gitDir: string };
-  readonly playerContinuation?: unknown;
-  readonly invocationId?: string;
-  readonly roleId?: string;
-}
-
-type TestRepositoryOperation = (
-  context?: TestRepositoryOperationContext,
-) => Promise<unknown>;
-
-type TestRepositoryCompletion = (input: {
-  readonly boundary: PlaybookEffectBoundary;
-  readonly operation: TestRepositoryOperationSettlement;
-  readonly receipt: PlaybookRepositoryReceipt;
-  readonly outcomeReceipt: PlaybookRepositoryReceipt;
-  readonly roleId?: string;
-}) =>
-  | TestRepositoryCompletionEvidence
-  | Promise<TestRepositoryCompletionEvidence>;
-
-interface TestRepositoryRunOptions {
-  readonly mode?: 'continue' | 'park' | 'restore';
-  readonly operationId?: string;
-  readonly effectBoundary?: PlaybookEffectBoundaryStart;
-  readonly operation?: TestRepositoryOperation;
-  readonly completeEffectBoundary?: TestRepositoryCompletion;
-}
-
-interface TestRepositoryCohortRunOptions {
-  readonly invocationId?: string;
-  readonly roleIds?: readonly string[];
-  readonly dispositionsByRole?: Readonly<
-    Record<string, readonly TestRepositoryClassification[]>
-  >;
-  readonly effectBoundaries?: Readonly<
-    Record<string, PlaybookEffectBoundaryStart>
-  >;
-  readonly operations?: Readonly<Record<string, TestRepositoryOperation>>;
-  readonly completeEffectBoundary?: TestRepositoryCompletion;
-}
-
-const TEST_REPOSITORY_IDENTITY = Object.freeze({
-  worktree: '/test/worktree',
-  gitDir: '/test/worktree/.git',
-});
-const EMPTY_PROJECTION_DIGEST =
-  'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
-
-function testRepositoryObservation(head: string): PlaybookRepositoryObservation {
-  return Object.freeze({
-    ...TEST_REPOSITORY_IDENTITY,
-    head,
-    projection: Object.freeze({}),
-    projectionDigest: EMPTY_PROJECTION_DIGEST,
-  });
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function shellEffectHost(
-  entries: readonly RegisteredEntry[],
-  classifications: readonly TestRepositoryClassification[] = [],
-  authoritySessionId = 'e1000000-0000-4000-8000-000000000001',
-) {
-  let ledger = emptyPlaybookEffectLedger();
-  let observation = testRepositoryObservation('0'.repeat(39) + '1');
-  let commitSequence = 1;
-  let attemptSequence = 0;
-  let cohortSequence = 0;
-  const attemptIds = new Map<string, string>();
-  const scriptedClassifications = [...classifications];
-
-  const writeAhead = async (
-    commands: PlaybookEffectLedgerCommandBatch,
-  ): Promise<PlaybookEffectLedger> => {
-    const boundaries = [...ledger.boundaries];
-    const logicalOperations = [...ledger.logicalOperations];
-    for (const command of commands) {
-      if (command.kind === 'start-boundaries') {
-        for (const seed of command.boundaries) {
-          const attemptKey = `${seed.playbookId}:${seed.runtimeSessionId}:${seed.turnId}`;
-          let attemptId = attemptIds.get(attemptKey);
-          if (attemptId === undefined) {
-            attemptId = `e0000000-0000-4000-8000-${String(++attemptSequence).padStart(12, '0')}`;
-            attemptIds.set(attemptKey, attemptId);
-          }
-          boundaries.push({
-            ...seed,
-            sequence: boundaries.length + 1,
-            attemptId,
-            attemptNumber: 1,
-          });
-        }
-        continue;
-      }
-      if (command.kind === 'replace-boundaries') {
-        for (const { expected, next } of command.replacements) {
-          const index = boundaries.findIndex(
-            ({ boundaryId }) => boundaryId === expected.boundaryId,
-          );
-          if (index < 0 || !sameJson(boundaries[index], expected)) {
-            throw new Error('Captain integration effect boundary replacement is stale');
-          }
-          boundaries[index] = next;
-        }
-        continue;
-      }
-      if (command.kind === 'append-logical-operations') {
-        for (const operation of command.operations) {
-          logicalOperations.push({
-            ...operation,
-            sequence: logicalOperations.length + 1,
-          });
-        }
-        continue;
-      }
-      for (const { expected, next } of command.replacements) {
-        const index = logicalOperations.findIndex(
-          ({ operationId }) => operationId === expected.operationId,
-        );
-        if (index < 0 || !sameJson(logicalOperations[index], expected)) {
-          throw new Error('Captain integration logical-operation replacement is stale');
-        }
-        logicalOperations[index] = next;
-      }
-    }
-    ledger = assertPlaybookEffectLedger({
-      schemaVersion: 1,
-      revision: ledger.revision + 1,
-      boundaries,
-      logicalOperations,
-    });
-    return ledger;
-  };
-
-  const nextReceipt = (
-    baseline: PlaybookRepositoryObservation,
-  ): PlaybookRepositoryReceipt => {
-    const classification = scriptedClassifications.shift() ?? 'unchanged';
-    if (classification === 'unchanged') {
-      return Object.freeze({ classification, baseline, after: baseline });
-    }
-    let commitOid: string;
-    do {
-      commitSequence += 1;
-      commitOid = commitSequence.toString(16).padStart(40, '0');
-    } while (commitOid === baseline.head);
-    const after = testRepositoryObservation(commitOid);
-    return Object.freeze({
-      classification,
-      baseline,
-      after,
-      commitOid,
-    });
-  };
-
-  const settleOperation = async (
-    operation: TestRepositoryOperation,
-    context?: TestRepositoryOperationContext,
-  ): Promise<TestRepositoryOperationSettlement> => {
-    try {
-      return Object.freeze({
-        status: 'fulfilled',
-        value: await operation(context),
-      });
-    } catch (reason) {
-      return Object.freeze({ status: 'rejected', reason });
-    }
-  };
-
-  const completedBoundary = (
-    current: PlaybookEffectBoundary,
-    receipt: PlaybookRepositoryReceipt,
-    completion: TestRepositoryCompletionEvidence,
-    logicalOperationId?: string,
-  ): PlaybookEffectBoundary => ({
-    ...current,
-    ...(receipt.after === undefined ? {} : { after: receipt.after }),
-    physicalReceipt: receipt,
-    ...(completion.finalText === undefined
-      ? {}
-      : { finalText: completion.finalText }),
-    ...(completion.semanticCandidate === undefined
-      ? {}
-      : { semanticCandidate: completion.semanticCandidate as never }),
-    ...(logicalOperationId === undefined ? {} : { logicalOperationId }),
-  });
-
-  const capabilityById = Object.fromEntries(
-    entries
-      .filter(({ entry }) => entry.artifactSchema === 3)
-      .map(({ entry }) => {
-        const playbookId = entry.id;
-        const authority = {
-          playbookId,
-          artifactSchema: 3 as const,
-          cwd: TEST_REPOSITORY_IDENTITY.worktree,
-          sessionId: authoritySessionId,
-          leaseOwnerToken: 'e2000000-0000-4000-8000-000000000001',
-          canonicalWorktree: TEST_REPOSITORY_IDENTITY,
-          requiredRoleIds: entry.requiredRoleIds,
-          concurrentRoleSets:
-            (entry.concurrentRoleSets as readonly (readonly string[])[]) ?? [],
-        };
-
-        const runExclusive = async (raw: unknown) => {
-          const options = raw as TestRepositoryRunOptions;
-          if (
-            options.effectBoundary === undefined ||
-            options.operation === undefined ||
-            options.completeEffectBoundary === undefined
-          ) {
-            throw new Error('Captain integration exclusive effect is incomplete');
-          }
-          const baseline = observation;
-          const seed = {
-            ...options.effectBoundary,
-            playbookId,
-            canonicalWorktree: TEST_REPOSITORY_IDENTITY,
-            baseline,
-          };
-          await writeAhead([{ kind: 'start-boundaries', boundaries: [seed] }]);
-          const started = ledger.boundaries.find(
-            ({ boundaryId }) => boundaryId === seed.boundaryId,
-          )!;
-          const operation = await settleOperation(options.operation, {
-            baseline,
-            identity: TEST_REPOSITORY_IDENTITY,
-          });
-          const receipt = nextReceipt(baseline);
-          observation = receipt.after ?? baseline;
-          const completion = await options.completeEffectBoundary({
-            boundary: started,
-            operation,
-            receipt,
-            outcomeReceipt: receipt,
-          });
-          const current = ledger.boundaries.find(
-            ({ boundaryId }) => boundaryId === seed.boundaryId,
-          )!;
-          const operationId = completion.deferred?.operationId;
-          const commands: PlaybookEffectLedgerCommandBatch = [
-            {
-              kind: 'replace-boundaries',
-              replacements: [
-                {
-                  expected: current,
-                  next: completedBoundary(
-                    current,
-                    receipt,
-                    completion,
-                    operationId,
-                  ),
-                },
-              ],
-            },
-            ...(completion.deferred === undefined
-              ? []
-              : [
-                  {
-                    kind: 'append-logical-operations' as const,
-                    operations: [
-                      {
-                        operationId: completion.deferred.operationId,
-                        playbookId,
-                        runtimeSessionId: current.runtimeSessionId,
-                        boundaryIds: [current.boundaryId],
-                        originalBaseline: current.baseline,
-                        checkpoint: receipt.after!,
-                        pendingQuestion: completion.deferred.pendingQuestion!,
-                        playerContinuation:
-                          completion.deferred.playerContinuation as never,
-                        checkpointRestorationEligible: false,
-                      },
-                    ],
-                  },
-                ]),
-          ];
-          const effectLedger = await writeAhead(commands);
-          return {
-            operation,
-            receipt,
-            effectLedger,
-            ...(completion.deferred === undefined
-              ? {}
-              : { deferredStatus: 'bound' as const }),
-          };
-        };
-
-        const runCohort = async (raw: unknown) => {
-          const options = raw as TestRepositoryCohortRunOptions;
-          const invocationId = options.invocationId;
-          const roleIds = [...(options.roleIds ?? [])];
-          const declaredRoleSet = authority.concurrentRoleSets.some(
-            (declared) =>
-              declared.length === roleIds.length &&
-              declared.every((roleId) => roleIds.includes(roleId)),
-          );
-          if (
-            typeof invocationId !== 'string' ||
-            invocationId.length === 0 ||
-            roleIds.length !== 2 ||
-            new Set(roleIds).size !== roleIds.length ||
-            !declaredRoleSet ||
-            options.dispositionsByRole === undefined ||
-            options.effectBoundaries === undefined ||
-            options.operations === undefined ||
-            options.completeEffectBoundary === undefined ||
-            roleIds.some(
-              (roleId) =>
-                !sameJson(options.dispositionsByRole![roleId], ['unchanged']) ||
-                options.effectBoundaries![roleId] === undefined ||
-                typeof options.operations![roleId] !== 'function',
-            )
-          ) {
-            throw new Error(
-              'Captain integration cohort must be one declared two-role all-unchanged set',
-            );
-          }
-
-          const baseline = observation;
-          const cohortId = `f0000000-0000-4000-8000-${String(++cohortSequence).padStart(12, '0')}`;
-          const seeds = roleIds.map((roleId) => ({
-            ...options.effectBoundaries![roleId],
-            cohortId,
-            playbookId,
-            canonicalWorktree: TEST_REPOSITORY_IDENTITY,
-            baseline,
-          }));
-          await writeAhead([
-            { kind: 'start-boundaries', boundaries: seeds },
-          ]);
-          const started = Object.fromEntries(
-            seeds.map((seed) => [
-              seed.roleId,
-              ledger.boundaries.find(
-                ({ boundaryId }) => boundaryId === seed.boundaryId,
-              )!,
-            ]),
-          );
-          const operationEntries = await Promise.all(
-            roleIds.map(async (roleId) => [
-              roleId,
-              await settleOperation(options.operations![roleId]!, {
-                baseline,
-                identity: TEST_REPOSITORY_IDENTITY,
-                invocationId,
-                roleId,
-              }),
-            ] as const),
-          );
-          const operations = Object.fromEntries(operationEntries);
-          const receipt = nextReceipt(baseline);
-          if (receipt.classification !== 'unchanged') {
-            throw new Error(
-              'Captain integration cohort repository receipt was not unchanged',
-            );
-          }
-          observation = receipt.after ?? baseline;
-
-          const completionSettlements = await Promise.allSettled(
-            roleIds.map((roleId) =>
-              options.completeEffectBoundary!({
-                boundary: started[roleId]!,
-                operation: operations[roleId]!,
-                receipt,
-                outcomeReceipt: receipt,
-                roleId,
-              }),
-            ),
-          );
-          const completions = completionSettlements.map((settlement) => {
-            if (settlement.status === 'rejected') throw settlement.reason;
-            return settlement.value;
-          });
-          const current = roleIds.map((roleId) =>
-            ledger.boundaries.find(
-              ({ boundaryId }) =>
-                boundaryId === started[roleId]!.boundaryId,
-            )!,
-          );
-          const deferredCompletions = current.flatMap((boundary, index) => {
-            const deferred = completions[index]!.deferred;
-            return deferred === undefined
-              ? []
-              : [
-                  {
-                    operationId: deferred.operationId,
-                    playbookId,
-                    runtimeSessionId: boundary.runtimeSessionId,
-                    boundaryIds: [boundary.boundaryId],
-                    originalBaseline: boundary.baseline,
-                    checkpoint: receipt.after!,
-                    pendingQuestion: deferred.pendingQuestion,
-                    playerContinuation: deferred.playerContinuation as never,
-                    checkpointRestorationEligible: false,
-                  },
-                ];
-          });
-          const effectLedger = await writeAhead([
-            {
-              kind: 'replace-boundaries',
-              replacements: current.map((boundary, index) => ({
-                expected: boundary,
-                next: completedBoundary(
-                  boundary,
-                  receipt,
-                  completions[index]!,
-                  completions[index]!.deferred?.operationId,
-                ),
-              })),
-            },
-            ...(deferredCompletions.length === 0
-              ? []
-              : [
-                  {
-                    kind: 'append-logical-operations' as const,
-                    operations: deferredCompletions,
-                  },
-                ]),
-          ]);
-          const receipts = Object.fromEntries(
-            roleIds.map((roleId) => {
-              const acknowledged = effectLedger.boundaries.find(
-                ({ boundaryId }) =>
-                  boundaryId === started[roleId]!.boundaryId,
-              )?.physicalReceipt;
-              if (
-                acknowledged === undefined ||
-                !sameJson(acknowledged, receipt)
-              ) {
-                throw new Error(
-                  'Captain integration cohort ledger did not acknowledge every receipt atomically',
-                );
-              }
-              return [roleId, acknowledged];
-            }),
-          );
-          return {
-            baseline,
-            invocationId,
-            operations,
-            receipts,
-            effectLedger,
-          };
-        };
-
-        const runDeferred = async (raw: unknown) => {
-          const options = raw as TestRepositoryRunOptions;
-          const currentOperation = ledger.logicalOperations.find(
-            ({ operationId }) => operationId === options.operationId,
-          );
-          if (currentOperation === undefined) {
-            throw new Error('Captain integration deferred operation is absent');
-          }
-          if (options.mode === 'park') {
-            const {
-              checkpoint: _checkpoint,
-              pendingQuestion: _pendingQuestion,
-              playerContinuation: _playerContinuation,
-              ...parked
-            } = currentOperation;
-            return {
-              status: 'parked' as const,
-              effectLedger: await writeAhead([
-                {
-                  kind: 'replace-logical-operations',
-                  replacements: [
-                    { expected: currentOperation, next: parked },
-                  ],
-                },
-              ]),
-            };
-          }
-          if (options.mode === 'restore') {
-            const next = {
-              ...currentOperation,
-              checkpointRestorationEligible: false,
-            };
-            return {
-              status: 'restored' as const,
-              effectLedger: await writeAhead([
-                {
-                  kind: 'replace-logical-operations',
-                  replacements: [
-                    { expected: currentOperation, next },
-                  ],
-                },
-              ]),
-            };
-          }
-          if (
-            options.effectBoundary === undefined ||
-            options.operation === undefined ||
-            options.completeEffectBoundary === undefined ||
-            currentOperation.checkpoint === undefined
-          ) {
-            throw new Error('Captain integration deferred continuation is incomplete');
-          }
-          const seed = {
-            ...options.effectBoundary,
-            logicalOperationId: currentOperation.operationId,
-            playbookId,
-            canonicalWorktree: TEST_REPOSITORY_IDENTITY,
-            baseline: currentOperation.checkpoint,
-          };
-          const {
-            checkpoint: _checkpoint,
-            pendingQuestion: _pendingQuestion,
-            playerContinuation,
-            ...unbound
-          } = currentOperation;
-          const startingOperation = {
-            ...unbound,
-            boundaryIds: [...currentOperation.boundaryIds, seed.boundaryId],
-          };
-          await writeAhead([
-            { kind: 'start-boundaries', boundaries: [seed] },
-            {
-              kind: 'replace-logical-operations',
-              replacements: [
-                { expected: currentOperation, next: startingOperation },
-              ],
-            },
-          ]);
-          const started = ledger.boundaries.find(
-            ({ boundaryId }) => boundaryId === seed.boundaryId,
-          )!;
-          const operation = await settleOperation(options.operation, {
-            baseline: currentOperation.checkpoint,
-            identity: TEST_REPOSITORY_IDENTITY,
-            playerContinuation,
-          });
-          const receipt = nextReceipt(currentOperation.checkpoint);
-          observation = receipt.after ?? currentOperation.checkpoint;
-          const outcomeReceipt: PlaybookRepositoryReceipt = {
-            ...receipt,
-            baseline: currentOperation.originalBaseline,
-          };
-          const completion = await options.completeEffectBoundary({
-            boundary: started,
-            operation,
-            receipt,
-            outcomeReceipt,
-          });
-          const currentBoundary = ledger.boundaries.find(
-            ({ boundaryId }) => boundaryId === seed.boundaryId,
-          )!;
-          const currentLogicalOperation = ledger.logicalOperations.find(
-            ({ operationId }) => operationId === currentOperation.operationId,
-          )!;
-          const rebound =
-            completion.deferred !== undefined &&
-            receipt.classification === 'unchanged';
-          const nextLogicalOperation = rebound
-            ? {
-                ...currentLogicalOperation,
-                checkpoint: receipt.after,
-                pendingQuestion: completion.deferred!.pendingQuestion,
-                playerContinuation:
-                  completion.deferred!.playerContinuation as never,
-                checkpointRestorationEligible: false,
-              }
-            : completion.deferred !== undefined || completion.unresolved === true
-              ? currentLogicalOperation
-              : { ...currentLogicalOperation, logicalReceipt: outcomeReceipt };
-          const effectLedger = await writeAhead([
-            {
-              kind: 'replace-boundaries',
-              replacements: [
-                {
-                  expected: currentBoundary,
-                  next: completedBoundary(
-                    currentBoundary,
-                    receipt,
-                    completion,
-                    currentOperation.operationId,
-                  ),
-                },
-              ],
-            },
-            {
-              kind: 'replace-logical-operations',
-              replacements: [
-                {
-                  expected: currentLogicalOperation,
-                  next: nextLogicalOperation,
-                },
-              ],
-            },
-          ]);
-          return {
-            status: 'continued' as const,
-            operation,
-            receipt,
-            effectLedger,
-            ...(completion.deferred !== undefined || completion.unresolved === true
-              ? {}
-              : { logicalReceipt: outcomeReceipt }),
-            ...(completion.deferred === undefined
-              ? {}
-              : { deferredStatus: rebound ? ('bound' as const) : ('unresolved' as const) }),
-          };
-        };
-
-        return [
-          playbookId,
-          {
-            authority,
-            repository: {
-              identity: TEST_REPOSITORY_IDENTITY,
-              observe: async () => observation,
-              async prepareEntry(
-                _mode: RepositoryEntryOptions['mode'],
-                signal: AbortSignal,
-              ): Promise<RepositoryEntryResult> {
-                const effects = { initialized: false };
-                if (signal.aborted) {
-                  return {
-                    status: 'failed',
-                    cause: { phase: 'cancelled', reason: 'Repository entry cancelled' },
-                    effects,
-                  };
-                }
-                // This fixture already has a committed HEAD in both modes.
-                // Only a player call consumes a scripted repository receipt.
-                return {
-                  status: 'ready',
-                  identity: TEST_REPOSITORY_IDENTITY,
-                  head: observation.head,
-                  effects,
-                };
-              },
-              acquire: async () => ({}),
-              runExclusive,
-              runCohort,
-              runDeferred,
-            },
-            effectLedger: {
-              snapshot: () => ledger,
-              writeAhead,
-            },
-          },
-        ];
-      }),
-  );
-
-  return {
-    capabilityById,
-    replaceEffectLedger(value: PlaybookEffectLedger) {
-      ledger = assertPlaybookEffectLedger(structuredClone(value));
-      const open = ledger.logicalOperations.findLast(
-        ({ logicalReceipt }) => logicalReceipt === undefined,
-      );
-      observation =
-        open?.checkpoint ??
-        ledger.boundaries.findLast(
-          ({ physicalReceipt }) => physicalReceipt !== undefined,
-        )?.after ??
-        testRepositoryObservation('0'.repeat(39) + '1');
-    },
-  };
 }
 
 /**
@@ -2330,7 +1629,7 @@ function decideSourceItemOf(
   prompt: string,
 ): 'DECIDE-1' | 'DECIDE-2' | 'DECIDE-3' | undefined {
   if (!prompt.includes(GOVERNED_ADJUDICATION_MARKER)) return undefined;
-  if (prompt.includes('\n- `committed` — ')) return 'DECIDE-3';
+  if (prompt.includes('\n- `synthesized` — ')) return 'DECIDE-3';
   if (prompt.includes('\n- `proposed` — Reviewer ')) return 'DECIDE-2';
   if (prompt.includes('\n- `proposed` — Coder ')) return 'DECIDE-1';
   return undefined;
@@ -2381,12 +1680,6 @@ function makeShellHarness(
   }
   const sessionIdAt = (sequence: number): string =>
     `${sessionNamespace}0000-0000-4000-8000-${String(sequence).padStart(12, '0')}`;
-  // Keep the logical Captain-session authority distinct from the internal
-  // runtime session IDs allocated by the shell.
-  const effectHost = shellEffectHost(
-    entries,
-    harnessOptions.repositoryClassifications,
-  );
   const shell = createPlaybookCaptainShell(
     {
       playbooks,
@@ -2403,7 +1696,7 @@ function makeShellHarness(
     {
       loadModule: async (specifier: string) => modules[specifier],
       createSessionId: () => sessionIdAt(++sessionSequence),
-      hostCapabilities: effectHost.capabilityById,
+      cwd: repository ?? tmpdir(),
       ...(harnessOptions.runRecord
         ? {
             readRunRecord: async (options?: { afterSeq?: number }) => ({
@@ -2526,7 +1819,6 @@ function makeShellHarness(
     // The host surfaces themselves, so a row can enumerate the ports the
     // shell is actually given rather than a list someone typed.
     session,
-    replaceEffectLedger: effectHost.replaceEffectLedger,
     failRepliesFrom(prefix: string, message: string) {
       replyFailure = { prefix, message };
     },
@@ -2582,12 +1874,11 @@ function classifyFromPrompt(prompt: string): unknown {
       ...(questionId === undefined ? {} : { questionId }),
     };
   }
-  return { type: 'START_CODE' };
+  return { type: 'BOSS_INTENT' };
 }
 
 interface RealArtifactScript {
   readonly players?: ShellHarnessOptions['players'];
-  readonly repositoryClassifications?: readonly TestRepositoryClassification[];
   /** Reply to the CODE adjudication judge call. */
   readonly adjudicate?: (prompt: string) => unknown;
   /** Controller selection, chosen from the digest the shell composed. */
@@ -2615,11 +1906,6 @@ function realArtifactHarness(
   return makeShellHarness([...entries], [], {
     ...options,
     ...(script.players === undefined ? {} : { players: script.players }),
-    ...(script.repositoryClassifications === undefined
-      ? {}
-      : {
-          repositoryClassifications: script.repositoryClassifications,
-        }),
     captain: (prompt) => {
       // An investigation's record quotes the run's judge traffic, so it is
       // told apart by its own first line before any marker it quotes.
@@ -2669,19 +1955,19 @@ const REVIEW_ASSESSMENTS = {
   clean: {
     terminalId: 'done',
     guard: 'noFindings',
-    meaning: 'Review complete. No findings remain at the evaluated revision.',
+    meaning: 'The review ended with verdict clean: Reviewer left no findings.',
     report: 'The reviewed change meets the requested criteria.\nThe required check passed and no findings remain.',
   },
   'ready-with-findings': {
     terminalId: 'passedWithFindings',
     guard: 'readyWithFindings',
-    meaning: 'Review complete. The reviewed scope is ready for the stated use with the reported findings.',
+    meaning: 'The review ended in the third round with verdict ready-with-findings.',
     report: 'The required check passed. The design is ready to guide implementation.\n1. Clarify the comment in the first implementation task and check it in review.',
   },
   blocked: {
     terminalId: 'unsettled',
     guard: 'hasFindings',
-    meaning: 'Review complete after three rounds. Remaining findings block readiness at the evaluated revision.',
+    meaning: 'The review ended in the third round with verdict blocked: findings remain unsettled.',
     report: 'The required check failed at the evaluated revision.\n1. Restore the missing validation before relying on the change.',
   },
 } as const;
@@ -2698,7 +1984,7 @@ function reviewRounds(verdict: ReviewVerdict) {
   return {
     playerReply(prompt: string): PlayerScriptResult {
       if (prompt.includes('Accept or rebut each finding')) {
-        return okReply(dispositions++ === 0 ? fix : rebuttal);
+        return dispositions++ === 0 ? committed(fix) : okReply(rebuttal);
       }
       if (prompt.includes('Begin the review.') ||
           prompt.includes('Review the cumulative committed scope') ||
@@ -2815,8 +2101,8 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
   };
 
   const completionAdjudication = (prompt: string): unknown => {
-    if (prompt.includes('`directCommit`')) {
-      return { guard: 'directCommit' };
+    if (prompt.includes('`directImplementation`')) {
+      return { guard: 'directImplementation' };
     }
     if (prompt.includes('`noFindings`')) return { guard: 'noFindings' };
     throw new Error(`unexpected completion adjudication prompt: ${prompt}`);
@@ -2833,11 +2119,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       {
         players: (_playerId, prompt) => {
           if (prompt.includes('First determine whether the request starts a new change intent')) {
-            return {
-              status: 'ok',
-              finalText: 'Committed after the answer.\nCommit: abc123',
-              resumeToken: 'target-coder-token',
-            };
+            return committed('Committed after the answer.', 'target-coder-token');
           }
           if (prompt.includes('Begin the review.')) {
             return {
@@ -2848,7 +2130,6 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
           }
           throw new Error(`unexpected completion player prompt: ${prompt}`);
         },
-        repositoryClassifications: ['one-descendant-commit'],
         adjudicate: completionAdjudication,
         decide: retainedDecision,
         closing: () => 'The retained CODE run advanced.',
@@ -2863,7 +2144,6 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     generation: PlaybookCaptainRetainedGeneration,
     turnId = 1,
   ): Promise<void> => {
-    harness.replaceEffectLedger(structuredClone(generation.effectLedger));
     await harness.init();
     await harness.shell.installRetainedGenerations({
       code: structuredClone(generation),
@@ -3032,16 +2312,13 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     await adoptWithoutDriving(target.harness, generation);
     expect(target.code.runtimes[0]?.describe?.()).toMatchObject({ state: { stateId: 'failed' }, lastError: { message: 'coder exploded', cause: { code: 'player-failed' } } });
     expect(target.harness.playerCalls).toEqual([]);
-    // DR-040 §4 / playbook-runtime-71: out of a governed failure whose attempt
-    // is not proven effect-free, the adopted leaf offers its checkpoint retry
-    // only — no `jump:firstPhase` back into the failed attempt's work.
     expect(
       target.code.runtimes[0]?.describe?.().actions.map(({ id }) => id),
-    ).toEqual(['retry:START_CODE']);
+    ).toEqual(['retry:step', 'jump:firstPhase']);
     // DR-063 §4: the adopted failure still explains itself in the Boss-visible
     // report, with the cause the source runtime decided and the controls list.
     const adoptedReport = target.harness.surfaced.at(-1) ?? '';
-    expect(adoptedReport).toContain('✕ player-failed · coder');
+    expect(adoptedReport).toContain('✕ player-failed · coder: the coder call failed with the error `coder exploded`.');
     expect(adoptedReport).toContain('▸ Stop /code');
     expect(adoptedReport).not.toMatch(/jump|firstPhase/);
 
@@ -3063,11 +2340,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       {
         players: (_playerId, prompt) => {
           if (prompt.includes('First determine whether the request starts a new change intent')) {
-            return {
-              status: 'ok',
-              finalText: 'Implemented the change.\nCommit: abc123',
-              resumeToken: 'source-code-token',
-            };
+            return committed('Implemented the change.', 'source-code-token');
           }
           if (prompt.includes('Begin the review.')) {
             return {
@@ -3078,10 +2351,9 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
           }
           throw new Error(`unexpected nested source player prompt: ${prompt}`);
         },
-        repositoryClassifications: ['one-descendant-commit'],
         adjudicate: (prompt) =>
-          prompt.includes('`directCommit`')
-            ? { guard: 'directCommit' }
+          prompt.includes('`directImplementation`')
+            ? { guard: 'directImplementation' }
             : { guard: 'needsBossReply' },
         decide: retainedDecision,
         closing: () => 'The nested review is waiting on Boss.',
@@ -3097,7 +2369,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       {
         playbookId: 'code',
         runtime: {
-          state: { stateId: 'reviewIntent' },
+          state: { stateId: 'review' },
           suspendedCall: {
             playbookId: 'review',
             childSessionId: generation.frames[1]?.sessionId,
@@ -3138,11 +2410,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
             };
           }
           if (prompt.includes('Accept or rebut each finding')) {
-            return {
-              status: 'ok',
-              finalText: 'Accepted and fixed.\nCommit: def456',
-              resumeToken: 'target-coder-token',
-            };
+            return committed('Accepted and fixed.', 'target-coder-token');
           }
           if (prompt.includes('Review the cumulative committed scope')) {
             return {
@@ -3153,11 +2421,6 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
           }
           throw new Error(`unexpected nested target player prompt: ${prompt}`);
         },
-        repositoryClassifications: [
-          'unchanged',
-          'one-descendant-commit',
-          'unchanged',
-        ],
         adjudicate: (prompt) => {
           const output = judgedOutput(prompt);
           if (output.includes('stale in the advanced world')) {
@@ -3278,7 +2541,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     await harness.turn('/code ask the worker', 1);
     expect(harness.surfaced.at(-1)).toContain(CODE_PENDING_QUESTION);
     expect(harness.surfaced.at(-1)).toContain('the reported action completed');
-    expect(harness.surfaced.at(-1)).not.toContain('runFirstPhase');
+    expect(harness.surfaced.at(-1)).not.toContain('firstPhase');
     expect(harness.statuses.some((status) => status.includes(' asks: '))).toBe(false);
     expect(harness.shell.exportSnapshot()!.mode).toBe('engaged.parked');
     await harness.shell.dispose?.();
@@ -3303,7 +2566,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       const reply = harness.surfaced.at(-1)!;
       expect(reply).toContain(CODE_PENDING_QUESTION);
       expect(reply).not.toContain('could not simplify');
-      expect(reply).not.toContain('runFirstPhase');
+      expect(reply).not.toContain('firstPhase');
       expect(reply).toContain(mode === 'rejected' ? 'rejected and nothing ran' : mode === 'failed' ? 'ended with a failure' : 'No action was selected or run');
       await harness.shell.dispose?.();
     },
@@ -3320,11 +2583,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       {
         players: (_playerId, prompt) => {
           if (prompt.includes('First determine whether the request starts a new change intent')) {
-            return {
-              status: 'ok',
-              finalText: 'Implemented the change.\nCommit: abc123',
-              resumeToken: 'source-code-token',
-            };
+            return committed('Implemented the change.', 'source-code-token');
           }
           if (prompt.includes('Begin the review.')) {
             if (breakReview) {
@@ -3340,10 +2599,9 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
           }
           throw new Error(`unexpected unfinished source prompt: ${prompt}`);
         },
-        repositoryClassifications: ['one-descendant-commit'],
         adjudicate: (prompt) => {
-          if (prompt.includes('`directCommit`')) {
-            return { guard: 'directCommit' };
+          if (prompt.includes('`directImplementation`')) {
+            return { guard: 'directImplementation' };
           }
           if (breakReview) {
             throw new Error('the failed Reviewer call must not be adjudicated');
@@ -3369,10 +2627,10 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     if (dismissed) {
       expect(stopped.mode).toBe('chat');
       expect(source.statuses).toContain('◇ /code finished');
-      expect(source.closingPrompts().at(-1)).toContain("CODE stopped without a valid final review assessment");
+      expect(source.closingPrompts().at(-1)).toContain("The one review returned an unknown verdict or an invalid record");
     } else {
       expect(stopped).toMatchObject({ mode: 'engaged.parked' });
-      expect(stopped.mode === 'engaged.parked' && stopped.frames.map(frame => frame.runtime.state.stateId)).toEqual(['reviewIntent', 'failed']);
+      expect(stopped.mode === 'engaged.parked' && stopped.frames.map(frame => frame.runtime.state.stateId)).toEqual(['review', 'failed']);
       expect(traceEvents(source).filter(({ type }) => type === 'playbook.call.finished')).toHaveLength(0);
     }
     const retainedAfterTerminal = retainedGeneration(source);
@@ -3422,7 +2680,6 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       const harness = realArtifactHarness([review], {
         players: (_playerId, prompt, index) =>
           index === 0 ? okReply(REVIEW_QUESTION) : rounds.playerReply(prompt),
-        repositoryClassifications: ['unchanged', 'unchanged', 'one-descendant-commit'],
         adjudicate: (prompt) => judgedOutput(prompt) === REVIEW_QUESTION
           ? { guard: 'needsBossReply' }
           : rounds.adjudicate(prompt),
@@ -3461,15 +2718,11 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
         expect(harness.playerCalls).toEqual(['review-reviewer', ...expectedRoles]);
         expect(harness.playerPrompts[1]).toContain(answer);
         expect(harness.playerPrompts[1]).toContain(REVIEW_QUESTION);
-        const evaluatedRevision = (verdict === 'clean' ? '1' : '2').padStart(40, '0');
+        const evaluatedRevision = headCommit();
         const settlement = harness.shell.exportSettlement()!;
         expect(settlement.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: 'review' }]);
         const snapshot = harness.shell.exportSnapshot()!;
         expect(snapshot.mode).toBe('chat');
-        expect(snapshot.effectLedger.boundaries.at(-1)).toMatchObject({
-          finalText: report,
-          physicalReceipt: { classification: 'unchanged', after: { head: evaluatedRevision } },
-        });
         expect(traceEvents(harness)).toContainEqual(expect.objectContaining({
           playbookId: 'review',
           type: 'boss.input.settled',
@@ -3496,7 +2749,6 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
         const afterResume = harness.shell.exportSnapshot()!;
         expect(afterResume).toMatchObject({ mode: 'chat', lastSettlementStatus: 'rejected' });
         expect(afterResume.journal.slice(0, snapshot.journal.length)).toEqual(snapshot.journal);
-        expect(afterResume.effectLedger).toEqual(snapshot.effectLedger);
         expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([]);
         expect(review.runtimes).toHaveLength(1);
         expect(harness.playerCalls).toHaveLength(expectedRoles.length + 1);
@@ -3553,7 +2805,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     expect(sourceDecide.runtimes[0]?.adopt).toBeUndefined();
     expect(
       sourceDecide.runtimes[0]?.retainedGenerationMetadata,
-    ).toEqual({ unfinishedFinalStateIds: ['reportedReviewFailure'] });
+    ).toEqual({ unfinishedFinalStateIds: ['reviewFailed'] });
     expect(source.shell.exportSnapshot()).toMatchObject({
       mode: 'engaged.parked',
       pendingBossQuestions: expect.arrayContaining([
@@ -3619,7 +2871,7 @@ describe('DR-112 an investigation selection reaches the shell (captain-playbook-
       const engaged = state === 'a run engaged';
       const code = shellEntry('code', 'code', {
         control: {
-          actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step', standing: 'ready' }],
+          actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step' }],
           apply: () => ({ disposition: 'applied' }),
         },
       });
@@ -3644,7 +2896,7 @@ describe('DR-112 an investigation selection reaches the shell (captain-playbook-
       // selection as `runtime` and moved on to reporting, with no re-ask.
       expect(calls.filter(isShellDecisionPrompt)).toHaveLength(1);
       expect(calls.filter(isShellClosingPrompt)).toHaveLength(1);
-      expect(calls.join('\n')).not.toContain('Your previous control reply was rejected');
+      expect(calls.join('\n')).not.toContain('Your previous reply was rejected');
       const closingPrompt = calls.find(isShellClosingPrompt)!;
       // The refusal is the shell's settlement of the selection it received.
       expect(closingPrompt).toContain('Settlement status: rejected');
@@ -3712,7 +2964,7 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
   it('grounds the result-phase call in a failed receipt and surfaces its validated prose', async () => {
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step' }],
         apply: () => ({
           disposition: 'failed',
           error: { name: 'TypeError', message: 'guard lookup exploded' },
@@ -3771,9 +3023,9 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     // Setup: a parse-resolved `/code` start whose first player call errors,
     // parking the real CODE machine in its own `failed` state.
     await harness.turn('/code continue IR-036 task 4', 1);
-    expect(harness.statuses).toContain('START_CODE');
+    expect(harness.statuses).toContain('BOSS_INTENT');
     expect(harness.statuses).toContain(
-      '⤷ coder: Coder runs the first phase: a direct change, a new IR, or an existing IR\'s next unfinished task.',
+      '⤷ coder: Coder carries out the first phase of the coding request.',
     );
     expect(harness.statuses).toContain(
       '◆ workflow failed; awaiting Boss recovery.',
@@ -3813,7 +3065,7 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     // status answer reflects, and an id is not Boss-appropriate text
     // (CAPPLAY-5). The retired `state value <id>` form appears nowhere.
     expect(decision!.prompt).toContain(
-      'Leaf /code: state: CODE parked after a control-plane failure and waits for Boss to restart or resume it.; tags playbook.parked; quiescent; status active',
+      'Leaf /code: state: The run stopped on a failure that Boss can recover from.; tags playbook.parked; quiescent; status active',
     );
     expect(decision!.prompt).not.toContain('state value');
     // PBRT-52 / CAPTAIN-9: the context block is CODE's declared projection,
@@ -3821,14 +3073,13 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     // JSON document. Every member CODE does not export — the resolved
     // roster, the option value, and the player-authored text — stays out of
     // the durable conversation entirely.
-    // CODE's declared projection (`phaseOutcome`, `irNumber`, `codeCommit`,
-    // `evaluatedRevision`) is unset at this first-phase failure, so the shell
-    // omits the context block instead of exposing the rest of `CodeContext`.
+    // CODE's declared projection (`irNumber`, `irTask`) is unset at this
+    // first-phase failure, so the shell omits the context block instead of
+    // exposing the rest of the machine's context.
     expect(decision!.prompt).not.toContain('Leaf context:');
     for (const excluded of [
       'irNumber',
       'irTask',
-      'nextIrTask',
       'callerInput',
       'runResults',
       'coderPlayer',
@@ -3841,25 +3092,27 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
       'Last error: {"name":"Error","message":"coder exploded"}',
     );
     expect(decision!.prompt).toContain(
-      '- retry:START_CODE: Retry: Coder runs the first phase: a direct change, a new IR, or an existing IR\'s next unfinished task.',
+      '- retry:step: Retry in a new conversation with the step\'s whole instruction: Coder carries out the first phase of the coding request.',
     );
     // The healthy path carries no journal-derived recap.
     expect(decision!.prompt).not.toContain('[Conversation recap]');
 
-    // The selection was applied for real: the retry replayed START_CODE and
+    // The selection was applied for real: the retry replayed the step and
     // the coder ran again — a genuine recovery attempt, not a dead turn.
     expect(harness.playerCalls).toHaveLength(2);
     const closing = harness.closingPrompts().at(-1) ?? '';
     expect(closing).toContain('Settlement status: ok');
     expect(closing).toContain('Runtime action receipt: executed');
-    expect(closing).toContain('- Applied "retry:START_CODE" on /code.');
+    expect(closing).toContain('- Applied "retry:step" on /code.');
     // The settled leaf reaches the result phase by its meaning too.
     expect(closing).toContain(
       "state: Waiting for Boss to answer the acting agent's question.",
     );
     expect(closing).not.toContain('awaitBossReply');
+    // recovery-33: the fixture's player names no conversation.
     expect(harness.surfaced.at(-1)).toBe(
-      'The retry ran; CODE is waiting on your answer.',
+      'The retry ran; CODE is waiting on your answer.\n\n' +
+        'Your answer begins a new conversation with the step\'s whole instruction, because the earlier conversation is not available.',
     );
 
     // Turns 2-4 (reconstructions): each settles grounded, none is a dead
@@ -3915,9 +3168,6 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     expect(snapshot?.frames?.[0]?.runtime.state.stateId).toBe('failed');
     // The invocation checkpoint preserves the exact interrupted step.
     expect(Object.keys(snapshot!.frames![0]!.runtime).sort()).toEqual([
-      'delivery',
-      'effectLedger',
-      'failedEffectAttempt',
       'machine',
       'pendingBossQuestions',
       'playbookId',
@@ -3927,12 +3177,6 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
       'sequences',
       'state',
     ]);
-    const stopped = snapshot!.frames![0]!.runtime;
-    expect(stopped.delivery).toEqual({
-      scopeId: expect.any(String),
-      milestones: [],
-      boundaryIds: [stopped.effectLedger.boundaries[0]!.boundaryId],
-    });
 
     // A second process: a fresh shell, a fresh CODE runtime, no recorded
     // Boss event anywhere — only the restored snapshot.
@@ -3947,7 +3191,6 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
       decide: retryOrGroundedReply,
       closing: () => 'The retry ran; CODE is waiting on your answer.',
     });
-    continued.replaceEffectLedger(structuredClone(snapshot!.effectLedger));
     await continued.shell.restore(
       continued.session as never,
       assertPlaybookCaptainShellSnapshot(structuredClone(snapshot)),
@@ -3958,15 +3201,16 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     // the same label, as the process that reached the failure.
     const decision = continued.decisionPrompts().at(-1) ?? '';
     expect(decision).toContain(
-      '- retry:START_CODE: Retry: Coder runs the first phase: a direct change, a new IR, or an existing IR\'s next unfinished task.',
+      '- retry:step: Retry in a new conversation with the step\'s whole instruction: Coder carries out the first phase of the coding request.',
     );
     // And it was applied for real: the coder ran again in this process, once.
     expect(continued.playerCalls).toHaveLength(1);
     const closing = continued.closingPrompts().at(-1) ?? '';
     expect(closing).toContain('Runtime action receipt: executed');
-    expect(closing).toContain('- Applied "retry:START_CODE" on /code.');
+    expect(closing).toContain('- Applied "retry:step" on /code.');
     expect(continued.surfaced.at(-1)).toBe(
-      'The retry ran; CODE is waiting on your answer.',
+      'The retry ran; CODE is waiting on your answer.\n\n' +
+        'Your answer begins a new conversation with the step\'s whole instruction, because the earlier conversation is not available.',
     );
   });
 
@@ -3983,10 +3227,6 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
               status: 'ok',
               finalText: `Which CODE row follows the ${prompt.length}-character reply?`,
             },
-      repositoryClassifications: [
-        'unchanged',
-        'unchanged',
-      ],
       adjudicate: () => ({ guard: 'needsBossReply' }),
       // A digest carrying a pending question and a Boss message that answers
       // it: hand the turn to the working playbook unchanged.
@@ -4044,7 +3284,10 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     });
     await harness.init();
     await harness.turn('/code prepare the approved option', 1);
-    expect(harness.surfaced.at(-1)).toBe(relay);
+    expect(harness.surfaced.at(-1)).toBe(
+      `${relay}\n\n` +
+        'Your answer begins a new conversation with the step\'s whole instruction, because the earlier conversation is not available.',
+    );
     expect(harness.statuses.some((text) => text.includes(question))).toBe(false);
     const before = JSON.stringify(code.runtimes[0]!.describe!());
     const calls = harness.playerCalls.length;
@@ -4152,11 +3395,9 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     const failureReport = [
       '',
       '',
-      '✕ player-failed · coder',
-      '▸ Retry: Coder runs the first phase: a direct change, a new IR, ' +
-        'or an existing IR\'s next unfinished task.',
-      '▸ Resume from: Coder runs the first phase: a direct change, a new IR, ' +
-        'or an existing IR\'s next unfinished task.',
+      '✕ player-failed · coder: the coder call failed with the error `coder exploded`.',
+      '▸ Retry in a new conversation with the step\'s whole instruction: Coder carries out the first phase of the coding request.',
+      '▸ Resume from: Coder carries out the first phase of the coding request.',
       '▸ Stop /code',
     ].join('\n');
     expect(harness.surfaced.slice(-2)).toEqual([
@@ -4194,11 +3435,11 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     expect(runtime.apply).toBeTypeOf('function');
     expect(runtime.describe!()).toMatchObject({
       stateDescription:
-        'DECIDE parked after a control-plane failure and waits for Boss to restart or resume it.',
+        'Parked as failed; the reason is on the failed step.',
       actions: [],
     });
     expect(harness.shell.describeShellActions?.()).toEqual([
-      { id: 'give-up', label: 'Stop /decide', standing: 'ready' },
+      { id: 'give-up', label: 'Stop /decide' },
     ]);
 
     const before = harness.playerCalls.length;
@@ -4206,7 +3447,7 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
 
     const digest = harness.decisionPrompts().at(-1) ?? '';
     expect(digest).toContain(
-      'DECIDE parked after a control-plane failure and waits for Boss to restart or resume it.',
+      'Parked as failed; the reason is on the failed step.',
     );
     expect(advertisedActionIds(digest)).toEqual([]);
     // The status question settled `respond` on the published control view:
@@ -4232,38 +3473,38 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     {
       label: 'approval-backed completion',
       reviewResult: 'clean' as const,
-      terminalId: 'done',
+      terminalId: 'complete',
       kind: 'success',
       meaning:
-        'The decision review completed with no remaining findings at the reported evaluated revision.',
+        'The review found the decision clean; decide is complete.',
     },
     {
       label: 'readiness with findings',
       reviewResult: 'ready-with-findings' as const,
-      terminalId: 'passedWithFindings',
+      terminalId: 'readyWithFindings',
       kind: 'success',
-      meaning: 'The decision review established readiness for the stated use and returned the remaining findings.',
+      meaning: 'The review found the decision ready with findings.',
     },
     {
       label: 'rejection of a completed assessment',
       reviewResult: 'blocked' as const,
       terminalId: 'reviewBlocked',
       kind: 'failure',
-      meaning: 'The decision review found issues that block readiness and returned the complete assessment with the last decision commit.',
+      meaning: 'The review blocked the decision; decide returns the complete assessment.',
     },
     {
       label: 'authored REVIEW abort',
       reviewResult: 'aborted' as const,
-      terminalId: 'reportedReviewFailure',
+      terminalId: 'reviewFailed',
       kind: 'failure',
-      meaning: 'DECIDE could not obtain a valid review assessment and reported the last decision commit.',
+      meaning: 'The review failed, was aborted or returned invalid output; no assessment was obtained.',
     },
     {
       label: 'authored REVIEW execution error',
       reviewResult: 'error' as const,
-      terminalId: 'reportedReviewFailure',
+      terminalId: 'reviewFailed',
       kind: 'failure',
-      meaning: 'DECIDE could not obtain a valid review assessment and reported the last decision commit.',
+      meaning: 'The review failed, was aborted or returned invalid output; no assessment was obtained.',
     },
   ])('publishes DECIDE $label through the real shell', async ({
     reviewResult,
@@ -4285,21 +3526,15 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
           return okReply(playerId === 'decide-reviewer' ? 'Reviewer proposal' : 'Coder proposal');
         }
         if (prompt.includes('Synthesize your independent proposal with Reviewer')) {
-          return okReply('The spec-design change is committed.');
+          return committed('The spec-design change is committed.');
         }
         if (reviewResult === 'aborted') return okReply(question);
         if (reviewResult === 'error') throw new Error('The failed REVIEW input must not reach a player.');
         return rounds.playerReply(prompt);
       },
-      repositoryClassifications: [
-        'unchanged',
-        'one-descendant-commit',
-        'unchanged',
-        'one-descendant-commit',
-      ],
       adjudicate: (prompt) => {
         const report = judgedOutput(prompt);
-        if (report === 'The spec-design change is committed.') return { guard: 'committed' };
+        if (report === 'The spec-design change is committed.') return { guard: 'synthesized' };
         if (report === 'Reviewer proposal' || report === 'Coder proposal') return { guard: 'proposed' };
         return report === question ? { guard: 'needsBossReply' } : rounds.adjudicate(prompt);
       },
@@ -4328,7 +3563,7 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
       const runtime = decide.runtimes[0]!;
       expect(runtime.describe).toBeTypeOf('function');
       expect(runtime.apply).toBeTypeOf('function');
-      expect(runtime.retainedGenerationMetadata?.unfinishedFinalStateIds).toEqual(['reportedReviewFailure']);
+      expect(runtime.retainedGenerationMetadata?.unfinishedFinalStateIds).toEqual(['reviewFailed']);
       const commitPlayerPrompt = harness.playerPrompts.find((prompt) =>
         prompt.includes('Synthesize your independent proposal with Reviewer'),
       );
@@ -4352,8 +3587,9 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
           playbookId === 'decide' && type === 'boss.input.settled')?.payload;
       }
 
-      const decideCommit = '2'.padStart(40, '0');
-      const evaluatedRevision = (reviewResult === 'clean' ? '2' : '3').padStart(40, '0');
+      const evaluatedRevision = headCommit();
+      const decideCommit = reviewResult === 'ready-with-findings' || reviewResult === 'blocked'
+        ? git(repository!, 'rev-parse', 'HEAD~') : evaluatedRevision;
       const childError = { name: executionError.name, message: executionError.message };
       const childAssessment = assessment === undefined ? undefined : {
         verdict, evaluatedRevision, reviewerOutput: assessment.report,
@@ -4396,22 +3632,24 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
       expect(harness.closingPrompts()).toHaveLength(reviewResult === 'aborted' ? 2 : 1);
       const closing = harness.closingPrompts().at(-1)!;
       expect(closing.split(completion)).toHaveLength(2);
+      // The one identifier it reads is the delivered commit's (delivered-runs-9).
+      const delivered = `- Delivered /decide: ${reviewResult === 'clean'
+        ? 'Reviewed decision committed' : 'Decision committed, review findings remain'} · evaluatedRevision=${evaluatedRevision}`;
+      expect(closing.split(delivered)).toHaveLength(kind === 'success' ? 2 : 1);
       for (const key of ['decideCommit', 'lastDecideCommit', 'evaluatedRevision', 'reviewerOutput', 'reviewStatus']) {
-        expect(closing).not.toContain(key);
+        expect(closing.replace(delivered, '')).not.toContain(key);
       }
       expect(harness.surfaced.at(-1)).toContain(meaning);
-      expect(harness.surfaced.join('\n')).toContain(`~ ${decideCommit}`);
       const snapshot = harness.shell.exportSnapshot()!;
       expect(snapshot.mode).toBe('chat');
       expect(snapshot.journal).toContainEqual(expect.objectContaining({
         turnId: reviewResult === 'aborted' ? 2 : 1,
         kind: 'outcome',
-        payload: kind === 'success' ? expect.arrayContaining([completion])
-          : expect.objectContaining({ facts: expect.arrayContaining([completion]) }),
+        payload: expect.arrayContaining([completion]),
       }));
       expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: 'decide' }]);
       expect(harness.shell.describeShellActions!()).toEqual(kind === 'success' ? [] : [
-        { id: 'investigate:1', label: 'Investigate the ended /decide run', standing: 'ready' },
+        { id: 'investigate:1', label: 'Investigate the ended /decide run' },
       ]);
     } finally {
       await harness.shell.dispose?.();
@@ -4427,8 +3665,8 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     const harness = realArtifactHarness([code], {
       players: (_playerId, _prompt, index) =>
         index === 0
-          ? { status: 'ok', finalText: '' }
-          : { status: 'ok', finalText: CODE_PENDING_QUESTION },
+          ? { status: 'ok', finalText: '', resumeToken: 'coder-thread' }
+          : { status: 'ok', finalText: CODE_PENDING_QUESTION, resumeToken: 'coder-thread' },
       adjudicate: () => ({ guard: 'needsBossReply' }),
       decide: () => ({ action: 'respond', text: 'unused' }),
       closing: () => 'CODE is drafted and waiting on your answer.',
@@ -4436,12 +3674,12 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     await harness.init();
     await harness.turn('/code continue IR-036 task 4', 1);
 
-    // The go-on request happened: with no session to resume, the player is
-    // sent the step's prompt again, what the call already did, and the
-    // Captain's request after it (call-continuation-10).
+    // The go-on request happened, on the player's own conversation: the
+    // role line and the Captain's request, without the step's prompt again
+    // (call-continuation-10).
     expect(harness.playerCalls).toEqual(['code-coder', 'code-coder']);
     expect(harness.playerPrompts[1]).toBe(
-      `${harness.playerPrompts[0]}\n\n${playerReceiptAccount(1, [], false)}\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
+      `${harness.playerPrompts[0]!.split('\n\n')[0]}\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
     );
     // Normal lifecycle markers only: no failure marker anywhere.
     expect(harness.statuses[0]).toBe('◇ /code started');
@@ -4922,7 +4160,7 @@ describe('CAPTAIN-38 validated actions and command table', () => {
     const executedKey = (
       (applyStarts[0]!.payload as { payload: { key: string } }).payload
     ).key;
-    expect(executedKey).toBe('turn-2-apply-retry:START_CODE-1');
+    expect(executedKey).toBe('turn-2-apply-retry:step-1');
     expect(harness.closingPrompts().at(-1)).toContain(
       'Runtime action receipt: executed',
     );
@@ -4933,7 +4171,7 @@ describe('CAPTAIN-38 validated actions and command table', () => {
     // reason, before any effect — snapshot unchanged, zero player calls.
     const snapshotBefore = JSON.stringify(runtime.describe!());
     const rejected = await runtime.apply!({
-      actionId: 'retry:START_CODE',
+      actionId: 'retry:step',
       key: 'a29-17-leg-b',
       signal: new AbortController().signal,
     });
@@ -4947,7 +4185,7 @@ describe('CAPTAIN-38 validated actions and command table', () => {
     // (d) leg (a)'s key repeated returns the recorded receipt with exactly
     // one execution in total — no revalidation, no second effect.
     const replayed = await runtime.apply!({
-      actionId: 'retry:START_CODE',
+      actionId: 'retry:step',
       key: executedKey,
       signal: new AbortController().signal,
     });
@@ -4988,7 +4226,7 @@ describe('CAPTAIN-38 validated actions and command table', () => {
     // the leaf's cause restates the receipt's fact in its place rather than
     // joining beside it: one failure, one fact (CAPTAIN-67).
     expect(closing.split('\n').filter((line) => line.includes('failed:'))).toEqual([
-      '- Applying "retry:START_CODE" failed: the coder call failed with the error `coder exploded`.',
+      '- Applying "retry:step" failed: the coder call failed with the error `coder exploded`.',
     ]);
     // The effects are in the traces: the action started, ran a player, and
     // finished carrying the `failed` disposition.
@@ -5039,26 +4277,24 @@ describe('CAPTAIN-38 validated actions and command table', () => {
         (event.payload as { type?: unknown }).type === 'apply.started',
     ).length;
 
-    await harness.turn('resume from irTaskPhase', 2);
+    await harness.turn('resume from taskPhase', 2);
 
     // The digest carries the retry derived from the recorded entry event and
     // the live first-phase jump, but no jump into the unadvertised IR-task
     // phase, so the prompt-reading controller selects `respond`.
     const digest = harness.decisionPrompts().at(-1) ?? '';
     expect(digest).toContain(
-      '- retry:START_CODE: Retry: Coder runs the first phase: a direct change, a new IR, or an existing IR\'s next unfinished task.',
+      '- retry:step: Retry in a new conversation with the step\'s whole instruction: Coder carries out the first phase of the coding request.',
     );
     expect(digest).toContain('- jump:firstPhase: ');
-    expect(digest).not.toContain('jump:irTaskPhase');
+    expect(digest).not.toContain('jump:taskPhase');
     expect(harness.surfaced.at(-1)).toBe(
       [
         'Only the advertised retry is available for this run.',
         '',
-        '✕ player-failed · coder',
-        '▸ Retry: Coder runs the first phase: a direct change, a new IR, ' +
-          'or an existing IR\'s next unfinished task.',
-        '▸ Resume from: Coder runs the first phase: a direct change, a new IR, ' +
-          'or an existing IR\'s next unfinished task.',
+        '✕ player-failed · coder: the coder call failed with the error `coder exploded`.',
+        '▸ Retry in a new conversation with the step\'s whole instruction: Coder carries out the first phase of the coding request.',
+        '▸ Resume from: Coder carries out the first phase of the coding request.',
         '▸ Stop /code',
       ].join('\n'),
     );
@@ -5084,11 +4320,6 @@ describe('CAPTAIN-38 validated actions and command table', () => {
       'test://code': { default: code.entry },
     };
     let sessionSequence = 0;
-    const effectHost = shellEffectHost(
-      [code],
-      [],
-      '40000000-0000-4000-8000-000000000002',
-    );
     const shell = createPlaybookCaptainShell(
       {
         playbooks: {
@@ -5122,7 +4353,7 @@ describe('CAPTAIN-38 validated actions and command table', () => {
       },
       {
         loadModule: async (specifier: string) => modules[specifier],
-        hostCapabilities: effectHost.capabilityById,
+        cwd: repository ?? tmpdir(),
         createSessionId: () =>
           `40000000-0000-4000-8000-${String(++sessionSequence).padStart(12, '0')}`,
         // A stub session Captain that submits twice in one Boss turn — the
@@ -5385,7 +4616,7 @@ describe('CAPTAIN-38 validated actions and command table', () => {
   it('reports an unreadable runtime control view through the result phase', async () => {
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step' }],
         describeThrows: () => new TypeError('view read exploded'),
       },
     });
@@ -5588,7 +4819,7 @@ describe('CAPTAIN-39 durable continuity', () => {
     const applied: string[] = [];
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step' }],
         apply: (actionId, key) => {
           applied.push(`${actionId}:${key}`);
           // A genuine `executed` receipt always carries its run result, so
@@ -5930,7 +5161,7 @@ describe('CAPTAIN-39 durable continuity', () => {
     // rejection reason, which is the only thing that tells the model why its
     // reply was rejected.
     expect(phase[3]!.prompt).toContain(
-      'Your previous control reply was rejected:',
+      'Your previous reply was rejected:',
     );
     // The turn settles visibly and the stack is untouched — no seventh call.
     expect(harness.surfaced.at(-1)).toMatch(/could not finish/i);
@@ -6107,7 +5338,7 @@ describe('CAPTAIN-39 durable continuity', () => {
     ];
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step' }],
         apply: () => receipts.shift()!,
       },
     });
@@ -6403,8 +5634,7 @@ describe('Captain reply presentation and effect attribution by construction', ()
   it('passes exactly one named effect operation to each effect boundary', () => {
     // The operations CAPTAIN-35 names: the sub-runtime driven (either
     // entry point) or adopted, the engagement constructed, the stack
-    // disposed, the advertised action applied, or the unresolved-effect
-    // settlement durably begun or completed.
+    // disposed, or the advertised action applied.
     const EFFECT_OPERATIONS = [
       'frame.runtime.handleBossInput',
       'parent.runtime.resumePlaybookCall',
@@ -6412,8 +5642,6 @@ describe('Captain reply presentation and effect attribution by construction', ()
       'leaf.runtime.apply!',
       'engage',
       'disposeStack',
-      'unresolvedEffectSettlement.begin',
-      'unresolvedEffectSettlement.complete',
       'callCaptainQueued',
     ];
     const operands: string[] = [];
@@ -6510,7 +5738,7 @@ describe('CAPTAIN-9 ControlView block composition', () => {
     ].join('\n');
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:STEP', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:STEP', label: 'Retry the failed step' }],
         context: {
           workflow: 'iteration',
           round: 3,
@@ -6560,7 +5788,7 @@ describe('CAPTAIN-9 ControlView block composition', () => {
   it('states that a readable view publishes no description, never the state id', async () => {
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:STEP', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:STEP', label: 'Retry the failed step' }],
       },
       onInput: (_text, runtime) => {
         runtime.stateId = 'awaitBossReply';
@@ -6591,7 +5819,7 @@ describe('CAPTAIN-9 ControlView block composition', () => {
   it('reports a failing describe() as a read failure, never as capability absence', async () => {
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:STEP', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:STEP', label: 'Retry the failed step' }],
         describeThrows: () => new Error('control view unavailable'),
       },
     });
@@ -6656,7 +5884,7 @@ describe('CAPTAIN-40 injection and prose validation', () => {
     const applied: string[] = [];
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step', standing: 'ready' }],
+        actions: [{ id: 'retry:BOSS_TURN', label: 'Retry the failed step' }],
         context: { lastPlayerOutput: hostile },
         pendingQuestions: [
           {
@@ -7477,7 +6705,7 @@ describe('CAPTAIN-9 identifiers the shell supplies are guarded wherever it suppl
     const code = shellEntry('code', 'code', {
       control: {
         actions: [
-          { id: 'jump:planAndImplement', label: 'Resume from: planning', standing: 'ready' },
+          { id: 'jump:planAndImplement', label: 'Resume from: planning' },
         ],
       },
     });
@@ -7513,7 +6741,7 @@ describe('CAPTAIN-9 identifiers the shell supplies are guarded wherever it suppl
       seeded?.prompt,
       'the recap has to re-supply the id for this row to mean anything',
     ).toContain('jump:planAndImplement');
-    // The recap already spent this call's one corrective (DR-028 §26), so the
+    // The recap already spent this call's one corrective (DR-028), so the
     // rejection settles the turn rather than buying a re-ask — and either way
     // the id the shell re-supplied does not come back out on the Boss surface.
     expect(harness.surfaced.slice(surfacedBefore)).toHaveLength(1);
@@ -7525,7 +6753,7 @@ describe('CAPTAIN-9 identifiers the shell supplies are guarded wherever it suppl
   it('does not mistake a Boss-facing action label for a control identifier', async () => {
     const code = shellEntry('code', 'code', {
       control: {
-        actions: [{ id: 'retry:BOSS_TURN', label: 'Re-run', standing: 'ready' }],
+        actions: [{ id: 'retry:BOSS_TURN', label: 'Re-run' }],
       },
     });
     const reply = 'Choose Re-run when you want to try the failed step again.';
@@ -7695,7 +6923,7 @@ describe('CAPTAIN-9 no foreign field can forge a labeled block', () => {
 
   it('pins the baseline block counts of a clean decision prompt', async () => {
     const code = shellEntry('code', 'code', {
-      control: { actions: [{ id: 'retry:STEP', label: 'Retry the step', standing: 'ready' }] },
+      control: { actions: [{ id: 'retry:STEP', label: 'Retry the step' }] },
     });
     const harness = makeShellHarness(
       [code],
@@ -7774,40 +7002,6 @@ describe('Captain attachment selection contract (captain-playbook-1, captain-pla
     const harness = makeHarness({ captains: [json({ action: 'start', playbookId: 'code', input: 'Inspect.', attachmentIds }), json(RESPOND_REPLY)] });
     await harness.init(); await harness.turn('Use that image.');
     expect(harness.captainCalls).toHaveLength(2); expect(harness.submissions).toEqual([RESPOND_REPLY]);
-    await harness.runtime.dispose();
-  });
-});
-
-// Generated once using the unmodified v17.3.0 artifact at
-// 7acae7180151297aa35a57be4018d94386a14260; do not regenerate with this runtime.
-describe('released Captain snapshot compatibility (CAPPLAY-22)', () => {
-  it('restores 17.3.0 settlement without replay and advances a new attachment-aware turn', async () => {
-    const snapshot = JSON.parse(readFileSync(new URL(
-      './acceptance-fixtures/captain-17.3.0.snapshot.json', import.meta.url,
-    ), 'utf8'));
-    const assetId = `sha256:${'a'.repeat(64)}`;
-    const harness = makeHarness({ captains: [
-      json({ action: 'start', playbookId: 'code', input: 'Compare the supplied image.', attachmentIds: [assetId] }),
-      ok('The comparison has started.'),
-    ] });
-    await harness.runtime.restore!(harness.session, snapshot);
-    expect(harness.captainCalls).toEqual([]);
-    expect(harness.submissions).toEqual([]);
-    expect(harness.statuses).toEqual([]);
-    expect(harness.traces).toEqual([]);
-    expect(harness.runtime.exportSnapshot!()).toEqual(snapshot);
-    expect(contextOf(harness.runtime).settlementFacts).toEqual([
-      'The released Captain recorded the marker amber.',
-    ]);
-    await harness.turn('Compare the supplied image.');
-    expect(harness.submissions).toEqual([{
-      action: 'start', playbookId: 'code', input: 'Compare the supplied image.', attachmentIds: [assetId],
-    }]);
-    expect(harness.captainCalls[0]!.prompt).toContain('Omission selects only attachments submitted in the current Boss turn');
-    const continued = harness.runtime.exportSnapshot!()!;
-    expect(continued.sequences.turn).toBe(snapshot.sequences.turn + 1);
-    expect(continued.sequences.captainCall).toBe(snapshot.sequences.captainCall + 2);
-    expect(continued.state.stateId).toBe('hub');
     await harness.runtime.dispose();
   });
 });
@@ -8411,10 +7605,10 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     const before = JSON.stringify(runtime.describe!());
     const playerCalls = harness.playerCalls.length;
     const parkedLines = markedLines(harness.surfaced.at(-1)!);
-    expect(parkedLines[0]).toBe('✕ player-failed · coder');
+    expect(parkedLines[0]).toBe('✕ player-failed · coder: the coder call failed with the error `coder exploded`.');
     expect(harness.shell.describeShellActions!()).toEqual([
-      { id: 'give-up', label: 'Stop /code', standing: 'ready' },
-      { id: 'investigate:1', label: 'Investigate /code', standing: 'ready' },
+      { id: 'give-up', label: 'Stop /code' },
+      { id: 'investigate:1', label: 'Investigate /code' },
     ]);
 
     await harness.turn('Why did it stop?', 2);
@@ -8452,8 +7646,8 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     const harness = realArtifactHarness([caller, review], {
       players: (_player, prompt) => {
         if (prompt.includes('Propose a concise design')) return okReply('Proposed one decision.');
-        if (prompt.includes('Synthesize your independent proposal')) return okReply('Committed the decision.');
-        if (prompt.includes('First determine whether')) return okReply('Committed the implementation.');
+        if (prompt.includes('Synthesize your independent proposal')) return committed('Committed the decision.');
+        if (prompt.includes('First determine whether')) return committed('Committed the implementation.');
         if (prompt.includes('Accept or rebut each finding')) return okReply('Rebutted the finding without a commit.');
         if (askForScope) {
           askForScope = false;
@@ -8461,12 +7655,11 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
         }
         return okReply(finding);
       },
-      repositoryClassifications: id === 'code' ? ['one-descendant-commit'] : ['unchanged', 'one-descendant-commit'],
       adjudicate: (prompt) => {
         const text = judgedOutput(prompt);
         if (text === 'Proposed one decision.') return { guard: 'proposed' };
-        if (text === 'Committed the decision.') return { guard: 'committed' };
-        if (text === 'Committed the implementation.') return { guard: 'directCommit' };
+        if (text === 'Committed the decision.') return { guard: 'synthesized' };
+        if (text === 'Committed the implementation.') return { guard: 'directImplementation' };
         if (text.startsWith('Rebutted')) return { guard: 'rejectedAll' };
         if (text.startsWith('Which committed')) return { guard: 'needsBossReply' };
         if (text === finding) return { guard: 'hasFindings' };
@@ -8494,8 +7687,8 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
       const closing = harness.closingPrompts().at(-1)!;
       const childFact = `/review returned to /${id} with the result ${JSON.stringify(REVIEW_ASSESSMENTS.blocked.meaning)}.`;
       const rootMeaning = id === 'code'
-        ? 'CODE stopped because the final review found a blocker.'
-        : 'The decision review found issues that block readiness and returned the complete assessment with the last decision commit.';
+        ? 'The one review blocked the work of the coding request.'
+        : 'The review blocked the decision; decide returns the complete assessment.';
       const rootFact = `/${id} completed; its runtime-published result meaning was ${JSON.stringify(rootMeaning)}.`;
       expect(closing).toContain(`- ${childFact}\n- ${rootFact}`);
       expect(closing.split(childFact)).toHaveLength(2);
@@ -8508,16 +7701,16 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
       expect(outcomeFacts).not.toContain('reviewerOutput');
       expect(outcomeFacts).not.toContain('lastCodeCommit');
       expect(harness.shell.exportSettlement()!.snapshot.journal).toContainEqual(expect.objectContaining({
-        kind: 'outcome', payload: expect.objectContaining({ facts: expect.arrayContaining([childFact, rootFact]) }),
+        kind: 'outcome', payload: expect.arrayContaining([childFact, rootFact]),
       }));
       expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: id }]);
-      const callerInvestigation = [{ id: 'investigate:1', label: 'Investigate the ended /' + id + ' run', standing: 'ready' }];
+      const callerInvestigation = [{ id: 'investigate:1', label: 'Investigate the ended /' + id + ' run' }];
       expect(harness.shell.describeShellActions!()).toEqual(callerInvestigation);
 
       askForScope = true;
       await harness.turn('/review assess the change against its required check', 2);
       expect(harness.shell.describeShellActions!()).toContainEqual({
-        id: 'investigate:2', label: 'Investigate /review', standing: 'ready',
+        id: 'investigate:2', label: 'Investigate /review',
       });
       await harness.turn('Assess the latest commit.', 3);
       expect(harness.telemetry).toContainEqual(expect.objectContaining({
@@ -8570,65 +7763,6 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     await harness.shell.dispose?.();
   });
 
-  // troubleshooting-17: a receipt that differs from the record prevails —
-  // the coder's text claims a commit the ledger does not prove; the
-  // investigation is given the ledger's receipt beside the record's claim,
-  // under the authored line that the receipts prevail over the record.
-  it('gives the investigation the ledger\'s receipt where the record claims another commit, under the line that receipts prevail', async () => {
-    const CLAIMED = 'feedface'.repeat(5);
-    const PROVED = (2).toString(16).padStart(40, '0');
-    let coderCalls = 0;
-    const decideEntry = realEntry(decideRegistryEntry);
-    const review = shellEntry('review', 'review', {
-      onInput: (_text, runtime) => ({ outcome: 'aborted', state: runtime.state() }),
-    });
-    const harness = realArtifactHarness(
-      [decideEntry, review],
-      {
-        players: (playerId) => {
-          if (playerId.endsWith('-reviewer')) return { status: 'ok', finalText: 'Reviewer proposal' };
-          coderCalls += 1;
-          return { status: 'ok', finalText: coderCalls === 1 ? 'Coder proposal' : `The spec-design change is committed as ${CLAIMED}.` };
-        },
-        repositoryClassifications: ['unchanged', 'one-descendant-commit'],
-        adjudicate: (prompt) =>
-          decideSourceItemOf(prompt) === 'DECIDE-3' ? { guard: 'committed' } : { guard: 'proposed' },
-        decide: (prompt, _advertised, boss) => {
-          const investigation = investigationIdOf(prompt);
-          return /why/i.test(boss) && investigation !== undefined
-            ? { action: 'runtime', actionId: investigation }
-            : { action: 'respond', text: 'Nothing is engaged.' };
-        },
-        investigate: () => `The decision was committed as ${PROVED}, not as the coder's text says; review aborted.`,
-        closing: () => 'The investigation found the decision committed.',
-      },
-      { runRecord: true },
-    );
-    await harness.init();
-    await harness.turn('/decide choose the durable design', 1);
-    await harness.turn('Why did the decision fail?', 2);
-    expect(investigations(harness)).toHaveLength(1);
-    const prompt = investigations(harness)[0]!.prompt;
-    expect(prompt).toContain(INVESTIGATION_INSTRUCTION[3]!);
-    expect(INVESTIGATION_INSTRUCTION[3]).toBe(
-      'Where the record and another block differ, the receipts, unresolved effects, failure cause, pending questions and authorized delivery evidence prevail. ' +
-      'Use only the delivery evidence in the Failure block as proof. A local commit alone does not prove publication.',
-    );
-    const record = prompt.split('\n\n[Run record]\n')[1]!.split('\n\n[Failure]\n')[0]!;
-    const failure = prompt.split('\n\n[Failure]\n')[1]!.split('\n\n[Receipts]\n')[0]!;
-    expect(failure).not.toContain('Delivered /decide:');
-    expect(failure).toContain('Host-only close as delivered is unavailable.');
-    const receipts = prompt.split('\n\n[Receipts]\n')[1]!.split('\n\n[Pending questions]\n')[0]!;
-    // The record holds the coder's claim; the receipts the ledger's commit alone.
-    expect(record).toContain(CLAIMED);
-    expect(receipts).toBe(
-      `- The repository gained one new commit, ${PROVED}, after the step started; its record does not show who made it.`,
-    );
-    // The diagnosis that follows the receipt is relayed as it stands.
-    expect(harness.closingPrompts().at(-1)).toContain(`${PROVED}, not as the coder's text says`);
-    await harness.shell.dispose?.();
-  });
-
   it('investigates, while idle, a run that ended at a failure terminal, and refuses an id for no run within reach', async () => {
     let coderCalls = 0;
     const decideEntry = realEntry(decideRegistryEntry);
@@ -8641,11 +7775,10 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
         players: (playerId) => {
           if (playerId.endsWith('-reviewer')) return { status: 'ok', finalText: 'Reviewer proposal' };
           coderCalls += 1;
-          return { status: 'ok', finalText: coderCalls === 1 ? 'Coder proposal' : 'The spec-design change is committed.' };
+          return coderCalls === 1 ? okReply('Coder proposal') : committed('The spec-design change is committed.');
         },
-        repositoryClassifications: ['unchanged', 'one-descendant-commit'],
         adjudicate: (prompt) =>
-          decideSourceItemOf(prompt) === 'DECIDE-3' ? { guard: 'committed' } : { guard: 'proposed' },
+          decideSourceItemOf(prompt) === 'DECIDE-3' ? { guard: 'synthesized' } : { guard: 'proposed' },
         decide: (prompt, _advertised, boss) => {
           if (/other/i.test(boss)) return { action: 'runtime', actionId: 'investigate:9' };
           const investigation = investigationIdOf(prompt);
@@ -8665,7 +7798,7 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     await harness.turn('/decide choose the durable design', 1);
     // The run ended at its failure terminal; nothing is engaged.
     expect(harness.shell.describeShellActions!()).toEqual([
-      { id: 'investigate:1', label: 'Investigate the ended /decide run', standing: 'ready' },
+      { id: 'investigate:1', label: 'Investigate the ended /decide run' },
     ]);
     const playerCalls = harness.playerCalls.length;
 
@@ -8705,7 +7838,6 @@ function deliveryShellEntry(
       complete: boolean;
       identifierNames?: readonly string[];
     }[];
-    commitOnVerify?: boolean;
     retain?: boolean;
     departure?: DeliveryDeparture;
     onDispose?: (runtime: PlaybookRuntime) => void;
@@ -8868,7 +8000,7 @@ function deliveryShellEntry(
       'playbook.deliveryMilestone': () => undefined,
     },
   });
-  const compat = { artifactSchema: 3 as const, runtimeAbi: RUNTIME_ABI };
+  const compat = { artifactSchema: 4 as const, runtimeAbi: RUNTIME_ABI };
   const createRuntime = createXStatePlaybookRuntime(machine, {
     compat,
     snapshotOptions: () => ({}),
@@ -8885,27 +8017,26 @@ function deliveryShellEntry(
         verify: {
           verified: {
             fields: { revision: 'semantic' },
-            repositoryDisposition: options.commitOnVerify ? 'one-descendant-commit' : 'unchanged',
           },
         },
         confirm: {
-          confirmed: { fields: {}, repositoryDisposition: 'unchanged' },
+          confirmed: { fields: {} },
         },
       },
     },
   });
   const sessions: PlaybookSession[] = [];
-  const entry: PlaybookCaptainRegistryEntryV3 = {
+  const entry: PlaybookCaptainRegistryEntry = {
     id,
     command: options.command ?? id,
     intent: 'Verify delivery evidence for the requested revision.',
-    artifactSchema: 3,
+    artifactSchema: 4,
     runtimeProfile: { kind: 'shared-factory', compat },
     requiredRoleIds: ['worker'],
     concurrentRoleSets: [],
     validateOptions: (value) => value,
-    createRuntime(configuredOptions, hostCapabilities) {
-      const runtime = createRuntime({ configuredOptions, hostCapabilities });
+    createRuntime(configuredOptions) {
+      const runtime = createRuntime({ configuredOptions });
       const init = runtime.init.bind(runtime);
       runtime.init = async (session) => {
         sessions.push(session);
@@ -9011,7 +8142,6 @@ describe('IR-126 delivery evidence across the Captain shell stack', () => {
         expect(harness.shell.describeRootDelivery?.()).toEqual({
           scopeId: own.scopeId,
           milestones: [...own.milestones, ...leaf.milestones],
-          boundaryIds: [...own.boundaryIds, ...leaf.boundaryIds],
         });
         await harness.turn('/delivery-leaf finish', 2);
       }
@@ -9024,13 +8154,10 @@ describe('IR-126 delivery evidence across the Captain shell stack', () => {
         complete: true,
         identifiers: [{ name: 'revision', value: '2'.padStart(40, '0') }],
       }]);
-      expect(departed.boundaryIds).toHaveLength(1);
       expect(handedOff.milestones.map(({ key }) => key)).toEqual([
         'delivery-root/verified', 'delivery-leaf/verified',
       ]);
       expect(handedOff.milestones[1]).toEqual(departed.milestones[0]);
-      expect(handedOff.boundaryIds).toHaveLength(2);
-      expect(handedOff.boundaryIds[1]).toBe(departed.boundaryIds[0]);
       expect(deliveryRecord(root)).toEqual(handedOff);
       expect(harness.shell.describeRootDelivery?.()).toEqual(handedOff);
 
@@ -9086,7 +8213,7 @@ describe('IR-126 delivery evidence across the Captain shell stack', () => {
     }
   });
 
-  it('folds exact frame links through two calls and credits only boundaries on an undeclared edge', async () => {
+  it('folds exact frame links through two calls and credits nothing past an undeclared edge', async () => {
     const root = deliveryShellEntry('delivery-root', { child: 'delivery-middle', relay: true });
     const middle = deliveryShellEntry('delivery-middle', { child: 'delivery-leaf' });
     const leaf = deliveryShellEntry('delivery-leaf');
@@ -9133,17 +8260,12 @@ describe('IR-126 delivery evidence across the Captain shell stack', () => {
       const expectedFold = {
         scopeId: rootRecord.scopeId,
         milestones: [...rootRecord.milestones, ...middleRecord.milestones],
-        boundaryIds: [...rootRecord.boundaryIds, ...middleRecord.boundaryIds, ...leafRecord.boundaryIds],
       };
       expect(leafRecord.milestones).toHaveLength(1);
-      expect(expectedFold.boundaryIds).toHaveLength(3);
       expect(harness.shell.describeRootDelivery?.()).toEqual(expectedFold);
       await harness.turn('/delivery-leaf finish', 2);
       expect(readFromMiddle(leafEdge.callId)).toBeUndefined();
-      expect(deliveryRecord(middleRuntime)).toEqual({
-        ...middleRecord,
-        boundaryIds: [...middleRecord.boundaryIds, ...leafRecord.boundaryIds],
-      });
+      expect(deliveryRecord(middleRuntime)).toEqual(middleRecord);
       expect(harness.shell.describeRootDelivery?.()).toEqual(expectedFold);
       await harness.turn('/delivery-middle finish', 3);
       expect(readFromRoot(middleEdge.callId)).toBeUndefined();
@@ -9175,7 +8297,7 @@ describe('IR-126 delivery evidence across the Captain shell stack', () => {
       const empty = read(callId!)!;
       expect(empty).toEqual({
         ...before,
-        delivery: { scopeId: expect.any(String), milestones: [], boundaryIds: [] },
+        delivery: { scopeId: expect.any(String), milestones: [] },
       });
       expect(empty.delivery.scopeId).not.toBe(before.delivery.scopeId);
       expect(harness.shell.describeRootDelivery?.()).toEqual(own);
@@ -9189,12 +8311,9 @@ describe('IR-126 delivery evidence across the Captain shell stack', () => {
       expect(after.delivery.milestones[0]?.identifiers).toEqual([
         { name: 'revision', value: '3'.padStart(40, '0') },
       ]);
-      expect(after.delivery.boundaryIds).toHaveLength(1);
-      expect(after.delivery.boundaryIds[0]).not.toBe(before.delivery.boundaryIds[0]);
       const folded = {
         scopeId: own.scopeId,
         milestones: [...own.milestones, ...after.delivery.milestones],
-        boundaryIds: [...own.boundaryIds, ...after.delivery.boundaryIds],
       };
       expect(harness.shell.describeRootDelivery?.()).toEqual(folded);
       await harness.turn('/delivery-leaf finish', 4);
@@ -9253,14 +8372,13 @@ describe('IR-126 Captain delivery stop reports', () => {
   const secondRevision = '2'.padStart(40, '0');
   const interruptedInput = 'Continue the original request.';
   const restoredReport = 'The last message was interrupted. The workflow position was restored.';
-  const closeAction = { id: 'close-delivered', label: 'Close /shipment as delivered', standing: 'ready' };
+  const closeAction = { id: 'close-delivered', label: 'Close /shipment as delivered' };
   const deliveredStatus = '◇ /shipment delivered';
   const closeRefusal = /could not close|close[^\n]*did not settle/i;
 
   function stopHarness(
     entries: readonly RegisteredEntry[],
     closing = modelReply,
-    repositoryClassifications?: readonly TestRepositoryClassification[],
   ) {
     let revision = 0;
     return realArtifactHarness(entries, {
@@ -9268,7 +8386,6 @@ describe('IR-126 Captain delivery stop reports', () => {
         ? { status: 'error', error: diagnostic }
         : { status: 'ok', finalText: 'Verified the requested revision.' },
       adjudicate: () => ({ guard: 'verified', revision: String(++revision).padStart(40, '0') }),
-      ...(repositoryClassifications === undefined ? {} : { repositoryClassifications }),
       decide: (_prompt, advertised, boss) => {
         if (boss === 'Retry the follow-up.') {
           const actionId = advertised.find((id) => id.startsWith('retry:'));
@@ -9296,7 +8413,6 @@ describe('IR-126 Captain delivery stop reports', () => {
         complete,
         identifiers: [{ name: 'revision', value: revision }],
       }],
-      commits: [],
     };
   }
 
@@ -9363,12 +8479,11 @@ describe('IR-126 Captain delivery stop reports', () => {
     snapshot: PlaybookCaptainShellSnapshot,
   ) {
     const saved = JSON.parse(JSON.stringify(snapshot)) as PlaybookCaptainShellSnapshot;
-    reopened.replaceEffectLedger(structuredClone(saved.effectLedger));
     await reopened.shell.restore(reopened.session as never, saved);
     const beforeReport = reopened.shell.exportSnapshot()!;
     const telemetryStart = reopened.telemetry.length;
 
-    reopened.shell.selectInterruptedReport!(interruptedInput, { text: restoredReport, effects: [] });
+    reopened.shell.selectInterruptedReport!(interruptedInput, { text: restoredReport });
     await reopened.turn(interruptedInput, 2);
 
     expect(reopened.captainCalls).toEqual([]);
@@ -9378,7 +8493,6 @@ describe('IR-126 Captain delivery stop reports', () => {
     expect(reported.mode).toBe(beforeReport.mode);
     expect(reported.frames).toEqual(beforeReport.frames);
     expect(reported.pendingBossQuestions).toEqual(beforeReport.pendingBossQuestions);
-    expect(reported.effectLedger).toEqual(saved.effectLedger);
     return { reported, states: shellStates(reopened, telemetryStart), reply: reopened.surfaced[0]! };
   }
 
@@ -9413,7 +8527,6 @@ describe('IR-126 Captain delivery stop reports', () => {
       expect(stopOutcomes(saved, 1)).toEqual([expect.objectContaining({ payload: expect.objectContaining({
         delivery: expected, facts: expect.arrayContaining([expect.stringContaining(terminal)]),
       }) })]);
-      reopened.replaceEffectLedger(structuredClone(saved.effectLedger));
       await reopened.shell.restore(reopened.session as never, structuredClone(saved));
       expect(stopOutcomes(reopened.shell.exportSnapshot()!, 1)).toEqual(stopOutcomes(saved, 1));
       expect(reopened.playerCalls).toEqual([]);
@@ -9423,7 +8536,7 @@ describe('IR-126 Captain delivery stop reports', () => {
     }
   });
 
-  it('bounds milestone, identifier, and commit lines at a live stop while retaining full proof', async () => {
+  it('bounds milestone and identifier lines at a live stop while retaining full proof', async () => {
     const ids = Array.from({ length: 10 }, (_, index) => `delivery-${index + 1}`);
     const identifierNames = Array.from({ length: 10 }, (_, index) => `pin${index + 1}`);
     const entries = ids.map((id, index) => deliveryShellEntry(id, {
@@ -9431,10 +8544,9 @@ describe('IR-126 Captain delivery stop reports', () => {
       relay: true,
       complete: index === 1,
       identifierNames: index === 1 ? identifierNames : undefined,
-      commitOnVerify: true,
       stopAfterProof: index === ids.length - 1,
     }));
-    const harness = stopHarness(entries, modelReply, ids.map(() => 'one-descendant-commit'));
+    const harness = stopHarness(entries);
     try {
       await harness.init();
       await harness.turn('/delivery-1 verify revision');
@@ -9448,9 +8560,6 @@ describe('IR-126 Captain delivery stop reports', () => {
             ? { ...milestone, identifiers: identifierNames.map((name) => ({ name, value: revision })) }
             : milestone;
         }),
-        commits: ids.map((_, index) => ({
-          oid: (index + 2).toString(16).padStart(40, '0'), standing: 'gained',
-        })),
       };
       const summary = [
         `Delivered /delivery-1: The requested revision was verified. · ${identifierNames.slice(0, 8)
@@ -9458,8 +8567,6 @@ describe('IR-126 Captain delivery stop reports', () => {
         ...[10, 9, 8].map((index) =>
           `Progress /delivery-1: The requested revision was verified. · revision=${String(index).padStart(40, '0')}`),
         '· +6 more',
-        `Commits /delivery-1: ${expected.commits.slice(-8)
-          .map(({ oid }) => `gained ${oid} (maker unknown)`).join(' · ')} · +2 more`,
       ];
       const reply = harness.surfaced[0]!.split('\n');
       expect(reply.slice(0, summary.length + 2)).toEqual([...summary, '', modelReply]);
@@ -9494,7 +8601,6 @@ describe('IR-126 Captain delivery stop reports', () => {
       const { generation } = retained;
       await source.shell.dispose?.();
 
-      adopted.replaceEffectLedger(structuredClone(generation.effectLedger));
       await adopted.init();
       await adopted.shell.installRetainedGenerations({ [root.entry.id]: generation });
       await adopted.turn('Resume the retained shipment.');
@@ -9521,7 +8627,7 @@ describe('IR-126 Captain delivery stop reports', () => {
       ];
       const reply = adopted.surfaced[0]!.split('\n');
       expect(reply.slice(0, summary.length)).toEqual(summary);
-      const failure = reply.findIndex((line) => line.startsWith('✕ player-failed · worker'));
+      const failure = reply.findIndex((line) => line.startsWith('✕ player-failed · worker: the worker call failed'));
       expect(failure).toBeGreaterThan(summary.length);
       expect(reply.slice(failure + 1)).toContain(`▸ ${closeAction.label}`);
       expect(adopted.shell.describeShellActions!()).toContainEqual(closeAction);
@@ -9561,7 +8667,7 @@ describe('IR-126 Captain delivery stop reports', () => {
       for (const prompt of closings) {
         expectFirstResultFacts(prompt, [summary]);
         expect(prompt).toMatch(/(?:distinguish|separate)[^\n]*delivery[^\n]*(?:stop|fail)/i);
-        expect(prompt).toMatch(/accepted publication[^\n]*confirmed merge/i);
+        expect(prompt).toMatch(/Progress line from a Delivered one/);
         expect(prompt).toMatch(/(?:do not|never|no)[^\n]*contradict[^\n]*delivery/i);
       }
       expect(harness.surfaced).toHaveLength(1);
@@ -9570,7 +8676,7 @@ describe('IR-126 Captain delivery stop reports', () => {
       expect(remainingLines).not.toContain(summary);
       const rest = remainingLines.join('\n').trimStart();
       expect(rest).toMatch(fallback ? /^I could not finish reporting that turn/ : /^The follow-up could not proceed\./);
-      expect(rest).toMatch(fallback ? /Follow-up service refused the request/i : /^✕ player-failed · worker/m);
+      expect(rest).toMatch(fallback ? /Follow-up service refused the request/i : /^✕ player-failed · worker: the worker call failed.*Follow-up service refused the request/im);
       expect(rest).toMatch(/^▸ Stop \/shipment$/m);
 
       const states = shellStates(harness);
@@ -9622,34 +8728,6 @@ describe('IR-126 Captain delivery stop reports', () => {
       return { root, leaf, harness: stopHarness([root, leaf]) };
     }
 
-    function withOutstandingParentEffect(checkpoint: PlaybookEffectLedger) {
-      const parent = checkpoint.boundaries[0]!;
-      const boundary: PlaybookEffectBoundary = {
-        sequence: checkpoint.boundaries.length + 1,
-        boundaryId: 'ab260000-0000-4000-8000-000000000001',
-        attemptId: 'ab260000-0000-4000-8000-000000000002',
-        attemptNumber: 1,
-        turnId: 2,
-        callId: 'parent-follow-up',
-        playbookId: parent.playbookId,
-        runtimeSessionId: parent.runtimeSessionId,
-        roleId: parent.roleId,
-        sourceStateId: parent.sourceStateId,
-        sourceOutcomeSchema: parent.sourceOutcomeSchema,
-        dispositions: parent.dispositions,
-        canonicalWorktree: parent.canonicalWorktree,
-        baseline: parent.baseline,
-        physicalReceipt: { classification: 'observation-ambiguous', baseline: parent.baseline },
-        correctionBudget: { limit: 1, spent: false },
-      };
-      return {
-        boundary,
-        ledger: assertPlaybookEffectLedger({
-          ...checkpoint, revision: checkpoint.revision + 1, boundaries: [...checkpoint.boundaries, boundary],
-        }),
-      };
-    }
-
     it('withholds the close when the failed leaf gives contradictory delivery evidence', async () => {
       const { leaf, harness } = nestedStop();
       try {
@@ -9668,143 +8746,6 @@ describe('IR-126 Captain delivery stop reports', () => {
       }
     });
 
-    it('refuses an armed close and preserves a validated unresolved envelope owned by the suspended parent', async () => {
-      const { root, leaf, harness } = nestedStop();
-      const { shell } = harness;
-      try {
-        await harness.init();
-        await harness.turn('/shipment verify revision');
-        const before = shell.exportSettlement()!;
-        const text = shell.submitShellAction!(closeAction.id);
-        const parent = root.runtimes[0]!;
-        const failed = leaf.runtimes[0]!;
-        const { boundary, ledger } = withOutstandingParentEffect(before.snapshot.effectLedger);
-        expect(boundary.runtimeSessionId).toBe(before.snapshot.frames?.[0]?.sessionId);
-        harness.replaceEffectLedger(ledger);
-        parent.unresolvedEffectEnvelopes = () => [{ kind: 'boundary', boundaryId: boundary.boundaryId }];
-        expect(failed.unresolvedEffectEnvelopes!()).toEqual([]);
-        expectCloseUnavailable(harness);
-
-        const forbidden = [vi.spyOn(parent, 'resumePlaybookCall'), vi.spyOn(failed, 'apply'),
-          vi.spyOn(parent, 'dispose'), vi.spyOn(failed, 'dispose')];
-        await providerFreeTurn(harness, text, 2);
-
-        for (const call of forbidden) expect(call).not.toHaveBeenCalled();
-        const rejected = shell.exportSettlement()!;
-        expect(rejected.unresolvedEffects).toEqual([
-          { classification: 'observation-ambiguous', baselineHead: boundary.baseline.head },
-        ]);
-        expect(rejected.snapshot).toMatchObject({
-          mode: 'engaged.parked', lastSettlementStatus: 'rejected', lastError: before.snapshot.lastError,
-        });
-        expect(rejected.snapshot.frames?.map(({ sessionId }) => sessionId))
-          .toEqual(before.snapshot.frames?.map(({ sessionId }) => sessionId));
-        expect(rejected.snapshot.journal.slice(0, before.snapshot.journal.length)).toEqual(before.snapshot.journal);
-        expect(rejected.retentionUpdates).toMatchObject([{ kind: 'retain', rootPlaybookId: root.entry.id }]);
-        expect(harness.surfaced).toHaveLength(2);
-        expect(harness.surfaced[1]).toMatch(closeRefusal);
-        expect(harness.surfaced[1]).toContain('Possible repository effect');
-        expect(harness.surfaced[1]).toContain(diagnostic);
-        expect(endings(rejected.snapshot)).toEqual([]);
-        expectNoDeliveredOutput(harness);
-      } finally {
-        await shell.dispose?.();
-      }
-    });
-
-    it('refuses an unknown parent boundary and exports the prior stop only after the reader is repaired', async () => {
-      const { root, harness } = nestedStop();
-      const { shell } = harness;
-      try {
-        await harness.init();
-        await harness.turn('/shipment verify revision');
-        const before = shell.exportSettlement()!;
-        const text = shell.submitShellAction!(closeAction.id);
-        const parent = root.runtimes[0]!;
-        const read = parent.unresolvedEffectEnvelopes;
-        parent.unresolvedEffectEnvelopes = () => [
-          { kind: 'boundary', boundaryId: 'ab260000-0000-4000-8000-000000000099' },
-        ];
-        try {
-          expectCloseUnavailable(harness);
-          await providerFreeTurn(harness, text, 2);
-          expect(harness.surfaced.slice(1)).toEqual([expect.stringMatching(closeRefusal)]);
-          expect(harness.surfaced[1]).toMatch(/no longer eligible|unresolved repository effects/i);
-          expect(shell.exportSettlement()).toBeUndefined();
-        } finally {
-          parent.unresolvedEffectEnvelopes = read;
-        }
-
-        const repaired = shell.exportSettlement()!;
-        expect(repaired.snapshot).toMatchObject({
-          mode: 'engaged.parked', lastSettlementStatus: 'rejected',
-          frames: before.snapshot.frames, lastError: before.snapshot.lastError,
-        });
-        expect(repaired.snapshot.journal.slice(0, before.snapshot.journal.length)).toEqual(before.snapshot.journal);
-        expect(repaired.retentionUpdates).toEqual(before.retentionUpdates);
-        expect(repaired.unresolvedEffects).toEqual(before.unresolvedEffects);
-        expect(endings(repaired.snapshot)).toEqual([]);
-        expectNoDeliveredOutput(harness);
-      } finally {
-        await shell.dispose?.();
-      }
-    });
-
-    it('keeps the restored root-wide fence when neither frame advertises its effects', async () => {
-      const { harness: source } = nestedStop();
-      const { root, leaf, harness: reopened } = nestedStop();
-      try {
-        await source.init();
-        await source.turn('/shipment verify revision');
-        const stopped = source.shell.exportSnapshot()!;
-        if (stopped.mode !== 'engaged.parked') throw new Error('Expected a parked delivery stop');
-        const checkpoint = stopped.effectLedger;
-        const sourceGenerationId = stopped.frames[0]!.sessionId;
-        const { ledger } = withOutstandingParentEffect(checkpoint);
-        reopened.replaceEffectLedger(ledger);
-        await reopened.shell.restore(reopened.session as never, {
-          ...stopped,
-          effectLedger: ledger,
-          retainedEffectReconciliation: { sourceGenerationId, checkpoint },
-          frames: stopped.frames.map(({ runtime, ...frame }) => {
-            // The added parent boundary makes the old failed-attempt suffix obsolete.
-            const { failedEffectAttempt: _attempt, ...position } = runtime;
-            return {
-              ...frame,
-              runtime: {
-                ...position,
-                effectLedger: ledger,
-                retainedEffectSourceSessionId: frame.sessionId,
-                retainedEffectReconciliation: { sourceSessionId: frame.sessionId, checkpoint },
-              },
-            };
-          }),
-        });
-
-        // A runtime that hides its controls and references cannot lift the shell fence.
-        for (const runtime of [root.runtimes[0]!, leaf.runtimes[0]!]) {
-          const view = runtime.describe!();
-          runtime.describe = () => ({ ...view, actions: [] });
-          runtime.unresolvedEffectEnvelopes = () => [];
-        }
-        expect(reopened.shell.describeRootDelivery?.()?.milestones).toContainEqual(
-          expect.objectContaining({ complete: true }),
-        );
-        expect(reopened.shell.exportSnapshot()).toMatchObject({
-          mode: 'engaged.parked', lastError: stopped.lastError,
-          retainedEffectReconciliation: { sourceGenerationId, checkpoint },
-        });
-        expectCloseUnavailable(reopened);
-        expect(reopened.shell.describeShellActions!()).toContainEqual({ id: 'give-up', label: 'Stop /shipment', standing: 'ready' });
-        expect(reopened.captainCalls).toEqual([]);
-        expect(reopened.playerCalls).toEqual([]);
-        expectNoDeliveredOutput(reopened);
-      } finally {
-        await reopened.shell.dispose?.();
-        await source.shell.dispose?.();
-      }
-    });
-
     it('rejects a leaf collision and an unarmed model selection of the shell id', async () => {
       const { leaf, harness } = nestedStop();
       const { shell } = harness;
@@ -9815,7 +8756,7 @@ describe('IR-126 Captain delivery stop reports', () => {
         const failed = leaf.runtimes[0]!;
         const view = failed.describe!();
         failed.describe = () => ({
-          ...view, actions: [...view.actions, { id: closeAction.id, label: 'Impersonated leaf control', standing: 'ready' }],
+          ...view, actions: [...view.actions, { id: closeAction.id, label: 'Impersonated leaf control' }],
         });
         const apply = vi.spyOn(failed, 'apply');
         const dispose = vi.spyOn(failed, 'dispose');
@@ -9875,7 +8816,6 @@ describe('IR-126 Captain delivery stop reports', () => {
         await providerFreeTurn(source, source.shell.submitShellAction!(closeAction.id), 2);
         expect(source.shell.exportSettlement()).toBeUndefined();
 
-        reopened.replaceEffectLedger(saved.effectLedger);
         await reopened.shell.restore(reopened.session as never, saved);
         await reopened.shell.installRetainedGenerations({ [retained.rootPlaybookId]: retained.generation });
         const restored = reopened.shell.exportSnapshot()!;
@@ -9984,7 +8924,7 @@ describe('IR-126 Captain delivery stop reports', () => {
       expect(advertised).toEqual([closeAction]);
       expect(Object.isFrozen(advertised[0])).toBe(true);
       const lines = harness.surfaced[1]!.split('\n');
-      const failure = lines.findIndex((line) => line.startsWith('✕ player-failed · worker'));
+      const failure = lines.findIndex((line) => line.startsWith('✕ player-failed · worker: the worker call failed'));
       expect(failure).toBeGreaterThan(0);
       expect(lines.slice(failure + 1)).toEqual(expect.arrayContaining([
         '▸ Retry: Fixture confirm.', '▸ Stop /shipment', `▸ ${closeAction.label}`,
@@ -10033,7 +8973,6 @@ describe('IR-126 Captain delivery stop reports', () => {
       const settled = harness.shell.exportSettlement()!;
       expect(settled).toMatchObject({
         snapshot: { mode: 'chat', lastAction: 'runtime', lastSettlementStatus: 'ok' },
-        unresolvedEffects: [],
       });
       expect(settled.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: root.entry.id }]);
       expect(settled.snapshot.journal.slice(0, before.snapshot.journal.length)).toEqual(before.snapshot.journal);
@@ -10200,15 +9139,14 @@ describe('IR-126 Captain delivery stop reports', () => {
       expect(stops).toMatchObject([{ from: 'engaged.parked', to: 'engaged.parked' }]);
       expect(stops[0]!.delivery).toEqual(expected);
       expect(stopOutcomes(reported, 2)).toMatchObject([{ payload: { delivery: expected } }]);
-      expect(reopened.shell.exportSettlement()?.unresolvedEffects).toEqual([]);
 
       const retry = reopened.shell.describeRuntimeActions!().find(({ id }) => id.startsWith('retry:'));
-      expect(retry).toMatchObject({ label: 'Retry: Fixture confirm.', standing: 'ready' });
+      expect(retry).toMatchObject({ label: "Retry in a new conversation with the step's whole instruction: Fixture confirm." });
       const shellActions = reopened.shell.describeShellActions!();
       const giveUp = shellActions.find(({ id }) => id === 'give-up');
-      expect(giveUp).toEqual({ id: 'give-up', label: 'Stop /shipment', standing: 'ready' });
+      expect(giveUp).toEqual({ id: 'give-up', label: 'Stop /shipment' });
       const reportLines = reply.split('\n');
-      const failure = reportLines.findIndex((line) => line.startsWith('✕ player-failed · worker'));
+      const failure = reportLines.findIndex((line) => line.startsWith('✕ player-failed · worker: the worker call failed'));
       expect(failure).toBeGreaterThan(3);
       expect(reportLines.slice(failure + 1)).toEqual(expect.arrayContaining([
         `▸ ${retry!.label}`,
@@ -10294,60 +9232,33 @@ describe('IR-126 Captain delivery stop reports', () => {
     }
   });
 
-  it.each([
-    { evidence: 'partial', fallback: false },
-    { evidence: 'partial', fallback: true },
-    { evidence: 'commits', fallback: false },
-    { evidence: 'commits', fallback: true },
-  ] as const)('finishes with only $evidence and no delivery prefix (fallback=$fallback)', async ({ evidence, fallback }) => {
-    const commit = evidence === 'commits';
-    const root = deliveryShellEntry('finished-root', {
-      command: 'finished', immediate: true, complete: false,
-      ...(commit ? { milestones: [], commitOnVerify: true } : {}),
-    });
-    const harness = stopHarness([root], fallback ? '' : 'The requested work finished.',
-      [commit ? 'one-descendant-commit' : 'unchanged']);
+  it.each([false, true])('finishes a run with only partial progress without a delivery prefix (fallback=%s)', async (fallback) => {
+    const root = deliveryShellEntry('finished-root', { command: 'finished', immediate: true, complete: false });
+    const harness = stopHarness([root], fallback ? '' : 'The requested work finished.');
     await harness.init();
     try {
       await harness.turn('/finished verify revision');
       const settled = harness.shell.exportSettlement()!;
       expect(settled.snapshot.mode).toBe('chat');
       const reply = harness.surfaced[0]!;
-      expect(reply).not.toMatch(/^(?:Delivered|Progress|Commits) \//m);
+      expect(reply).not.toMatch(/^(?:Delivered|Progress) \//m);
       expect(harness.closingPrompts()).toHaveLength(fallback ? 2 : 1);
       for (const prompt of harness.closingPrompts()) {
-        expect(prompt).not.toMatch(/^- (?:Delivered|Progress|Commits) \//m);
+        expect(prompt).not.toMatch(/^- (?:Delivered|Progress) \//m);
         expect(prompt).toContain('State the final result');
         expect(prompt).toContain('/finished completed');
       }
       expect(shellStates(harness).filter(({ delivery }) => delivery !== undefined)).toEqual([]);
       expect(stopOutcomes(settled.snapshot, 1)).toEqual([]);
       expect(endings(settled.snapshot)).toEqual([]);
-      const reported = settled.snapshot.reportedEvidence;
-      expect(reported.boundaries).toHaveLength(commit ? 1 : 0);
-      expect(reported.operations).toEqual([]);
-      expect(reported.named).toEqual([]);
-      if (commit) {
-        const receipt = settled.snapshot.effectLedger.boundaries[0]!.physicalReceipt!;
-        expect(receipt.classification).toBe('one-descendant-commit');
-        const statement = 'The repository gained one new commit';
-        expect(harness.closingPrompts()[0]).toContain(statement);
-        if (fallback) {
-          expect(reply).toContain(statement);
-          expect(reply).not.toMatch(/^[✓~] /m);
-        } else {
-          expect(reply.split('\n').filter((line) => /^[✓~] /.test(line))).toHaveLength(1);
-        }
-      }
       await harness.turn('Where does it stand?', 2);
-      expect(harness.surfaced[1]).not.toMatch(/^(?:Delivered|Progress|Commits|[✓~]) /m);
-      expect(harness.shell.exportSettlement()!.snapshot.reportedEvidence).toEqual(reported);
+      expect(harness.surfaced[1]).not.toMatch(/^(?:Delivered|Progress) /m);
     } finally {
       await harness.shell.dispose?.();
     }
   });
 
-  it.each([false, true])('bounds a finish by complete milestones alone without consuming ledger events (fallback=%s)', async (fallback) => {
+  it.each([false, true])('bounds a finish by complete milestones alone (fallback=%s)', async (fallback) => {
     const milestones = Array.from({ length: 6 }, (_, index) => ({
       key: `complete-${index + 1}`, meaning: `Confirmed result ${index + 1}`,
       complete: true, identifierNames: Array.from({ length: 10 }, (_, pin) => `pin${pin + 1}`),
@@ -10356,9 +9267,9 @@ describe('IR-126 Captain delivery stop reports', () => {
       complete: false, identifierNames: ['revision'],
     }]);
     const root = deliveryShellEntry('finished-root', {
-      command: 'finished', immediate: true, commitOnVerify: true, milestones,
+      command: 'finished', immediate: true, milestones,
     });
-    const harness = stopHarness([root], fallback ? '' : 'The requested work finished.', ['one-descendant-commit']);
+    const harness = stopHarness([root], fallback ? '' : 'The requested work finished.');
     await harness.init();
     try {
       await harness.turn('/finished verify revision');
@@ -10369,7 +9280,7 @@ describe('IR-126 Captain delivery stop reports', () => {
       expect(reply.split('\n').slice(0, prefix.length)).toEqual(prefix);
       expect(reply.split('\n').filter((line) => line.startsWith('Delivered /'))).toHaveLength(4);
       expect(reply).not.toContain('Unfinished follow-up');
-      expect(reply).not.toMatch(/^(?:Progress|Commits) \//m);
+      expect(reply).not.toMatch(/^Progress \//m);
       for (const prompt of harness.closingPrompts()) {
         const facts = prompt.split('\nOutcome report facts (verbatim):\n')[1]!;
         expect(facts.split('\n').slice(0, prefix.length)).toEqual(prefix.map((line) => `- ${line}`));
@@ -10382,15 +9293,8 @@ describe('IR-126 Captain delivery stop reports', () => {
       expect(shellStates(harness).filter(({ delivery }) => delivery !== undefined)).toEqual([]);
       expect(stopOutcomes(settled.snapshot, 1)).toEqual([]);
       expect(endings(settled.snapshot)).toEqual([]);
-      expect(settled.snapshot.effectLedger.boundaries).toHaveLength(1);
-      expect(settled.snapshot.reportedEvidence).toEqual({
-        boundaries: [settled.snapshot.effectLedger.boundaries[0]!.boundaryId], operations: [], named: [],
-      });
-      expect(reply.split('The repository gained one new commit')).toHaveLength(fallback ? 2 : 1);
-      expect(reply.split('\n').filter((line) => /^[✓~] /.test(line))).toHaveLength(fallback ? 0 : 1);
       await harness.turn('Where does it stand?', 2);
-      expect(harness.surfaced[1]).not.toMatch(/^(?:Delivered|Progress|Commits|[✓~]) /m);
-      expect(harness.shell.exportSettlement()!.snapshot.reportedEvidence).toEqual(settled.snapshot.reportedEvidence);
+      expect(harness.surfaced[1]).not.toMatch(/^(?:Delivered|Progress) /m);
     } finally {
       await harness.shell.dispose?.();
     }
@@ -10403,7 +9307,6 @@ describe('IR-126 Captain delivery stop reports', () => {
     await harness.init();
     try {
       await harness.turn('/outgoing verify the first revision', 1);
-      const before = harness.shell.exportSnapshot()!;
       const telemetryStart = harness.telemetry.length;
       const promptStart = harness.closingPrompts().length;
       await harness.turn('/incoming verify the second revision', 2);
@@ -10429,7 +9332,6 @@ describe('IR-126 Captain delivery stop reports', () => {
         { payload: { delivery: projection(outgoing, true, firstRevision) } },
       ]);
       expect(endings(settled.snapshot)).toEqual([]);
-      expect(settled.snapshot.reportedEvidence).toEqual(before.reportedEvidence);
       expect(settled.snapshot.journal.at(-1)).toMatchObject({ kind: 'reply', payload: reply });
     } finally {
       await harness.shell.dispose?.();
@@ -10479,7 +9381,6 @@ describe('IR-126 Captain delivery stop reports', () => {
       const reopened = stopHarness([outgoing, incoming]);
       try {
         const saved = JSON.parse(JSON.stringify(snapshot)) as PlaybookCaptainShellSnapshot;
-        reopened.replaceEffectLedger(structuredClone(saved.effectLedger));
         await reopened.shell.restore(reopened.session as never, saved);
 
         const restored = reopened.shell.exportSnapshot()!;

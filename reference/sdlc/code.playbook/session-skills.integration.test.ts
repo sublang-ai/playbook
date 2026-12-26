@@ -26,16 +26,16 @@ const factory = createXStatePlaybookRuntime(createMachine({
     done: { meta: meta('done'), type: 'final' },
   },
 }), {
-  label: 'flow', compat: { artifactSchema: 3, runtimeAbi: 1 }, snapshotOptions: () => ({}),
+  label: 'flow', compat: { artifactSchema: 4, runtimeAbi: 1 }, snapshotOptions: () => ({}),
   unfinishedFinalStateIds: [], entryEvent: { type: 'START', textField: 'text' },
   roleStates: { work: { role: 'worker', label: 'Check the task' } },
-  outcomeAuthority: { governedPlayerStates: { work: { done: { fields: {}, repositoryDisposition: 'unchanged' } } } },
+  outcomeAuthority: { governedPlayerStates: { work: { done: { fields: {} } } } },
 });
 const loadModule = async () => ({ default: {
-  id: 'flow', command: 'flow', intent: 'Check a task', artifactSchema: 3,
+  id: 'flow', command: 'flow', intent: 'Check a task', artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
   requiredRoleIds: ['worker'], concurrentRoleSets: [], validateOptions: () => ({}),
-  createRuntime: (configuredOptions: unknown, hostCapabilities: any) => factory({ configuredOptions, hostCapabilities }),
+  createRuntime: (options: unknown) => factory(options),
 } });
 
 it.each([

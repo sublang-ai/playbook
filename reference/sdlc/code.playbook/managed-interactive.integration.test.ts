@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFile, fork, type ChildProcess } from 'node:child_process';
+import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmod,
@@ -15,7 +15,6 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { createEvent } from '@sublang/cligent';
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
@@ -47,7 +46,6 @@ const CROSS_PROCESS_BOUNDARY_TIMEOUT_MS = 30_000;
 const CROSS_FRONT_TEST_TIMEOUT_MS = 45_000;
 const tempDirs: string[] = [];
 const children: ChildProcess[] = [];
-const execFileAsync = promisify(execFile);
 
 afterEach(async () => {
   for (const child of children.splice(0)) {
@@ -311,7 +309,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     const record = await fixture.store.read(fixture.sessionId);
     expect(record).toEqual(visible.durableRecord);
     expect(record).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 8,
       state: 'settled',
       sessionId: fixture.sessionId,
       snapshot: {
@@ -579,24 +577,6 @@ async function crossFrontFixture(sessionId: string) {
   const cwd = join(root, 'working-directory');
   const sessionsDir = join(root, 'sessions');
   await mkdir(cwd);
-  await execFileAsync('git', ['init', '-q', cwd]);
-  await execFileAsync('git', [
-    '-C',
-    cwd,
-    'config',
-    'user.name',
-    'Playbook Cross-Front Test',
-  ]);
-  await execFileAsync('git', [
-    '-C',
-    cwd,
-    'config',
-    'user.email',
-    'cross-front@example.invalid',
-  ]);
-  await writeFile(join(cwd, 'tracked.txt'), 'baseline\n', 'utf8');
-  await execFileAsync('git', ['-C', cwd, 'add', 'tracked.txt']);
-  await execFileAsync('git', ['-C', cwd, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline']);
   const controls = await managedControlBoundary(root, sessionId);
   const configAPath = join(root, 'playbook-a.yaml');
   const configBPath = join(root, 'playbook-b.yaml');
@@ -786,12 +766,12 @@ async function assertSettledTurnZero(
 ) {
   const record = await fixture.store.read(fixture.sessionId);
   expect(record).toMatchObject({
-    schemaVersion: 6,
+    schemaVersion: 8,
     state: 'settled',
     sessionId: fixture.sessionId,
     cwd: fixture.cwd,
     snapshot: {
-      schemaVersion: 4,
+      schemaVersion: 5,
       sequences: { turn: 0, journal: 0 },
       playerSessions: { 'dev.coder': { adapter: 'claude' } },
     },
@@ -941,8 +921,8 @@ function fixtureRegistryEntry() {
     id: 'code',
     command: 'code',
     intent: 'exercise one durable player',
-    artifactSchema: 3 as const,
-    runtimeProfile: { kind: 'bespoke', artifactSchema: 3 } as const,
+    artifactSchema: 4 as const,
+    runtimeProfile: { kind: 'bespoke', artifactSchema: 4 } as const,
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [] as const,
     validateOptions: (value: unknown) => value,
@@ -1003,7 +983,7 @@ function fixtureCaptainRuntime({ controller }: any): PlaybookRuntime {
         topic: 'playbook.trace',
         payload: {
           type: 'captain.call.started',
-          payload: { stateId: 'reporting' },
+          payload: { stateId: 'closing', sourceItem: 'captain-3' },
         },
       });
       await session.ports.callCaptain(
@@ -1023,7 +1003,7 @@ function fixtureCaptainRuntime({ controller }: any): PlaybookRuntime {
 function runtimeSnapshot(turn: number): PlaybookRuntimeSnapshot {
   const state = activeState();
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     playbookId: 'captain',
     machine: { value: state.value, status: state.status },
     roleResumeTokens: {},
@@ -1037,12 +1017,6 @@ function runtimeSnapshot(turn: number): PlaybookRuntimeSnapshot {
     },
     state,
     pendingBossQuestions: [],
-    effectLedger: {
-      schemaVersion: 1,
-      revision: 0,
-      boundaries: [],
-      logicalOperations: [],
-    },
   };
 }
 

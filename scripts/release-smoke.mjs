@@ -51,6 +51,8 @@ const maxBuffer = 64 * 1024 * 1024;
 const smokeToken = 'RELEASE_SMOKE_OK';
 const smokeContinuedReply = 'RELEASE_SMOKE_CONTINUED';
 const smokeTask = 'Run the deterministic release smoke probe.';
+const outcomeCommentary = 'Outcome smoke commentary remained a complete message.';
+const outcomeMisleadingText = 'word: not-the-accepted-word';
 const unsupportedFastModeAdapterMarker =
   '__PLAYBOOK_FAST_MODE_UNSUPPORTED_ADAPTER__';
 const sessionIdPattern =
@@ -435,6 +437,7 @@ const machine = setup({}).createMachine({
           stateId: 'work',
           sourceItem: 'SMOKE-1',
           command: "echo effect >> .release-smoke-effects",
+          values: {},
           result: {
             probed: 'The command exited zero.',
             probeFailed: 'The command exited nonzero.',
@@ -495,7 +498,7 @@ const machine = setup({}).createMachine({
 const createRuntime = createXStatePlaybookRuntime(machine, {
   label: 'SMOKE',
   // Link-time literal per slc/link.md, so the fixture models linker output.
-  compat: { artifactSchema: 3, runtimeAbi: 1 },
+  compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task' },
   roleStates: {},
@@ -506,15 +509,15 @@ export default {
   id: 'smoke',
   command: 'smoke',
   intent: 'deterministic release smoke fixture',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: [],
   concurrentRoleSets: [],
   validateOptions(value) {
     return value ?? {};
   },
-  createRuntime(configuredOptions, hostCapabilities) {
-    return createRuntime({ configuredOptions, hostCapabilities });
+  createRuntime(options) {
+    return createRuntime(options);
   },
 };
 `;
@@ -568,6 +571,7 @@ const machine = setup({}).createMachine({
           stateId: 'work',
           sourceItem: 'RECOVER-1',
           command: ${JSON.stringify(`test -f ${flagPath}`)},
+          values: {},
           result: {
             probed: 'The command exited zero.',
             probeFailed: 'The command exited nonzero.',
@@ -621,7 +625,7 @@ const machine = setup({}).createMachine({
 const createRuntime = createXStatePlaybookRuntime(machine, {
   label: 'RECOVER',
   // Link-time literal per slc/link.md, so the fixture models linker output.
-  compat: { artifactSchema: 3, runtimeAbi: 1 },
+  compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task', contextField: 'task' },
   roleStates: {},
@@ -632,36 +636,35 @@ export default {
   id: 'recover',
   command: 'recover',
   intent: 'deterministic recoverable-failure fixture',
-  artifactSchema: 3,
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: [],
   concurrentRoleSets: [],
   validateOptions(value) {
     return value ?? {};
   },
-  createRuntime(configuredOptions, hostCapabilities) {
-    return createRuntime({ configuredOptions, hostCapabilities });
+  createRuntime(options) {
+    return createRuntime(options);
   },
 };
 `;
 }
 
-// A schema-3 governed player fixture whose only semantic arm requires one
-// descendant commit. The packed matrix below deliberately supplies no
-// terminal adapter result, so the authoritative commit identity can come
-// only from the repository receipt that the installed host persists.
-function effectArtifactSource() {
-  return `// Release smoke fixture: governed repository-effect authority.
-import { writeFileSync } from 'node:fs';
+// A schema-4 fixture with one governed player step and one script step. The
+// step below deliberately supplies no terminal player result, so the accepted
+// outcome can come only from the hidden reading of the player's messages.
+function outcomeArtifactSource() {
+  return `// Release smoke fixture: a governed player outcome outside a repository.
 import { assign, fromPromise, setup } from 'xstate';
 import {
   createXStatePlaybookRuntime,
 } from '@sublang/playbook/xstate-runtime';
 
-const acceptedOidPath = process.env.PLAYBOOK_SMOKE_ACCEPTED_OID_PATH;
-if (typeof acceptedOidPath !== 'string' || acceptedOidPath.length === 0) {
-  throw new Error('PLAYBOOK_SMOKE_ACCEPTED_OID_PATH is required');
-}
+const describe = (stateId, description, role) => ({
+  id: stateId,
+  description,
+  meta: { playbook: { stateId, description, ...(role === undefined ? {} : { role }) } },
+});
 
 const machine = setup({
   actors: {
@@ -669,29 +672,16 @@ const machine = setup({
       throw new Error('player actor must be provided by the runner');
     }),
   },
-  guards: {
-    completed: ({ event }) => event.output?.guard === 'complete',
-  },
   actions: {
     'playbook.acceptedOutcome': () => {},
-    recordAcceptedCommit: ({ event }) => {
-      writeFileSync(acceptedOidPath, event.output.latestCommit + '\\n');
-    },
   },
 }).createMachine({
-  id: 'releaseeffect',
+  id: 'releaseoutcome',
   initial: 'ready',
   context: {},
   states: {
     ready: {
-      id: 'ready',
-      description: 'Waits for the repository-effect probe.',
-      meta: {
-        playbook: {
-          stateId: 'ready',
-          description: 'Waits for the repository-effect probe.',
-        },
-      },
+      ...describe('ready', 'Waits for the outcome probe.'),
       tags: ['playbook.parked'],
       on: {
         START: {
@@ -701,49 +691,30 @@ const machine = setup({
       },
     },
     work: {
-      id: 'work',
-      description: 'EFFECT-1: Worker creates one descendant commit.',
-      meta: {
-        playbook: {
-          stateId: 'work',
-          description: 'EFFECT-1: Worker creates one descendant commit.',
-          role: 'coder',
-        },
-      },
+      ...describe('work', 'OUTCOME-1: Worker reports the probe word.', 'coder'),
       tags: ['playbook.busy'],
       invoke: {
         src: 'player',
         input: ({ context }) => ({
           stateId: 'work',
           role: 'coder',
-          sourceItem: 'EFFECT-1',
-          prompt: [
-            'EFFECT-SMOKE player: create exactly one descendant commit.',
-            \`Task context: \${context.task}\`,
-          ].join('\\n'),
+          sourceItem: 'OUTCOME-1',
+          prompt: \`OUTCOME-SMOKE player: report the probe word.\\nTask context: \${context.task}\`,
           result: {
             complete:
-              'The repository change is committed. Output shall include ' +
-              '\`latestCommit: <commit identity>\`.',
+              'The word is reported. Output shall include \`word: <probe word>\`.',
           },
         }),
         onDone: [
           {
-            guard: 'completed',
-            target: 'done',
+            guard: ({ event }) => event.output?.guard === 'complete',
+            target: 'record',
             actions: [
               {
                 type: 'playbook.acceptedOutcome',
-                params: {
-                  source: 'work',
-                  target: 'done',
-                  acceptedOutcome: 'complete',
-                },
+                params: { source: 'work', target: 'record', acceptedOutcome: 'complete' },
               },
-              'recordAcceptedCommit',
-              assign({
-                latestCommit: ({ event }) => event.output.latestCommit,
-              }),
+              assign({ word: ({ event }) => event.output.word }),
             ],
           },
           { target: 'failed' },
@@ -754,69 +725,71 @@ const machine = setup({
         },
       },
     },
-    failed: {
-      id: 'failed',
-      description: 'The effect probe failed.',
-      meta: {
-        playbook: {
-          stateId: 'failed',
-          description: 'The effect probe failed.',
+    record: {
+      ...describe('record', 'OUTCOME-2: Captain records the word and the directory.'),
+      tags: ['playbook.busy'],
+      invoke: {
+        src: 'script',
+        input: ({ context }) => ({
+          stateId: 'record',
+          sourceItem: 'OUTCOME-2',
+          command: "echo '<word>' > accepted-word.txt && pwd -P > script-cwd.txt",
+          values: { word: context.word },
+          result: {
+            recorded: 'The command exited zero.',
+            recordFailed: 'The command exited nonzero.',
+          },
+        }),
+        onDone: [
+          { guard: ({ event }) => event.output.guard === 'recorded', target: 'done' },
+          { target: 'failed' },
+        ],
+        onError: {
+          target: 'failed',
+          actions: assign({ lastError: ({ event }) => String(event.error) }),
         },
       },
+    },
+    failed: {
+      ...describe('failed', 'The outcome probe failed.'),
       tags: ['playbook.parked'],
     },
     done: {
-      id: 'done',
-      description: 'The repository effect was accepted from durable evidence.',
-      meta: {
-        playbook: {
-          stateId: 'done',
-          description:
-            'The repository effect was accepted from durable evidence.',
-        },
-      },
+      ...describe('done', 'The reported word was recorded.'),
       type: 'final',
     },
   },
-  output: ({ context }) => ({ latestCommit: context.latestCommit }),
+  output: ({ context }) => ({ word: context.word }),
 });
 
 const createRuntime = createXStatePlaybookRuntime(machine, {
-  label: 'EFFECT',
-  compat: { artifactSchema: 3, runtimeAbi: 1 },
+  label: 'OUTCOME',
+  compat: { artifactSchema: 4, runtimeAbi: 1 },
   snapshotOptions: () => ({}),
   entryEvent: { type: 'START', textField: 'task' },
   roleStates: {
-    work: {
-      role: 'coder',
-      label: 'EFFECT-1: Worker creates one descendant commit.',
-    },
+    work: { role: 'coder', label: 'OUTCOME-1: Worker reports the probe word.' },
   },
   outcomeAuthority: {
     governedPlayerStates: {
-      work: {
-        complete: {
-          fields: { latestCommit: 'effect' },
-          repositoryDisposition: 'one-descendant-commit',
-        },
-      },
+      work: { complete: { fields: { word: 'semantic' } } },
     },
   },
 });
 
 export default {
-  id: 'effect',
-  command: 'effect',
-  intent: 'exercise durable repository-effect reconciliation',
-  artifactSchema: 3,
+  id: 'outcome',
+  command: 'outcome',
+  intent: 'exercise one player outcome outside a repository',
+  artifactSchema: 4,
   runtimeProfile: { kind: 'shared-factory', compat: createRuntime.compat },
   requiredRoleIds: ['coder'],
   concurrentRoleSets: [],
   validateOptions(value) {
     return value ?? {};
   },
-  createRuntime(configuredOptions, hostCapabilities) {
-    return createRuntime({ configuredOptions, hostCapabilities });
+  createRuntime(options) {
+    return createRuntime(options);
   },
 };
 `;
@@ -827,20 +800,18 @@ export default {
 // while a third role has an equal-shaped but distinct segmented player.
 function laneArtifactSource() {
   return `// Release smoke fixture: explicit shared and isolated player lanes.
-import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
-
 export default {
   id: 'lanes',
   command: 'lanes',
   intent: 'exercise segmented shared and isolated session players',
-  artifactSchema: 3,
-  runtimeProfile: { kind: 'bespoke', artifactSchema: 3 },
+  artifactSchema: 4,
+  runtimeProfile: { kind: 'bespoke', artifactSchema: 4 },
   requiredRoleIds: ['first', 'second', 'isolated'],
   concurrentRoleSets: [],
   validateOptions(value) {
     return value ?? {};
   },
-  createRuntime(_configuredOptions, _hostCapabilities) {
+  createRuntime() {
     let session;
     let turn = 0;
     let trace = 0;
@@ -882,7 +853,7 @@ export default {
       async handleBossInput({ text, signal }) {
         ++turn;
         const results = [];
-        // Exercise the shared ledger in both directions across the two
+        // Exercise the shared conversations in both directions across the two
         // processes: A runs first -> second; B runs second -> first.
         const roles = text.includes('second pass')
           ? ['second', 'first', 'isolated']
@@ -911,14 +882,13 @@ export default {
       },
       exportSnapshot() {
         return {
-          schemaVersion: 4,
+          schemaVersion: 5,
           playbookId: session.playbookId,
           machine: { value: state.value, status: state.status },
           roleResumeTokens: session.playerSessions.snapshot(),
           sequences: { trace, turn, playerCall, judgeCall: 0, playbookCall: 0, captainCall: 0 },
           state,
           pendingBossQuestions: [],
-          effectLedger: emptyPlaybookEffectLedger(),
         };
       },
       async restore(next, snapshot) {
@@ -1170,158 +1140,63 @@ process.stdout.write('fastMode false/true rejected before external hooks\\n');
 `;
 }
 
-// A dedicated packed driver for the schema-3 effect matrix. Player calls
-// create one real commit, emit two complete Cligent messages, and deliberately
-// omit `done.result`; Captain calls deterministically resolve, park, reconcile,
-// or abandon without a model.
-function installedEffectReconciliationDriverSource() {
-  return `import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// The packed driver for the player-outcome step: the player emits two complete
+// messages and omits `done.result`; the Captain reads and closes without a model.
+function installedOutcomeDriverSource() {
+  return `import { appendFileSync } from 'node:fs';
 import { createEvent } from '@sublang/cligent';
 import { runPlaybookCli } from './reference/sdlc/code.playbook/bin/playbook.js';
 
-const closingReply = ${JSON.stringify(smokeToken)};
 const callLog = requiredEnv('PLAYBOOK_SMOKE_AGENT_LOG');
-const effectRepo = requiredEnv('PLAYBOOK_SMOKE_EFFECT_REPO');
-const processName = requiredEnv('PLAYBOOK_SMOKE_PROCESS');
-const commentary = 'Effect smoke commentary remained a complete message.';
-const misleadingCommit = 'Commit: not-the-observed-oid';
 let sequence = 0;
 
-function runGit(args) {
-  const result = spawnSync('git', args, {
-    cwd: effectRepo,
-    encoding: 'utf8',
-  });
-  if (result.error !== undefined || result.status !== 0) {
-    throw new Error(
-      'effect smoke git ' + args.join(' ') + ' failed: ' +
-        String(result.error?.message ?? result.stderr ?? result.stdout),
-    );
-  }
-}
-
-function recordCall(kind, prompt, options, extra = {}) {
-  sequence += 1;
-  const resumeToken =
-    \`release-smoke-effect:\${kind}:\${processName}:\${sequence}\`;
-  appendFileSync(
-    callLog,
-    JSON.stringify({
-      process: processName,
-      kind,
-      prompt,
-      resume: options.resume === undefined ? null : options.resume,
-      resumeToken,
-      ...extra,
-    }) + '\\n',
-  );
-  return resumeToken;
-}
-
-class EffectAdapter {
+class OutcomeAdapter {
   agent = 'claude-code';
 
   async *run(prompt, options = {}) {
-    if (this.agent === 'codex' && prompt.includes('EFFECT-SMOKE player:')) {
-      const resumeToken = recordCall('player', prompt, options);
-      if (!['effect-resolved', 'effect-parked'].includes(processName)) {
-        throw new Error('an unresolved-effect control replayed the player');
-      }
-      const filename = \`effect-\${processName}.txt\`;
-      const path = join(effectRepo, filename);
-      if (existsSync(path)) {
-        throw new Error('the governed player effect was replayed');
-      }
-      writeFileSync(path, \`\${processName}\\n\`);
-      runGit(['add', '--', filename]);
-      // RELEASE-28 step 6: the resolved row adds one descendant commit, while
-      // the parked row replaces the baseline commit instead.
-      runGit(
-        processName === 'effect-parked'
-          ? ['commit', '--amend', '-m', \`Replace with \${processName} effect\`]
-          : ['commit', '-m', \`Record \${processName} effect\`],
-      );
-      const transportId =
-        \`release-smoke-effect-transport-\${processName}-\${sequence}\`;
-      yield createEvent(
-        'text',
-        this.agent,
-        { content: commentary },
-        transportId,
-      );
-      yield createEvent(
-        'text',
-        this.agent,
-        { content: misleadingCommit },
-        transportId,
-      );
-      yield createEvent(
-        'done',
-        this.agent,
-        {
-          status: 'success',
-          resumeToken,
-          usage: { toolUses: 0 },
-          durationMs: 1,
-        },
-        transportId,
-      );
-      return;
+    const player =
+      this.agent === 'codex' && prompt.includes('OUTCOME-SMOKE player:');
+    const kind = player
+      ? 'player'
+      : prompt.includes('This is hidden control work.')
+        ? 'reading'
+        : prompt.includes('Outcome report facts (verbatim):')
+          ? 'closing'
+          : undefined;
+    if (kind === undefined) {
+      throw new Error('the outcome smoke received an unexpected prompt');
     }
-
-    let kind;
-    let result;
-    let selected = null;
-    let recordedResumeToken;
-    if (prompt.includes('Select exactly one action from the closed set')) {
-      kind = 'selection';
-      selected =
-        processName === 'effect-reconcile'
-          ? 'reconcile:unresolved-effect'
-          : processName === 'effect-abandon'
-            ? 'abandon:unresolved-effect'
-            : null;
-      if (selected === null || !prompt.includes(\`- \${selected}: \`)) {
-        throw new Error(
-          'the requested unresolved-effect control was not advertised',
-        );
+    const transportId = \`release-smoke-outcome-\${++sequence}\`;
+    appendFileSync(
+      callLog,
+      JSON.stringify({ kind, prompt, cwd: options.cwd ?? null }) + '\\n',
+    );
+    if (player) {
+      for (const content of [
+        ${JSON.stringify(outcomeCommentary)},
+        ${JSON.stringify(outcomeMisleadingText)},
+      ]) {
+        yield createEvent('text', this.agent, { content }, transportId);
       }
-      result = JSON.stringify({ action: 'runtime', actionId: selected });
-    } else if (
-      prompt.includes('The closing reply is the turn summary') ||
-      prompt.includes('Outcome report facts (verbatim):')
-    ) {
-      kind = 'closing';
-      result = closingReply;
-    } else if (prompt.includes('This is hidden control work.')) {
-      kind = 'judge';
-      recordedResumeToken = recordCall(kind, prompt, options, { selected });
-      if (processName === 'effect-resolved') {
-        result = JSON.stringify({ guard: 'complete' });
-      } else if (processName === 'effect-parked') {
-        throw new Error('a call that rewrote history started a judge');
-      } else {
-        throw new Error('an unresolved-effect control started a judge');
-      }
-    } else {
-      throw new Error('effect smoke received an unexpected Captain prompt');
     }
-
-    const resumeToken =
-      recordedResumeToken ?? recordCall(kind, prompt, options, { selected });
     yield createEvent(
       'done',
       this.agent,
       {
         status: 'success',
-        result,
-        resumeToken,
+        ...(player
+          ? {}
+          : {
+              result:
+                kind === 'reading'
+                  ? JSON.stringify({ guard: 'complete', word: 'hidden-candidate' })
+                  : ${JSON.stringify(smokeToken)},
+            }),
+        resumeToken: transportId,
         usage: { toolUses: 0 },
         durationMs: 1,
       },
-      \`release-smoke-effect-transport-\${processName}-\${sequence}\`,
+      transportId,
     );
   }
 
@@ -1330,7 +1205,7 @@ class EffectAdapter {
   }
 }
 
-class EffectCodexAdapter extends EffectAdapter {
+class OutcomeCodexAdapter extends OutcomeAdapter {
   agent = 'codex';
 }
 
@@ -1347,8 +1222,8 @@ const result = await runPlaybookCli({
   env: process.env,
   userConfigPath: requiredEnv('PLAYBOOK_SMOKE_CONFIG'),
   adapterImports: {
-    claude: async () => EffectAdapter,
-    codex: async () => EffectCodexAdapter,
+    claude: async () => OutcomeAdapter,
+    codex: async () => OutcomeCodexAdapter,
   },
   getAgentRuntimeReadiness: async () => [],
 });
@@ -1436,7 +1311,10 @@ if (
 // exactly as consumer imports of the seven public playbook subpaths do,
 // exports map included.
 function compiledRuntimeImportProbeSource() {
-  return `// RELEASE-28 step 7: every installed playbook subpath constructs.
+  return `// RELEASE-28 step 7: every installed playbook constructs and runs.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
 import captainFactory from '@sublang/playbook/captain/playbook';
 import codeFactory from '@sublang/playbook/code/playbook';
 import reviewFactory from '@sublang/playbook/review/playbook';
@@ -1445,14 +1323,6 @@ import devFactory from '@sublang/playbook/dev/playbook';
 import branchFactory from '@sublang/playbook/branch/playbook';
 import prFactory from '@sublang/playbook/pr/playbook';
 import inspectFactory from '@sublang/playbook/inspect/playbook';
-import * as xstateRuntime from '@sublang/playbook/xstate-runtime';
-
-const { emptyPlaybookEffectLedger } = xstateRuntime;
-for (const name of ['assertPlaybookScriptConfirmation', 'decodeReviewHandoff', 'encodeReviewHandoff']) {
-  if (Object.hasOwn(xstateRuntime, name)) {
-    throw new Error('the installed XState runtime still exports ' + name);
-  }
-}
 
 const enabledPlaybooks = [
   { id: 'code', command: 'code', intent: 'implement a coding intent' },
@@ -1461,7 +1331,7 @@ const enabledPlaybooks = [
   { id: 'dev', command: 'dev', intent: 'plan a development request' },
   { id: 'branch', command: 'branch', intent: 'branch for a GitHub issue' },
   { id: 'pr', command: 'pr', intent: 'deliver the branch as a pull request' },
-  { id: 'inspect', command: 'inspect', intent: 'inspect evidence without changing the repository' },
+  { id: 'inspect', command: 'inspect', intent: 'inspect supplied material' },
 ];
 const controller = {
   async submit() {
@@ -1479,43 +1349,6 @@ const coreMembers = [
 const controlMembers = ['describe', 'apply'];
 const adoptionMembers = ['adopt'];
 const probeSessionId = '00000000-0000-4000-8000-000000000017';
-const probeRepositoryIdentity = {
-  worktree: process.cwd(),
-  gitDir: process.cwd(),
-};
-const unavailableRepositoryOperation = async () => {
-  throw new Error('the construction probe must not use the repository');
-};
-function construction(playbookId, requiredRoleIds, concurrentRoleSets) {
-  const ledger = emptyPlaybookEffectLedger();
-  return {
-    configuredOptions: {},
-    hostCapabilities: {
-      authority: {
-        playbookId,
-        artifactSchema: 3,
-        cwd: process.cwd(),
-        sessionId: probeSessionId,
-        leaseOwnerToken: 'release-smoke-construction-probe',
-        canonicalWorktree: probeRepositoryIdentity,
-        requiredRoleIds,
-        concurrentRoleSets,
-      },
-      repository: {
-        identity: probeRepositoryIdentity,
-        observe: unavailableRepositoryOperation,
-        acquire: unavailableRepositoryOperation,
-        runExclusive: unavailableRepositoryOperation,
-        runCohort: unavailableRepositoryOperation,
-        runDeferred: unavailableRepositoryOperation,
-      },
-      effectLedger: {
-        snapshot: () => ledger,
-        writeAhead: async () => ledger,
-      },
-    },
-  };
-}
 const cases = [
   {
     id: 'captain',
@@ -1524,40 +1357,38 @@ const cases = [
   },
   {
     id: 'code',
-    runtime: codeFactory(construction('code', ['coder'], [])),
+    runtime: codeFactory({}),
     members: [...coreMembers, ...controlMembers, ...adoptionMembers],
   },
   {
     id: 'review',
-    runtime: reviewFactory(construction('review', ['coder', 'reviewer'], [])),
+    runtime: reviewFactory({}),
     members: [...coreMembers, ...controlMembers, ...adoptionMembers],
   },
   {
     id: 'decide',
-    runtime: decideFactory(
-      construction('decide', ['coder', 'reviewer'], [['coder', 'reviewer']]),
-    ),
+    runtime: decideFactory({}),
     members: coreMembers,
     absentMembers: adoptionMembers,
   },
   {
     id: 'dev',
-    runtime: devFactory(construction('dev', ['analyst'], [])),
+    runtime: devFactory({}),
     members: [...coreMembers, ...controlMembers, ...adoptionMembers],
   },
   {
     id: 'branch',
-    runtime: branchFactory(construction('branch', ['coder'], [])),
+    runtime: branchFactory({}),
     members: [...coreMembers, ...controlMembers, ...adoptionMembers],
   },
   {
     id: 'pr',
-    runtime: prFactory(construction('pr', ['coder'], [])),
+    runtime: prFactory({}),
     members: [...coreMembers, ...controlMembers, ...adoptionMembers],
   },
   {
     id: 'inspect',
-    runtime: inspectFactory(construction('inspect', ['inspector'], [])),
+    runtime: inspectFactory({}),
     members: [...coreMembers, ...controlMembers, ...adoptionMembers],
   },
 ];
@@ -1576,6 +1407,74 @@ for (const { id, runtime, members, absentMembers = [] } of cases) {
     process.exit(1);
   }
   console.log(\`OK    \${id}/playbook constructs with \${members.length} contract members\`);
+}
+
+// Each playbook runs in a repository of its own through its own Git steps to
+// its first player, whose failure parks it. The suites of step 8 cover the rest.
+const firstPlayers = {
+  code: ['coder'],
+  review: ['reviewer'],
+  decide: ['coder', 'reviewer'],
+  dev: ['analyst'],
+  branch: ['coder'],
+  pr: ['coder'],
+  inspect: ['inspector'],
+};
+const unexpected = async () => {
+  throw new Error('unexpected call');
+};
+for (const [id, players] of Object.entries(firstPlayers)) {
+  const cwd = mkdtempSync(join(process.argv[2], id + '-'));
+  execFileSync('git', ['init', '--quiet'], { cwd });
+  execFileSync(
+    'git',
+    ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com',
+      'commit', '--quiet', '--allow-empty', '-m', 'root'],
+    { cwd },
+  );
+  const { default: entry } = await import(\`@sublang/playbook/\${id}/registry\`);
+  const runtime = entry.createRuntime(entry.validateOptions({}));
+  const called = [];
+  const scripts = [];
+  await runtime.init({
+    playbookId: id,
+    sessionId: probeSessionId,
+    rootSessionId: probeSessionId,
+    depth: 0,
+    cwd,
+    roleBindings: Object.fromEntries(
+      entry.requiredRoleIds.map((role) => [role, { playerId: role, promptIdentity: role }]),
+    ),
+    ports: {
+      callCaptain: unexpected,
+      callJudge: unexpected,
+      callPlaybook: unexpected,
+      async callPlayer(role) {
+        called.push(role);
+        return { status: 'error', error: 'the smoke has no player' };
+      },
+      emitStatus: async () => {},
+      async emitTelemetry({ topic, payload }) {
+        if (topic === 'playbook.script') scripts.push(payload);
+      },
+    },
+  });
+  const { outcome, error } = await runtime.handleBossInput({
+    text: 'Work on the smoke request.',
+    signal: new AbortController().signal,
+  });
+  await runtime.dispose();
+  if (
+    outcome !== 'failed' ||
+    error?.message !== 'the smoke has no player' ||
+    called.sort().join() !== players.join() ||
+    scripts.some(({ exitStatus }) => exitStatus !== 0)
+  ) {
+    console.error(id + ' did not run to its first player: ' +
+      JSON.stringify({ outcome, error, called, scripts }));
+    process.exit(1);
+  }
+  console.log(\`OK    \${id} calls \${players.join(' and ')}, own steps before: \${scripts.length}\`);
 }
 `;
 }
@@ -1623,15 +1522,13 @@ async function main() {
     ['verify nested, ephemeral and damaged SDK shapes', () => stepSdkShapes(root, state)],
     ['run the installed CLI surfaces', () => stepInstalledCli(root, state)],
     ['drive the installed headless Captain', () => stepHermetic(root, state)],
-    ['reconcile packed repository effects', () =>
-      stepEffectReconciliation(root, state)],
-    ['check compiled runtime integrity', () => stepCompiledRuntimeIntegrity(state)],
+    ['settle a packed player outcome outside a repository', () =>
+      stepPlayerOutcome(root, state)],
+    ['check compiled runtime integrity', () => stepCompiledRuntimeIntegrity(root, state)],
     ['check compiled-artifact fidelity', () => stepCompiledFidelity(state)],
     ['guard the nested cligent floor', () => stepCligentFloor(root, state)],
     ['exercise the packed session-store facade', () =>
       stepPackedSessionStore(root, state)],
-    ['exercise the packed host-capabilities facade', () =>
-      stepPackedHostCapabilities(root, state)],
   ];
 
   const startedAt = Date.now();
@@ -1935,7 +1832,7 @@ function stepHermetic(root, state) {
     (player) => player.id,
   );
   if (
-    firstRecord.schemaVersion !== 7 ||
+    firstRecord.schemaVersion !== 8 ||
     firstRecord.kind !== 'captain-session' ||
     firstRecord.state !== 'settled' ||
     firstRecord.cwd !== frozenCwd ||
@@ -1952,7 +1849,7 @@ function stepHermetic(root, state) {
     readPackedHints(sessionsDir, firstEnvelope.sessionId).captain?.token !== 'release-smoke:closing:first:1'
   ) {
     fail(
-      'the first headless turn did not persist its schema-3 identity boundary',
+      'the first headless turn did not persist its identity boundary',
       JSON.stringify({
         schemaVersion: firstRecord.schemaVersion,
         kind: firstRecord.kind,
@@ -2064,7 +1961,7 @@ function stepHermetic(root, state) {
   const finalPlayerIds = Object.keys(finalPlayers).sort();
   const finalRoleIds = Object.keys(finalRoles ?? {}).sort();
   if (
-    finalRecord.schemaVersion !== 7 ||
+    finalRecord.schemaVersion !== 8 ||
     finalRecord.kind !== 'captain-session' ||
     finalRecord.sessionId !== firstEnvelope.sessionId ||
     finalRecord.state !== 'settled' ||
@@ -2296,455 +2193,99 @@ function stepHermetic(root, state) {
   ];
 }
 
-// Step 6 — one real governed repository effect through the packed launcher,
-// installed Cligent transport, shared Captain, CLI host, and schema-3 runtime.
-// A resolved row proves receipt-owned commit identity; a second row parks on
-// exhausted semantic correction, then two successor processes reconcile and
-// abandon it without replaying either player or judge.
-function stepEffectReconciliation(root, state) {
-  const scenario = join(root, 'effect-reconciliation');
-  const repo = join(scenario, 'repo');
-  const continuationCwd = join(scenario, 'continuation-cwd');
+// Step 6 — one governed player outcome through the packed launcher, the
+// shared Captain and the installed Cligent transport, in a folder that is no
+// repository and with every `git` start recorded and refused.
+function stepPlayerOutcome(root, state) {
+  const scenario = join(root, 'player-outcome');
+  const folder = join(scenario, 'plain-folder');
   const home = join(scenario, 'home');
-  const stateHome = join(scenario, 'state');
+  const gitBin = join(scenario, 'no-git-bin');
+  const gitMarker = join(scenario, 'git-was-invoked');
   const callLog = join(scenario, 'agent-calls.ndjson');
-  const acceptedOidPath = join(scenario, 'accepted-commit-oid.txt');
-  mkdirSync(repo, { recursive: true });
-  mkdirSync(continuationCwd, { recursive: true });
-  mkdirSync(home, { recursive: true });
-  writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
-  writeFileSync(join(repo, 'effect.playbook.mjs'), effectArtifactSource());
-  const configPath = join(repo, 'playbook.config.yaml');
+  for (const path of [folder, home, gitBin]) mkdirSync(path, { recursive: true });
+  writeFileSync(
+    join(gitBin, 'git'),
+    '#!/bin/sh\necho "$@" >> "$PLAYBOOK_SMOKE_GIT_MARKER"\nexit 97\n',
+    { mode: 0o700 },
+  );
+  writeFileSync(join(folder, 'outcome.playbook.mjs'), outcomeArtifactSource());
+  const configPath = join(folder, 'playbook.config.yaml');
   writeFileSync(
     configPath,
     [
-      'captain: { adapter: claude, model: release-smoke-captain, effort: high }',
+      'captain: { adapter: claude }',
       'players:',
-      '  effect.coder: { adapter: codex }',
+      '  outcome.coder: { adapter: codex }',
       'playbooks:',
-      '  effect:',
-      '    from: ./effect.playbook.mjs',
-      '    roles: { coder: effect.coder }',
+      '  outcome:',
+      '    from: ./outcome.playbook.mjs',
+      '    roles: { coder: outcome.coder }',
       '',
     ].join('\n'),
   );
-  for (const args of [
-    ['init', '-b', 'main'],
-    ['config', 'user.name', 'Playbook Release Smoke'],
-    ['config', 'user.email', 'smoke@sublang.invalid'],
-    ['config', 'commit.gpgsign', 'false'],
-    ['add', '.'],
-    ['commit', '-m', 'Initialize effect reconciliation fixture'],
-  ]) {
-    run('git', args, { cwd: repo });
-  }
-
-  const env = smokeEnv({
-    HOME: home,
-    SPEX_HOME: join(home, '.spex'),
-    XDG_CONFIG_HOME: join(home, '.config'),
-    XDG_STATE_HOME: stateHome,
-    ANTHROPIC_API_KEY: 'release-smoke-synthetic-readiness',
-    OPENAI_API_KEY: 'release-smoke-synthetic-readiness',
-    PLAYBOOK_SMOKE_CONFIG: configPath,
-    PLAYBOOK_SMOKE_AGENT_LOG: callLog,
-    PLAYBOOK_SMOKE_ACCEPTED_OID_PATH: acceptedOidPath,
-    PLAYBOOK_SMOKE_EFFECT_REPO: repo,
-  });
-  const processEnv = (name) => ({ ...env, PLAYBOOK_SMOKE_PROCESS: name });
+  const spexHome = join(home, '.spex');
   const driverPath = join(
     installedPackageRoot(state.globalPrefix),
-    'release-smoke-effect-reconciliation.mjs',
+    'release-smoke-player-outcome.mjs',
   );
-  writeFileSync(driverPath, installedEffectReconciliationDriverSource());
-
-  const head = () =>
-    run('git', ['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
-  const assertOneDescendant = (baseline, after, label) => {
-    run('git', ['merge-base', '--is-ancestor', baseline, after], { cwd: repo });
-    const count = run('git', ['rev-list', '--count', `${baseline}..${after}`], {
-      cwd: repo,
-    }).stdout.trim();
-    if (count !== '1') {
-      fail(`${label} did not create exactly one descendant commit`, count);
-    }
-    const status = run('git', ['status', '--porcelain'], { cwd: repo });
-    if (status.stdout.trim() !== '') {
-      fail(`${label} left repository residue`, status.stdout);
-    }
-  };
-  // The parked row's player replaces the baseline commit: HEAD is a sibling
-  // of the baseline, not its descendant, and nothing is left uncommitted.
-  const assertReplacedBaseline = (baseline, after, label) => {
-    const ancestry = spawnSync(
-      'git',
-      ['merge-base', '--is-ancestor', baseline, after],
-      { cwd: repo, encoding: 'utf8' },
-    );
-    const parentOf = (oid) =>
-      run('git', ['rev-parse', `${oid}^`], { cwd: repo }).stdout.trim();
-    if (
-      ancestry.status !== 1 ||
-      after === baseline ||
-      parentOf(after) !== parentOf(baseline)
-    ) {
-      fail(
-        `${label} did not replace the baseline commit`,
-        JSON.stringify({ baseline, after, ancestry: ancestry.status }),
-      );
-    }
-    const status = run('git', ['status', '--porcelain'], { cwd: repo });
-    if (status.stdout.trim() !== '') {
-      fail(`${label} left repository residue`, status.stdout);
-    }
-  };
-  const expectedFinalText =
-    'Effect smoke commentary remained a complete message.\n' +
-    'Commit: not-the-observed-oid';
-  // RELEASE-28 step 6: the resolved call is proved by its own receipt; the
-  // parked call's first exchange left a change, so the call keeps that
-  // exchange's baseline as one logical operation (call-continuation-1), and
-  // its rewritten history fails the repository check before any reading
-  // (call-continuation-2, call-continuation-3).
-  const assertBoundary = (
-    record,
-    { baselineHead, afterHead, resolved, label },
-  ) => {
-    const ledger = record.effectLedger;
-    const boundary = ledger?.boundaries?.[0];
-    const operations = ledger?.logicalOperations;
-    const operationsMatch = resolved
-      ? operations?.length === 0
-      : operations?.length === 1 &&
-        JSON.stringify(operations[0].boundaryIds) ===
-          JSON.stringify([boundary?.boundaryId]) &&
-        JSON.stringify(operations[0].checkpoint) ===
-          JSON.stringify(boundary?.baseline) &&
-        !Object.hasOwn(operations[0], 'logicalReceipt');
-    if (
-      ledger?.boundaries?.length !== 1 ||
-      !operationsMatch ||
-      JSON.stringify(record.snapshot?.effectLedger) !== JSON.stringify(ledger)
-    ) {
-      fail(
-        `${label} did not persist one mirrored physical boundary`,
-        JSON.stringify({ ledger, snapshotLedger: record.snapshot?.effectLedger }),
-      );
-    }
-    const receipt = boundary.physicalReceipt;
-    const candidateMatches = resolved
-      ? JSON.stringify(boundary.semanticCandidate) ===
-        JSON.stringify({ guard: 'complete' })
-      : !Object.hasOwn(boundary, 'semanticCandidate');
-    const receiptMatches = resolved
-      ? receipt?.classification === 'one-descendant-commit' &&
-        receipt.commitOid === afterHead
-      : receipt?.classification === 'rewritten-or-non-descendant' &&
-        !Object.hasOwn(receipt, 'commitOid');
-    if (
-      boundary.finalText !== expectedFinalText ||
-      boundary.baseline?.head !== baselineHead ||
-      boundary.after?.head !== afterHead ||
-      !receiptMatches ||
-      receipt.baseline?.head !== baselineHead ||
-      receipt.after?.head !== afterHead ||
-      boundary.check !== (resolved ? 'passed' : 'failed') ||
-      boundary.correctionBudget?.limit !== 1 ||
-      boundary.correctionBudget?.spent !== false ||
-      !candidateMatches
-    ) {
-      fail(
-        `${label} did not retain exact semantic and repository evidence`,
-        JSON.stringify(boundary),
-      );
-    }
-    return boundary;
-  };
-  // playbook-captain-58: an entry carries `commitOid` only for
-  // `one-descendant-commit`, so a rewritten history carries its two HEADs.
-  const assertUnresolved = (record, baselineHead, afterHead, label) => {
-    const expectedKeys = ['afterHead', 'baselineHead', 'classification'];
-    const effect = record.unresolvedEffects?.[0];
-    if (
-      record.unresolvedEffects?.length !== 1 ||
-      JSON.stringify(Object.keys(effect ?? {}).sort()) !==
-        JSON.stringify(expectedKeys) ||
-      effect?.classification !== 'rewritten-or-non-descendant' ||
-      effect.baselineHead !== baselineHead ||
-      effect.afterHead !== afterHead
-    ) {
-      fail(
-        `${label} lost bounded unresolved-effect evidence`,
-        JSON.stringify(record.unresolvedEffects),
-      );
-    }
-  };
-  const sessionsDir = join(env.SPEX_HOME, 'sessions');
-  const sessionRecord = (id) => readPackedSessionManifest(state.globalPrefix, sessionsDir, id);
-
-  const resolvedBaseline = head();
-  const resolvedRun = run(process.execPath, [driverPath, 'run', '--json'], {
-    cwd: repo,
-    env: processEnv('effect-resolved'),
-    input: '/effect resolve from durable repository evidence\n',
-  });
-  expectOneOrderedLifecycle(resolvedRun.stderr, 'effect');
-  const resolvedHead = head();
-  // playbook-captain-83/-97: the reply carries the commit fact the ledger
-  // proves, its marked line after the closing reply.
-  const resolvedEnvelope = parseExactHeadlessReply(
-    resolvedRun.stdout,
-    [smokeToken, '', `✓ ${resolvedHead} ⎇ main`].join('\n'),
-  );
-  assertOneDescendant(resolvedBaseline, resolvedHead, 'resolved effect row');
-  if (
-    !existsSync(acceptedOidPath) ||
-    readFileSync(acceptedOidPath, 'utf8') !== `${resolvedHead}\n`
-  ) {
-    fail(
-      'resolved effect row did not deliver the receipt-owned commit OID',
-      existsSync(acceptedOidPath)
-        ? readFileSync(acceptedOidPath, 'utf8')
-        : 'accepted OID probe is absent',
-    );
-  }
-  const resolvedRecord = sessionRecord(resolvedEnvelope.sessionId);
-  assertBoundary(resolvedRecord, {
-    baselineHead: resolvedBaseline,
-    afterHead: resolvedHead,
-    resolved: true,
-    label: 'resolved effect row',
-  });
-  if (
-    resolvedRecord.schemaVersion !== 7 ||
-    resolvedRecord.state !== 'settled' ||
-    resolvedRecord.snapshot?.mode !== 'chat' ||
-    resolvedRecord.unresolvedEffects?.length !== 0
-  ) {
-    fail(
-      'resolved effect row did not settle from receipt authority',
-      JSON.stringify({
-        schemaVersion: resolvedRecord.schemaVersion,
-        state: resolvedRecord.state,
-        mode: resolvedRecord.snapshot?.mode,
-        unresolvedEffects: resolvedRecord.unresolvedEffects,
-      }),
-    );
-  }
-
-  rmSync(acceptedOidPath);
-  const parkedBaseline = head();
-  const parkedRun = run(process.execPath, [driverPath, 'run', '--json'], {
-    cwd: repo,
-    env: processEnv('effect-parked'),
-    input: '/effect park after the baseline commit is replaced\n',
-  });
-  if (
-    !parkedRun.stderr.includes('◇ /effect started') ||
-    parkedRun.stderr.includes('◇ /effect finished')
-  ) {
-    fail(
-      'unresolved effect row did not retain its engagement',
-      `stderr:\n${tail(parkedRun.stderr)}`,
-    );
-  }
-  const parkedHead = head();
-  assertReplacedBaseline(parkedBaseline, parkedHead, 'parked effect row');
-  if (existsSync(acceptedOidPath)) {
-    fail(
-      'unresolved effect row published an accepted commit OID',
-      readFileSync(acceptedOidPath, 'utf8'),
-    );
-  }
-  // playbook-captain-58: a rewritten history is an observed repository
-  // change, named by its clause and both HEADs, never by its code.
-  const evidenceLine =
-    'Observed repository change: the repository history was rewritten; ' +
-    `HEAD moved from ${parkedBaseline} to ${parkedHead}.`;
-  const unresolvedReply = [
-    smokeToken,
-    '',
-    'Repository-effect evidence:',
-    `- 1. ${evidenceLine}`,
-    'This evidence does not establish workflow completion or attribute any ' +
-      'repository change or commit to this workflow.',
-  ].join('\n');
-  const parkedReply = [
-    unresolvedReply,
-    '',
-    // playbook-captain-67/-69: the entry carries the `history-rewritten`
-    // reason whole, so no failure line stays; every control line does,
-    // the shell's give-up and investigation after the leaf's own
-    // (playbook-runtime-79, playbook-captain-62).
-    '▸ Retry unresolved effect reconciliation',
-    '▸ Abandon unresolved workflow attempt',
-    '▸ Stop /effect',
-    '▸ Investigate /effect',
-  ].join('\n');
-  const parkedEnvelope = parseExactHeadlessReply(
-    parkedRun.stdout,
-    parkedReply,
-  );
-  const parkedRecord = sessionRecord(parkedEnvelope.sessionId);
-  assertBoundary(parkedRecord, {
-    baselineHead: parkedBaseline,
-    afterHead: parkedHead,
-    resolved: false,
-    label: 'parked effect row',
-  });
-  assertUnresolved(
-    parkedRecord,
-    parkedBaseline,
-    parkedHead,
-    'parked effect row',
-  );
-  if (
-    parkedRecord.schemaVersion !== 7 ||
-    parkedRecord.state !== 'settled' ||
-    parkedRecord.snapshot?.mode !== 'engaged.parked' ||
-    parkedRecord.snapshot?.frames?.at(-1)?.playbookId !== 'effect'
-  ) {
-    fail(
-      'unresolved effect row did not persist its parked root',
-      JSON.stringify({
-        schemaVersion: parkedRecord.schemaVersion,
-        state: parkedRecord.state,
-        mode: parkedRecord.snapshot?.mode,
-        frames: parkedRecord.snapshot?.frames,
-      }),
-    );
-  }
-  const parkedLedgerBytes = JSON.stringify(parkedRecord.effectLedger);
-  const parkedEvidenceBytes = JSON.stringify(parkedRecord.unresolvedEffects);
-
-  const reconcileRun = run(
-    process.execPath,
-    [driverPath, 'run', '--session', parkedEnvelope.sessionId, '--json'],
-    {
-      cwd: continuationCwd,
-      env: processEnv('effect-reconcile'),
-      input: 'Reconcile the unresolved repository effect.\n',
+  writeFileSync(driverPath, installedOutcomeDriverSource());
+  const outcome = run(process.execPath, [driverPath, 'run', '--json'], {
+    cwd: folder,
+    env: {
+      HOME: home,
+      SPEX_HOME: spexHome,
+      XDG_CONFIG_HOME: join(home, '.config'),
+      XDG_STATE_HOME: join(scenario, 'state'),
+      ANTHROPIC_API_KEY: 'release-smoke-synthetic-readiness',
+      OPENAI_API_KEY: 'release-smoke-synthetic-readiness',
+      PATH: [gitBin, process.env.PATH].filter(Boolean).join(delimiter),
+      PLAYBOOK_SMOKE_CONFIG: configPath,
+      PLAYBOOK_SMOKE_AGENT_LOG: callLog,
+      PLAYBOOK_SMOKE_GIT_MARKER: gitMarker,
     },
-  );
-  parseExactHeadlessReply(
-    reconcileRun.stdout,
-    parkedReply,
-    parkedEnvelope.sessionId,
-  );
-  const reconciledRecord = sessionRecord(parkedEnvelope.sessionId);
-  if (
-    reconciledRecord.state !== 'settled' ||
-    reconciledRecord.snapshot?.mode !== 'engaged.parked' ||
-    JSON.stringify(reconciledRecord.effectLedger) !== parkedLedgerBytes ||
-    JSON.stringify(reconciledRecord.unresolvedEffects) !== parkedEvidenceBytes ||
-    head() !== parkedHead
-  ) {
-    fail(
-      'reconciliation retry changed exhausted evidence or replayed work',
-      JSON.stringify({
-        state: reconciledRecord.state,
-        mode: reconciledRecord.snapshot?.mode,
-        effectLedger: reconciledRecord.effectLedger,
-        unresolvedEffects: reconciledRecord.unresolvedEffects,
-      }),
-    );
-  }
-  const reconciledStatus = run('git', ['status', '--porcelain'], { cwd: repo });
-  if (reconciledStatus.stdout.trim() !== '') {
-    fail(
-      'effect reconciliation changed the repository worktree or index',
-      reconciledStatus.stdout,
-    );
-  }
-
-  const abandonRun = run(
-    process.execPath,
-    [driverPath, 'run', '--session', parkedEnvelope.sessionId, '--json'],
-    {
-      cwd: continuationCwd,
-      env: processEnv('effect-abandon'),
-      input: 'Abandon the unresolved repository effect.\n',
-    },
-  );
-  parseExactHeadlessReply(
-    abandonRun.stdout,
-    unresolvedReply,
-    parkedEnvelope.sessionId,
-  );
-  const abandonedRecord = sessionRecord(parkedEnvelope.sessionId);
-  if (
-    abandonedRecord.schemaVersion !== 7 ||
-    abandonedRecord.state !== 'settled' ||
-    abandonedRecord.snapshot?.mode !== 'chat' ||
-    (abandonedRecord.snapshot?.frames?.length ?? 0) !== 0 ||
-    JSON.stringify(abandonedRecord.effectLedger) !== parkedLedgerBytes ||
-    JSON.stringify(abandonedRecord.unresolvedEffects) !== parkedEvidenceBytes ||
-    abandonedRecord.settledAbandonment?.phase !== 'final' ||
-    abandonedRecord.settledAbandonment?.rootPlaybookId !== 'effect' ||
-    JSON.stringify(abandonedRecord.settledAbandonment?.unresolvedEffects) !==
-      parkedEvidenceBytes ||
-    Object.hasOwn(abandonedRecord.retainedGenerations ?? {}, 'effect') ||
-    head() !== parkedHead
-  ) {
-    fail(
-      'abandonment did not preserve evidence while clearing the root',
-      JSON.stringify({
-        state: abandonedRecord.state,
-        mode: abandonedRecord.snapshot?.mode,
-        frames: abandonedRecord.snapshot?.frames,
-        unresolvedEffects: abandonedRecord.unresolvedEffects,
-        settledAbandonment: abandonedRecord.settledAbandonment,
-        retainedGenerations: abandonedRecord.retainedGenerations,
-      }),
-    );
-  }
-  const finalStatus = run('git', ['status', '--porcelain'], { cwd: repo });
-  if (finalStatus.stdout.trim() !== '') {
-    fail(
-      'unresolved-effect controls changed the repository worktree or index',
-      finalStatus.stdout,
-    );
-  }
-
-  const calls = readFileSync(callLog, 'utf8')
-    .trimEnd()
-    .split('\n')
-    .map((line) => JSON.parse(line));
-  const expectedKinds = {
-    'effect-resolved': ['player', 'judge', 'closing'],
-    'effect-parked': ['player', 'closing'],
-    'effect-reconcile': ['selection', 'closing'],
-    'effect-abandon': ['selection', 'closing'],
-  };
-  for (const [processName, kinds] of Object.entries(expectedKinds)) {
-    const processCalls = calls.filter((call) => call.process === processName);
-    const actualKinds = processCalls.map((call) => call.kind);
-    if (JSON.stringify(actualKinds) !== JSON.stringify(kinds)) {
-      fail(
-        `${processName} crossed unexpected player or judge boundaries`,
-        JSON.stringify({ expected: kinds, actual: actualKinds, processCalls }),
-      );
-    }
-    if (processName !== 'effect-resolved') {
-      const closingPrompt = processCalls.find(
-        (call) => call.kind === 'closing',
-      )?.prompt;
-      if (!closingPrompt?.includes(evidenceLine)) {
-        fail(
-          `${processName} closing prompt omitted canonical effect evidence`,
-          closingPrompt,
-        );
-      }
-    }
-  }
-
+    input: '/outcome report the word\n',
+  });
   rmSync(driverPath);
+  expectOneOrderedLifecycle(outcome.stderr, 'outcome');
+  const { sessionId } = parseExactHeadlessReply(outcome.stdout, smokeToken);
+  if (existsSync(gitMarker)) {
+    fail('the run started git', readFileSync(gitMarker, 'utf8'));
+  }
+  const cwd = realpathSync(folder);
+  const calls = readFileSync(callLog, 'utf8').trim().split('\n').map(JSON.parse);
+  const observed = {
+    kinds: calls.map((call) => call.kind),
+    readsWholeMessages: calls[1]?.prompt.includes(
+      `${outcomeCommentary}\n${outcomeMisleadingText}`,
+    ),
+    playerCwd: calls[0]?.cwd,
+    scriptCwd: readFileSync(join(folder, 'script-cwd.txt'), 'utf8').trim(),
+    word: readFileSync(join(folder, 'accepted-word.txt'), 'utf8').trim(),
+    sessionCwd: readPackedSessionManifest(
+      state.globalPrefix,
+      join(spexHome, 'sessions'),
+      sessionId,
+    ).cwd,
+  };
+  const expected = {
+    kinds: ['player', 'reading', 'closing'],
+    readsWholeMessages: true,
+    playerCwd: cwd,
+    scriptCwd: cwd,
+    word: 'hidden-candidate',
+    sessionCwd: cwd,
+  };
+  if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+    fail(
+      'the packed player outcome did not settle from its hidden reading',
+      JSON.stringify({ expected, observed }),
+    );
+  }
   return [
-    `resolved session ${resolvedEnvelope.sessionId} accepted ${resolvedHead}`,
-    'result-less Codex commentary and misleading Commit prose stayed opaque',
-    `parked session ${parkedEnvelope.sessionId} retained ${parkedHead}`,
-    'a successor reconciliation replayed no player or judge',
-    'a later successor abandoned the root with its exact evidence preserved',
+    'result-less Codex commentary and misleading prose stayed opaque',
+    'the player and the script step observed the session working directory',
+    'the run started no git program',
   ];
 }
 
@@ -2912,20 +2453,23 @@ function assertSmokeCalls(calls) {
 }
 
 // Step 7 — every installed compiled runtime: each public playbook subpath
-// imports and constructs with its declared required contract surface.
-function stepCompiledRuntimeIntegrity(state) {
+// imports and constructs with its declared required contract surface, and each
+// playbook runs through its registry in a Git repository to its first player.
+function stepCompiledRuntimeIntegrity(root, state) {
+  const repositories = join(root, 'first-players');
+  mkdirSync(repositories);
   const probePath = join(
     installedPackageRoot(state.globalPrefix),
     'smoke-runtime-imports.mjs',
   );
   writeFileSync(probePath, compiledRuntimeImportProbeSource());
-  const probe = run(process.execPath, [probePath], {
+  const probe = run(process.execPath, [probePath, repositories], {
     cwd: dirname(probePath),
     allowFailure: true,
   });
   if (probe.status !== 0) {
     fail(
-      'an installed @sublang/playbook playbook subpath did not construct',
+      'an installed playbook did not construct or run',
       `stdout:\n${tail(probe.stdout)}\nstderr:\n${tail(probe.stderr)}`,
     );
   }
@@ -3119,10 +2663,8 @@ function stepCligentFloor(root, state) {
 // Step 10 — an external package whose only direct dependency is this exact
 // tarball. Its emitted strict TypeScript consumer imports only the public
 // session-store facade, so neither a repository source path nor the private
-// store can make the declaration or runtime proof pass by accident.
-// Steps 10 and 11 — an external package declaring only the candidate tarball,
-// installed from it into its own throwaway root, with the facade artifacts it
-// consumes proven present in that installation.
+// store can make the declaration or runtime proof pass by accident. The
+// facade artifacts it consumes are proven present in that installation.
 function installPackedConsumer(root, state, { name, artifacts }) {
   const consumerRoot = join(root, `${name}-consumer`);
   mkdirSync(consumerRoot, { recursive: true });
@@ -3241,7 +2783,7 @@ function stepPackedSessionStore(root, state) {
   }
   const oldManifest = readPackedSessionManifest(state.globalPrefix, fixture.sessionsDir, fixture.oldSessionId);
   if (
-    oldManifest.schemaVersion !== 7 ||
+    oldManifest.schemaVersion !== 8 ||
     oldManifest.sessionId !== fixture.oldSessionId
   ) {
     fail(
@@ -3253,13 +2795,12 @@ function stepPackedSessionStore(root, state) {
     );
   }
   const {
-    unresolvedEffects: _unresolvedEffects,
     replay: _replay,
     contextSeq: _contextSeq,
-    ...preUnresolvedEffectsManifest
+    ...oldSchemaManifest
   } = oldManifest;
   const oldSchemaBytes = `${JSON.stringify({
-    ...preUnresolvedEffectsManifest,
+    ...oldSchemaManifest,
     schemaVersion: 5,
   })}\n`;
   writeFileSync(fixture.oldSessionPath, oldSchemaBytes);
@@ -3377,7 +2918,7 @@ try {
   await lease.append({ type: 'playbook_evidence', timestamp: 1, turnId: 1, callId: 'packed-assets', origin: { kind: 'player', actorId: 'release.inspector' }, asset: sessionAsset });
   // Asset inventory becomes portable at the same canonical checkpoint as
   // the host's settlement; publishing bytes alone does not change history.
-  await lease.settle({ attemptId, snapshot: prior.snapshot, unresolvedEffects: prior.unresolvedEffects });
+  await lease.settle({ attemptId, snapshot: prior.snapshot });
 } finally { await lease.release(); }
 await rm(copied.directory, { recursive: true, force: true });
 assert.deepEqual(new Uint8Array(await store.readAsset(sessionId, sessionAsset)), original, 'session owns an independent copy');
@@ -3677,413 +3218,25 @@ check(oldSchemaRejected, 'schema-5 record was not rejected');
 `;
 }
 
-// Step 11 — RELEASE-28 / DR-046: an external consumer of the packed
-// `@sublang/playbook/host-capabilities` facade prepares an unborn worktree,
-// checks its HEAD through live capabilities, drives one governed commit,
-// spends the correction budget through `writeAhead` mid-completion, classifies
-// one unchanged operation, observes and classifies through the module
-// functions, and proves the fail-closed constructor — all under
-// `skipLibCheck: false` against the packed declaration.
-function stepPackedHostCapabilities(root, state) {
-  const repo = join(root, 'host-capabilities-worktree');
-  mkdirSync(repo, { recursive: true });
-  for (const args of [
-    ['init', '-b', 'main'],
-    ['config', 'user.name', 'Playbook Release Smoke'],
-    ['config', 'user.email', 'smoke@sublang.invalid'],
-    ['config', 'commit.gpgsign', 'false'],
-  ]) {
-    run('git', args, { cwd: repo });
-  }
-  const fixture = Object.freeze({ repo: realpathSync(repo) });
-
-  const consumerRoot = installPackedConsumer(root, state, {
-    name: 'host-capabilities',
-    artifacts: [
-      'reference/sdlc/code.playbook/host-capabilities.js',
-      'reference/sdlc/code.playbook/host-capabilities.d.ts',
-      'reference/sdlc/code.playbook/bin/repository-effects.js',
-    ],
-  });
-  compileAndRunPackedConsumer(
-    consumerRoot,
-    hostCapabilitiesConsumerSource(fixture),
-    hostCapabilitiesConsumerTsconfig(),
-    { XDG_STATE_HOME: join(root, 'host-capabilities-state') },
-  );
-
-  const count = run(
-    'git',
-    ['rev-list', '--count', 'HEAD'],
-    { cwd: repo },
-  ).stdout.trim();
-  if (count !== '2') {
-    fail('the external consumer did not leave one baseline and one descendant commit', count);
-  }
-  const status = run('git', ['status', '--porcelain'], { cwd: repo });
-  if (status.stdout.trim() !== '') {
-    fail('the external consumer left repository residue', status.stdout);
-  }
-  if (existsSync(join(repo, '.git', 'playbook-effect-claims', 'active'))) {
-    fail('the external consumer left the worktree claim active');
-  }
-
-  return [
-    'one tarball-only dependency; no repository or private-module import',
-    'strict declaration check passed with skipLibCheck false',
-    'public entry prepared an empty root; bound entry verified it without effects',
-    'exclusive governed commit classified one-descendant-commit with its OID',
-    'mid-completion correction-budget spend retained through writeAhead',
-    'unchanged operation classified; module observation and classification agree',
-    'fail-closed capabilities rejected entry and governed work; worktree claim released',
-  ];
-}
-
-function hostCapabilitiesConsumerTsconfig() {
-  return {
-    compilerOptions: {
-      module: 'NodeNext',
-      moduleResolution: 'NodeNext',
-      target: 'ES2022',
-      lib: ['ES2022'],
-      strict: true,
-      skipLibCheck: false,
-      // The consumer's own Git and filesystem work needs Node's globals; the
-      // facade declaration itself imports nothing.
-      types: ['node'],
-      typeRoots: [join(repoRoot, 'node_modules', '@types')],
-      rootDir: '.',
-      outDir: 'dist',
-      noEmitOnError: true,
-    },
-    files: ['consumer.ts'],
-  };
-}
-
-function hostCapabilitiesConsumerSource(fixture) {
-  return `import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import * as facade from '@sublang/playbook/host-capabilities';
-import type {
-  EffectBoundarySeed,
-  PlaybookEffectLedger,
-  PlaybookRepositoryDisposition,
-  RepositoryCompletionEvidence,
-  RepositoryEntryOptions,
-  RepositoryEntryResult,
-  WorktreeHostCapabilities,
-} from '@sublang/playbook/host-capabilities';
-
-const {
-  REPOSITORY_RECEIPT_CLASSIFICATIONS,
-  captureRepositoryReceipt,
-  classifyRepositoryReceipt,
-  createFailClosedHostCapabilities,
-  createWorktreeHostCapabilities,
-  observeGitRepository,
-  prepareRepositoryEntry,
-} = facade;
-
-const repo = ${JSON.stringify(fixture.repo)};
-
-function check(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
-}
-
-function exactKeys(value: object, expected: readonly string[], label: string) {
-  const actual = Object.keys(value).sort();
-  const wanted = [...expected].sort();
-  check(
-    JSON.stringify(actual) === JSON.stringify(wanted),
-    label + ' keys: expected ' + JSON.stringify(wanted) +
-      ', got ' + JSON.stringify(actual),
-  );
-}
-
-function git(...args: string[]): string {
-  return execFileSync('git', args, {
-    cwd: repo,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
-}
-
-function seed(
-  dispositions: readonly PlaybookRepositoryDisposition[],
-): EffectBoundarySeed {
-  return {
-    boundaryId: randomUUID(),
-    runtimeSessionId: randomUUID(),
-    turnId: 1,
-    callId: 'player-1',
-    roleId: 'coder',
-    sourceStateId: 'work',
-    sourceOutcomeSchema: {},
-    dispositions,
-    correctionBudget: { limit: 1, spent: false },
-  };
-}
-
-function assertLedger(
-  ledger: PlaybookEffectLedger,
-  revision: number,
-  boundaries: number,
-  label: string,
-) {
-  check(ledger.schemaVersion === 1, label + ': ledger schema is not 1');
-  check(ledger.revision === revision, label + ': revision ' + ledger.revision + ' is not ' + revision);
-  check(ledger.boundaries.length === boundaries, label + ': boundary count is not ' + boundaries);
-  ledger.boundaries.forEach((boundary, index) => {
-    check(boundary.sequence === index + 1, label + ': boundary sequence is not contiguous');
-  });
-  check(ledger.logicalOperations.length === 0, label + ': unexpected logical operation');
-}
-
-check(
-  REPOSITORY_RECEIPT_CLASSIFICATIONS.length === 7 &&
-    REPOSITORY_RECEIPT_CLASSIFICATIONS.includes('unchanged') &&
-    REPOSITORY_RECEIPT_CLASSIFICATIONS.includes('one-descendant-commit') &&
-    REPOSITORY_RECEIPT_CLASSIFICATIONS.includes('observation-ambiguous'),
-  'receipt classifications are not the seven declared values',
-);
-exactKeys(facade, [
-  'REPOSITORY_RECEIPT_CLASSIFICATIONS',
-  'captureRepositoryReceipt',
-  'classifyRepositoryReceipt',
-  'createFailClosedHostCapabilities',
-  'createWorktreeHostCapabilities',
-  'observeGitRepository',
-  'prepareRepositoryEntry',
-], 'facade');
-
-const capabilities: WorktreeHostCapabilities =
-  await createWorktreeHostCapabilities({
-    cwd: repo,
-    playbookId: 'smoke',
-    requiredRoleIds: ['coder'],
-  });
-exactKeys(capabilities, ['repository', 'effectLedger'], 'capabilities');
-exactKeys(
-  capabilities.repository,
-  ['identity', 'observe', 'acquire', 'prepareEntry', 'runExclusive', 'runDeferred'],
-  'repository',
-);
-exactKeys(capabilities.effectLedger, ['snapshot', 'writeAhead'], 'effect ledger');
-check(
-  capabilities.repository.identity.worktree === repo,
-  'canonical worktree differs from the fixture',
-);
-const signal = new AbortController().signal;
-const missingHead: RepositoryEntryResult =
-  await capabilities.repository.prepareEntry('existing-work', signal);
-check(
-  missingHead.status === 'failed' &&
-    missingHead.cause.phase === 'target' &&
-    missingHead.cause.reason.trim().length > 0,
-  'unborn existing-work returned ' + JSON.stringify(missingHead),
-);
-exactKeys(missingHead.effects, ['initialized'], 'missing-HEAD effects');
-check(!missingHead.effects.initialized, 'existing-work reported initialization');
-
-const entryOptions: RepositoryEntryOptions = { cwd: repo, mode: 'new-work', signal };
-const prepared: RepositoryEntryResult = await prepareRepositoryEntry(entryOptions);
-check(prepared.status === 'ready', 'new-work entry returned ' + JSON.stringify(prepared));
-const baselineHead = prepared.head;
-check(
-  prepared.identity.worktree === repo &&
-    prepared.effects.worktree === repo &&
-    !prepared.effects.initialized &&
-    prepared.effects.emptyRoot === baselineHead,
-  'entry did not report the empty root installed in the existing worktree',
-);
-check(
-  git('rev-list', '--parents', '-n', '1', 'HEAD') === baselineHead &&
-    git('ls-tree', '--name-only', baselineHead) === '' &&
-    git('symbolic-ref', 'HEAD') === 'refs/heads/main',
-  'entry did not install one empty root on the unborn branch',
-);
-
-const existing = await capabilities.repository.prepareEntry('existing-work', signal);
-check(existing.status === 'ready' && existing.head === baselineHead, 'bound entry disagreed with HEAD');
-exactKeys(existing.effects, ['initialized'], 'existing-HEAD effects');
-check(!existing.effects.initialized, 'existing HEAD reported initialization');
-assertLedger(capabilities.effectLedger.snapshot(), 0, 0, 'ledger after entry');
-
-const baseline = await capabilities.repository.observe();
-check(baseline.head === baselineHead, 'baseline observation did not report HEAD');
-check(
-  Object.keys(baseline.projection).length === 0,
-  'clean fixture reported a dirty projection',
-);
-
-let spentInsideCompletion = false;
-const committed = await capabilities.repository.runExclusive({
-  signal: new AbortController().signal,
-  effectBoundary: seed(['one-descendant-commit']),
-  operation: async ({ baseline: observed, identity }) => {
-    check(observed.head === baselineHead, 'operation baseline is not HEAD');
-    check(identity.worktree === repo, 'operation identity is not the fixture');
-    writeFileSync(join(repo, 'change.txt'), 'packed facade change\\n');
-    git('add', '--', 'change.txt');
-    git('commit', '-m', 'Record packed facade change');
-    return 'committed';
-  },
-  completeEffectBoundary: async ({
-    boundary,
-    operation,
-    receipt,
-    outcomeReceipt,
-  }): Promise<RepositoryCompletionEvidence> => {
-    check(
-      operation.status === 'fulfilled' && operation.value === 'committed',
-      'completion did not receive the fulfilled operation',
-    );
-    check(
-      receipt.classification === outcomeReceipt.classification,
-      'exclusive completion receipts disagree',
-    );
-    check(boundary.correctionBudget.spent === false, 'budget was spent early');
-    const spent = await capabilities.effectLedger.writeAhead([
-      {
-        kind: 'replace-boundaries',
-        replacements: [
-          {
-            expected: boundary,
-            next: { ...boundary, correctionBudget: { limit: 1, spent: true } },
-          },
-        ],
-      },
-    ]);
-    spentInsideCompletion =
-      spent.boundaries[0]?.correctionBudget.spent === true;
-    return { finalText: 'committed', semanticCandidate: { guard: 'complete' } };
-  },
-});
-const afterHead = git('rev-parse', 'HEAD');
-check(afterHead !== baselineHead, 'the governed operation did not commit');
-check(
-  committed.receipt.classification === 'one-descendant-commit',
-  'commit classified as ' + committed.receipt.classification,
-);
-check(
-  committed.receipt.commitOid === afterHead &&
-    committed.receipt.after?.head === afterHead,
-  'receipt did not carry the observed commit OID',
-);
-check(spentInsideCompletion, 'mid-completion writeAhead did not spend the budget');
-assertLedger(committed.effectLedger, 3, 1, 'committed ledger');
-const settled = committed.effectLedger.boundaries[0];
-check(
-  settled !== undefined &&
-    settled.correctionBudget.spent === true &&
-    settled.finalText === 'committed' &&
-    settled.physicalReceipt?.classification === 'one-descendant-commit' &&
-    settled.physicalReceipt.commitOid === afterHead,
-  'settled boundary lost its receipt or completion evidence',
-);
-check(
-  JSON.stringify(settled.semanticCandidate) === JSON.stringify({ guard: 'complete' }),
-  'settled boundary lost its semantic candidate',
-);
-
-const idle = await capabilities.repository.runExclusive({
-  effectBoundary: seed(['unchanged']),
-  operation: async () => 'idle',
-  completeEffectBoundary: () => ({ finalText: 'idle' }),
-});
-check(
-  idle.receipt.classification === 'unchanged' && idle.receipt.commitOid === undefined,
-  'idle operation classified as ' + idle.receipt.classification,
-);
-assertLedger(idle.effectLedger, 5, 2, 'idle ledger');
-check(
-  JSON.stringify(capabilities.effectLedger.snapshot()) ===
-    JSON.stringify(idle.effectLedger),
-  'snapshot diverged from the acknowledged ledger',
-);
-
-const observation = await observeGitRepository(repo);
-check(
-  observation.head === afterHead &&
-    observation.gitDir === capabilities.repository.identity.gitDir,
-  'module observation disagrees with the capability',
-);
-const captured = await captureRepositoryReceipt(observation, {
-  allowedDispositions: ['unchanged'],
-});
-check(captured.classification === 'unchanged', 'capture classified as ' + captured.classification);
-const classified = await classifyRepositoryReceipt(
-  committed.receipt.baseline,
-  observation,
-  { allowedDispositions: ['one-descendant-commit'] },
-);
-check(
-  classified.classification === 'one-descendant-commit' &&
-    classified.commitOid === afterHead,
-  'module classification disagrees with the exclusive receipt',
-);
-
-const closed = createFailClosedHostCapabilities();
-exactKeys(closed, ['repository', 'effectLedger'], 'fail-closed capabilities');
-exactKeys(closed.repository, ['prepareEntry', 'runExclusive', 'runDeferred'], 'fail-closed repository');
-let closedEntryRejected = false;
-try {
-  await closed.repository.prepareEntry?.('new-work', signal);
-} catch {
-  closedEntryRejected = true;
-}
-check(closedEntryRejected, 'fail-closed repository prepared entry');
-let closedRejected = false;
-try {
-  await closed.repository.runExclusive({
-    effectBoundary: seed(['unchanged']),
-    operation: async () => undefined,
-    completeEffectBoundary: () => ({}),
-  });
-} catch {
-  closedRejected = true;
-}
-check(closedRejected, 'fail-closed repository ran a governed operation');
-assertLedger(closed.effectLedger.snapshot(), 0, 0, 'fail-closed ledger');
-check(
-  !existsSync(join(repo, '.git', 'playbook-effect-claims', 'active')),
-  'the worktree claim was not released',
-);
-const claim = await capabilities.repository.acquire();
-await claim.assertOwner();
-await claim.release();
-// @ts-expect-error the worktree claim carries no session lease
-claim.sessionLease;
-// @ts-expect-error the facade carries no cohort transaction
-capabilities.repository.runCohort;
-`;
-}
-
 export const _testing = Object.freeze({
   stepCligentFloor,
   stepPackedSessionStore,
-  stepPackedHostCapabilities,
   installTmuxSentinel,
   assertTmuxWasNotInvoked,
   stepHermetic,
-  stepEffectReconciliation,
+  outcomeArtifactSource,
+  installedOutcomeDriverSource,
   smokeConfig,
   smokeRetuneOverlay,
   unsupportedFastModeAdapterMarker,
   unsupportedFastModeConfig,
   assertSmokeCalls,
-  effectArtifactSource,
-  installedEffectReconciliationDriverSource,
   installedFastModeBoundaryDriverSource,
   compiledRuntimeImportProbeSource,
   cligentMessageBoundaryProbeSource,
   sessionStoreConsumerSource,
   sessionAssetsConsumerSource,
   sessionStoreConsumerTsconfig,
-  hostCapabilitiesConsumerSource,
-  hostCapabilitiesConsumerTsconfig,
 });
 
 if (

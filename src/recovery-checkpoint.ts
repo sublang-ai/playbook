@@ -1,56 +1,115 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { createHash } from 'node:crypto';
-import type { JsonValue, PlaybookEffectLedger, PlaybookRecoveryCheckpoint, PlaybookRuntimeSnapshot } from './runtime.js';
+import type {
+  JsonValue,
+  PlaybookFailureCause,
+  PlaybookNoOutcomeReply,
+  PlaybookRecoveryCheckpoint,
+  PlaybookRuntimeSnapshot,
+  PlaybookStepRecord,
+} from './runtime.js';
 
 function record(value: JsonValue | undefined): value is Record<string, JsonValue> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-// recovery-2, RFC 9562 §5.5. Independent readers of a pre-call checkpoint
-// must agree even when no logical operation recorded the call's identity.
-const namespace = Buffer.from('3ee0269acaa84854b4fbaa9ec0b01c49', 'hex');
-function legacyCallId(sessionId: string, { stateId, boundaryPrefix, id }: PlaybookRecoveryCheckpoint): string {
-  const name = JSON.stringify([sessionId, stateId, boundaryPrefix, id ?? null]);
-  const bytes = createHash('sha1').update(namespace).update(name).digest();
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  return [bytes.toString('hex', 0, 4), bytes.toString('hex', 4, 6),
-    bytes.toString('hex', 6, 8), bytes.toString('hex', 8, 10),
-    bytes.toString('hex', 10, 16)].join('-');
+/** The one actor the checkpointed state invoked: what it runs and, for a player, for which role. */
+function invocation({ machine }: PlaybookRecoveryCheckpoint): { src: JsonValue | undefined; role?: JsonValue } | undefined {
+  const children = record(machine) && record(machine.children) ? Object.values(machine.children) : [];
+  const child = children.length === 1 ? children[0] : undefined;
+  if (!record(child)) return undefined;
+  const input = record(child.snapshot) ? child.snapshot.input : undefined;
+  return { src: child.src, ...(record(input) ? { role: input.role } : {}) };
 }
 
-/** Read a validated, frozen snapshot against the ledger admitted for this start. */
-export function restoredCheckpoint(
-  snapshot: PlaybookRuntimeSnapshot,
-  sessionId: string,
-  adoption?: { sourceSessionId: string; ledger: PlaybookEffectLedger },
-): PlaybookRecoveryCheckpoint | undefined {
-  const checkpoint = snapshot.recoveryCheckpoint;
-  if (!checkpoint || checkpoint.call !== undefined) return checkpoint;
-  const { machine, stateId, boundaryPrefix } = checkpoint;
-  if (!record(machine) || !record(machine.children)) return checkpoint;
-  const children = Object.values(machine.children);
-  if (children.length !== 1 || !record(children[0]) || children[0].src !== 'player') return checkpoint;
+type StoppedStep = Pick<PlaybookRuntimeSnapshot, 'recoveryCheckpoint' | 'roleResumeTokens'> &
+  Partial<Pick<PlaybookRuntimeSnapshot, 'pendingBossQuestions'>>;
 
-  const ledger = adoption?.ledger ?? snapshot.effectLedger;
-  const retainedSource = snapshot.retainedEffectSourceSessionId ??
-    snapshot.retainedEffectReconciliation?.sourceSessionId ?? adoption?.sourceSessionId;
-  // An answer's boundary can precede the step-start save. Include that
-  // last prefix boundary only while it ends its operation's chain.
-  for (let i = Math.max(0, boundaryPrefix - 1); i < ledger.boundaries.length; i++) {
-    const boundary = ledger.boundaries[i]!;
-    if (boundary.playbookId !== snapshot.playbookId ||
-        (boundary.runtimeSessionId !== sessionId && boundary.runtimeSessionId !== retainedSource) ||
-        boundary.sourceStateId !== stateId || boundary.logicalOperationId === undefined) continue;
-    const operation = ledger.logicalOperations.find(
-      op => op.operationId === boundary.logicalOperationId && op.logicalReceipt === undefined,
-    );
-    if (!operation || (i < boundaryPrefix && operation.boundaryIds.at(-1) !== boundary.boundaryId)) continue;
-    const call = Object.freeze({ operationId: operation.operationId, exchanges: operation.boundaryIds.length });
-    return Object.freeze({ ...checkpoint, call });
+/**
+ * recovery-3: a player's conversation is missing where it asked the pending
+ * question or its call already had an exchange, and none is held; going on
+ * then begins a new one.
+ */
+export function conversationIsMissing(
+  { recoveryCheckpoint, roleResumeTokens, pendingBossQuestions = [] }: StoppedStep,
+): boolean {
+  if (pendingBossQuestions.length > 0) {
+    return pendingBossQuestions.some(({ asker }) =>
+      asker.kind === 'role' && !Object.hasOwn(roleResumeTokens, asker.roleId));
   }
-  const operationId = legacyCallId(adoption?.sourceSessionId ?? sessionId, checkpoint);
-  return Object.freeze({ ...checkpoint, call: Object.freeze({ operationId, exchanges: 1 }) });
+  const step = recoveryCheckpoint && invocation(recoveryCheckpoint);
+  return step?.src === 'player' && recoveryCheckpoint!.call !== undefined &&
+    !Object.hasOwn(roleResumeTokens, String(step.role));
+}
+
+/**
+ * recovery-33: whether a stopped step may go on without Boss. The engine
+ * refuses an `automatic` continuation by it, and the shell starts none
+ * without it.
+ */
+export function goesOnWithoutBoss(
+  stopped: StoppedStep,
+  assessesReply: boolean,
+  cause?: PlaybookFailureCause,
+): boolean {
+  const { recoveryCheckpoint: checkpoint, pendingBossQuestions = [] } = stopped;
+  if (assessesReply) return true;
+  if (pendingBossQuestions.length > 0) {
+    return pendingBossQuestions.every(({ asker }) => asker.kind === 'role') && !conversationIsMissing(stopped);
+  }
+  if (checkpoint === undefined) return false;
+  if (checkpoint.result !== undefined) return true;
+  if (invocation(checkpoint)?.src !== 'player' || checkpoint.delivered) return false;
+  if (checkpoint.call === undefined) return true;
+  return checkpoint.reply !== undefined && !conversationIsMissing(stopped) &&
+    !(cause?.code === 'no-outcome' && (cause.evidence as { reply?: unknown }).reply === 'none-can-fit');
+}
+
+/** What the `no-outcome` cause records of a reply (call-continuation-7). */
+export type PlaybookNoOutcomeEvidence = { readonly reply: PlaybookNoOutcomeReply; readonly account?: string };
+
+const NO_OUTCOME: Readonly<Record<PlaybookNoOutcomeReply, string>> = {
+  empty: 'callPlayer returned status=ok with no finalText',
+  'not-yet': "the player's reply is not yet an outcome",
+  'none-can-fit': "no declared outcome can fit the player's reply",
+};
+
+/** call-continuation-7: what the stop of a call whose last reply is no outcome says. */
+export function noOutcomeMessage({ reply, account }: PlaybookNoOutcomeEvidence): string {
+  return `captainBridge: ${NO_OUTCOME[reply]}${account === undefined ? '' : `: ${account}`}`;
+}
+
+/**
+ * recovery-27: an interrupted position with what the journal holds of its
+ * step: the accepted result, else the saved reply, and, where that reply was
+ * read as no outcome, that stop in place of the interruption.
+ */
+export function withJournalledStep(
+  position: PlaybookRuntimeSnapshot,
+  { reply, backgroundTasks, result }: Pick<PlaybookStepRecord, 'reply' | 'backgroundTasks' | 'result'>,
+): PlaybookRuntimeSnapshot {
+  const { reply: _reply, backgroundTasks: _tasks, ...start } = position.recoveryCheckpoint!;
+  const settled = record(result) ? result : {};
+  if (typeof settled.guard === 'string') return { ...position, recoveryCheckpoint: { ...start, result } };
+  const replied: PlaybookRuntimeSnapshot = reply === undefined ? position : {
+    ...position,
+    recoveryCheckpoint: { ...start, reply, ...(backgroundTasks === undefined ? {} : { backgroundTasks }) },
+  };
+  if (typeof settled.exchange !== 'string' || !Object.hasOwn(NO_OUTCOME, settled.exchange)) return replied;
+  const evidence = {
+    reply: settled.exchange as PlaybookNoOutcomeReply,
+    ...(typeof settled.account === 'string' ? { account: settled.account } : {}),
+  };
+  const machine = position.machine as Record<string, JsonValue>;
+  return {
+    ...replied,
+    machine: {
+      ...machine,
+      context: {
+        ...(machine.context as Record<string, JsonValue>),
+        lastError: { name: 'Error', message: noOutcomeMessage(evidence), cause: { code: 'no-outcome', evidence } },
+      },
+    },
+  };
 }

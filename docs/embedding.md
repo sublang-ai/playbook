@@ -20,7 +20,7 @@ semver-stable surface (`PlayerResult`, `PlaybookPorts`,
 `PlayerCallOptions`, `PlayerSessionStore`, `CaptainCallOptions`, `CaptainResult`,
 `PlaybookTraceEvent`, and `PlaybookRuntimeFactory`) that imports no CODE
 or FSM types, so a host satisfies it once and inherits every playbook.
-The generated CODE, REVIEW, DECIDE, DEV, BRANCH, and PR modules re-export their shared
+The generated CODE, REVIEW, DECIDE, DEV, BRANCH, PR and INSPECT modules re-export their shared
 runtime contract types from their public `playbook` subpaths;
 `PlaybookRuntimeFactory` is available from `@sublang/playbook/runtime`.
 
@@ -37,9 +37,7 @@ depends on) rather than relying on it resolving through the package's
 tree, which pnpm's strict linking will not allow.
 
 ```ts
-import createPlaybookRuntime, {
-  type PlaybookHostCapabilities,
-} from '@sublang/playbook/review/playbook';
+import createPlaybookRuntime from '@sublang/playbook/review/playbook';
 import type {
   CaptainCallOptions,
   CaptainResult,
@@ -149,26 +147,17 @@ const ports: PlaybookPorts = {
 
 const playbookSessionId = randomUUID();
 
-// Schema-3 artifacts keep persisted configured options separate from live
-// current-host authority. Build these capabilities only after acquiring the
-// session lease and resolving the canonical Git worktree. Their authority
-// must name this playbook/session/working directory and their repository and
-// effect-ledger operations must stay live; never put them in configuration,
-// machine input, or a persisted snapshot. A host outside the CLI constructs
-// the repository and effect-ledger members through the facade described in
-// "Constructing worktree host capabilities" below.
-declare const hostCapabilities: PlaybookHostCapabilities;
-
-const runtime = createPlaybookRuntime({
-  configuredOptions: {},
-  hostCapabilities,
-});
+// The factory takes the playbook's configured options and nothing else.
+const runtime = createPlaybookRuntime({});
 
 await runtime.init({
   sessionId: playbookSessionId,
   playbookId: 'review',
   rootSessionId: playbookSessionId,
   depth: 0,
+  // The absolute folder the playbook works in. Script steps run there; give
+  // your player adapter the same one.
+  cwd: '/absolute/path/to/project',
   roleBindings,
   playerSessions,
   ports,
@@ -205,21 +194,18 @@ resuming the same job keeps its scope. The shell supplies the scope through
 the frame store, so Source and instructions stay independent of the caller.
 Captain keeps one session-long conversation across jobs.
 
-Runtime and complete shell snapshots are schema 4. The shared store projects
-provider continuations out of nested snapshots and writes logical schema-7
+Runtime and complete shell snapshots are schema 5. The shared store projects
+provider continuations out of nested snapshots and writes logical schema-8
 manifests inside schema-9 manifest files.
 Checkpoint-bound v2 local hints rehydrate the active job and each retained
 job separately. A live root and its retained copy share one consumable hint.
 Same-session adoption moves eligible hints to the new root UUID. Last release
 clears that job's tokens. Cross-session adoption carries only portable work
 and starts provider conversations fresh. Convert earlier sessions with `playbook sessions upgrade`
-instead of guessing identity or effect evidence. On a compatible
-restore, rebuild `promptIdentity` from the current model selection and
-rebuild live host capabilities under the
-current lease, so neither invocation identity nor repository authority comes
-from stale machine state. Trace data, tokens, repository projections, and
-capability functions never enter Boss-visible status text or configured
-options. Because trace observers do receive opaque resume tokens, persisted
+instead of guessing identity. On a compatible
+restore, rebuild `promptIdentity` from the current model selection, so
+invocation identity never comes from stale machine state. Trace data and
+tokens never enter Boss-visible status text or configured options. Because trace observers do receive opaque resume tokens, persisted
 traces should be protected as sensitive data.
 
 For default selections the shared host passes the shell a `discoverModels`
@@ -236,10 +222,10 @@ the command exits, at a zero or nonzero status alike:
 | Field | Meaning |
 | --- | --- |
 | `stateId`, `sourceItem` | the step that ran |
-| `command` | the command as the shell ran it, every placeholder bound |
+| `command` | the command as the shell ran it, every value in place |
 | `exitStatus` | the shell's exit status |
 | `durationMs` | whole milliseconds from spawn to the shell's exit |
-| `output` | the last 16 KiB the command wrote to stdout and stderr, as one text in the order written |
+| `output` | the last 16 KiB the command wrote to stdout and stderr, as one text in the order written; stderr alone for a step that keeps its stdout |
 | `outputTruncated` | whether earlier output was dropped |
 
 `output` is decoded as UTF-8, with U+FFFD for each invalid sequence and NUL
@@ -249,110 +235,50 @@ in that code page instead, so a tool's localized messages stay readable. It
 is untrusted text for people: show it as inert text beside the
 exit status, and hand it to no agent on the run's behalf. The runtime and the
 Captain shell place it in no prompt, machine context, status line, or trace.
-`command` is the playbook's own text with the machine's values bound in:
+`command` is the playbook's own text with the machine's values put in:
 show it as inert text too. Where a run ends at a failure terminal and the
 last script step of that Boss turn exited nonzero, the Captain shell tells
 the session Captain that step's exit status and command, and that the output
 is on the session's record for the host — never the output itself — so the
 Captain's reply can point the Boss to where the host shows it.
+
+A step's input may carry `values`, a record from placeholder name to text. The
+runtime puts each value in place of `'<name>'`, quotes included, wherever that
+text stands in the command, as one single-quoted literal. The value is data
+only where the shell reads `'<name>'` as a quoted word, as in `name='<name>'`
+on a line of its own: within double quotes, a comment or a here-document it
+can run as shell code. Where a value the command names is absent, is not a
+string or holds a NUL, the step fails before anything runs and leaves no such
+record.
+
+A step whose input carries `keepStdout: true` returns its complete stdout, at
+most 16 KiB of UTF-8 text, as a value of the workflow. Its command writes that
+stdout by descriptor: on Linux it cannot open `/dev/stdout` by path. That
+value is no part of `output`: it is saved with the step's result and appears
+in traces as a player's reply does, so treat it as you treat one.
 The event is stored with the session's other telemetry and is not redacted:
 `output` holds whatever the command printed, and `command` holds the values
-bound at run time. A host that must not retain them drops `command`, `output`,
+put in at run time. A host that must not retain them drops `command`, `output`,
 and `outputTruncated` in its own `emitTelemetry` port. That keeps them out of
 the host's own store only: the Captain shell reads `command` from the event
 itself, so the Captain is still told it.
 A process the command leaves running keeps a working stdout and stderr after
 the step, and after the host process exits; what it writes then is discarded.
+A stdout that the step keeps is the exception: it closes with the step.
 
-## Constructing worktree host capabilities
+## The working directory
 
-A schema-3 artifact takes live `{ repository, effectLedger }` capabilities
-beside its configured options. Rather than reimplementing the engine's
-observation, claim, receipt, and ledger contract, construct them through the
-narrow, semver-stable `@sublang/playbook/host-capabilities` facade. It is the
-CLI host's own implementation, re-exported: every classification the engine
-makes for `playbook run` is the one your host makes too.
+A session has one working directory, given to the engine as
+`PlaybookSession.cwd`. `createPlaybookCaptainShell(options, { cwd })` requires
+it as an absolute path and sets it on every playbook it starts, nests, restores
+or adopts, whatever the process's own directory. Playbook reads nothing from
+that folder and starts no program there of its own accord: it need not be a Git
+repository. A playbook that works with Git runs `git` in its own steps, so an
+absent repository, an existing local change or a missing committer identity is
+that playbook's to handle and to report.
 
-```ts
-import {
-  createFailClosedHostCapabilities,
-  createWorktreeHostCapabilities,
-} from '@sublang/playbook/host-capabilities';
-
-declare const workdir: string;
-declare const createPlaybookRuntime: (construction: {
-  configuredOptions: object;
-  hostCapabilities: object;
-}) => unknown;
-
-// One capability per playbook and Git worktree, constructed after the
-// working directory is resolved and before the runtime is. The roles are the
-// artifact's declared roles; an undeclared role is refused at boundary start.
-const hostCapabilities = await createWorktreeHostCapabilities({
-  cwd: workdir,
-  playbookId: 'workflow',
-  requiredRoleIds: ['coder', 'reviewer'],
-});
-const runtime = createPlaybookRuntime({
-  configuredOptions: {},
-  hostCapabilities,
-});
-
-// An artifact declaring no governed player state needs no worktree at all:
-// every repository operation and ledger write rejects, and the ledger stays
-// empty.
-const inert = createPlaybookRuntime({
-  configuredOptions: {},
-  hostCapabilities: createFailClosedHostCapabilities(),
-});
-```
-
-`createWorktreeHostCapabilities()` requires only that `cwd` exist and returns
-exactly `repository: { identity, observe, acquire, prepareEntry, runExclusive, runDeferred }` and
-`effectLedger: { snapshot, writeAhead }`. The governed worktree is bound at
-every governed call and observation rather than fixed at construction: it is
-the canonical root of the nearest Git worktree containing `cwd`, or — when
-there is none — `cwd` itself as the prospective root `{ worktree, gitDir:
-worktree/.git }` that a later `git init` there binds unchanged. A directory
-that is not a repository yet observes as the null (all-zero) HEAD over its
-non-ignored content, exactly as `git init` would then see it, and an unborn
-HEAD observes as the null OID too.
-`identity` is the binding at construction; each boundary records the binding
-its baseline observed. The ledger is in memory and starts from the optional
-`effectLedger` seed, so a host that wants durability keeps
-`effectLedger.snapshot()` at its own boundaries and seeds the next
-construction from it; each construction is one attempt over its seed.
-`runExclusive` and `runDeferred` hold the same cross-process worktree claim the
-CLI uses (process-local until the repository exists, since there is no `.git`
-to publish it in), observe before and after the operation, apply the engine's
-correction-budget `writeAhead` mid-completion, and bind, park, continue, and
-restore deferred Boss questions with the engine's exact checkpoint semantics.
-`acquire({signal})` holds that same worktree claim for preparation checks; call `assertOwner()` before checking and `release()` in `finally`.
-Overlapping calls on one worktree run one at a time, in no guaranteed order.
-A write the ledger rejects after a boundary has started leaves the worktree
-claim quarantined, exactly as it would under `playbook run`: treat that
-rejection as terminal for the worktree in this process.
-
-For standalone Git preparation, call `repository.prepareEntry(mode, signal)`
-on the bound capability or import `prepareRepositoryEntry({ cwd, mode, signal })`
-from the same facade. With `new-work`, a plain directory becomes a worktree
-with an empty root commit. An unborn worktree gains that root on its current
-branch. Creating the commit requires a configured Git author and committer.
-Existing files and the index keep their contents. With `existing-work`, preparation requires a real
-HEAD commit. Both modes accept an existing HEAD. The result carries either
-`status: 'ready'` with the identity and head, or `status: 'failed'` with the
-phase and reason. Its `effects` records any initialization or root creation
-that succeeded, including when a later step failed.
-
-The module functions `observeGitRepository(cwd)`,
-`captureRepositoryReceipt(baseline, { allowedDispositions })`, and
-`classifyRepositoryReceipt(baseline, after, { allowedDispositions })` expose
-the same observation and receipt classification for a host that inspects a
-worktree outside a governed call. The declaration is self-contained — it
-re-declares the ledger, receipt, observation, and question types of
-`@sublang/playbook/runtime` name for name — and the facade carries no session
-lease, session record, resume credential, catalog, or recovery member
-([[playbook-cli-87](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-cli.md#playbook-cli-87)]).
+Nothing prevents two sessions from working in one folder. A host that wants one
+at a time must see to it.
 
 ## Sharing the CLI session store
 
@@ -528,21 +454,6 @@ canonical `from` are unchanged, and a supplied module is never written back to
 your config files
 ([DR-083](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/083-module-locations-supplied-at-launch.md)).
 
-The session host reads the optional `repositoryEntry` map from the loaded
-registry, including a module supplied by path or loaded on reopen. A custom
-registry can declare, for example, `repositoryEntry: { implement: 'new-work' }`
-where `implement` is its compiled player state id. The declaration applies to
-both direct and nested calls. Omit it for a workflow that needs no Git setup.
-
-Packaged CODE requests `new-work` on its first authoring step, and DECIDE
-requests it at synthesis after both proposals. BRANCH, REVIEW and PR request
-`existing-work` before their first player call. Planning and inspection can
-run in a plain directory. When setup changes the worktree, observers receive
-one `captain_status` with the turn id and `data.repositoryEntry` before the
-player starts or the failure is reported. The empty root OID, when present,
-is the baseline for subsequent player work. A Git preparation failure parks the
-step with its cause so it can be retried after the problem is resolved.
-
 `shared.readLeaseState(sessionId)` reports `active`, `idle` or `unknown` without
 changing files. Use it for presentation; mutations still require a lease.
 
@@ -550,9 +461,12 @@ The store reads only schema-9 sessions. It lists a session saved in an earlier
 format as skipped with an unsupported reason and leaves its files unchanged;
 present it as you choose and point users to `playbook sessions upgrade`, which
 converts it by hand. Exclude `.legacy-sessions/`, where that command keeps the
-former files, from any sync. `openSessionHost()` does not discover old profiles.
+former files, from any sync. A session whose logical manifest is schema 7, a
+converted one included, is read as history: it can be listed, read, exported and
+deleted, and every act that would continue it or write to it is refused with the
+reason in its manifest view. `openSessionHost()` does not discover old profiles.
 
-Captain may answer a player from the original task when it already answers the question. It reports what it reused, respects later Boss instructions and never sends that original answer twice automatically.
+Captain may answer a player from the original task when it already answers the question and the player's conversation is still held. It reports what it reused, respects later Boss instructions and never sends that original answer twice automatically.
 
 If a process loses the exact stopping point, retry settles the attempt in chat without repeating player work. Files and recorded evidence remain; unrelated saved workflows remain available. This also works when the attempt began from chat or used a custom runtime.
 
@@ -571,14 +485,13 @@ For uncertainty it restores the saved position and reports the recorded work usi
 If a turn fails and leaves this open controller uncertain, dispose it and reopen with `mode:'recover'` before calling `recover()` without new input.
 
 Explicit `mode:'retry'` and `retry()` remain supported. Module-free
-`discardSessionUncertain(shared, sessionId)` restores the prior recovery, or
-deletes a never-settled fresh session and resolves `undefined`,
-only when `isUncertainTurnDiscardable(record)` returns true: no abandonment, no recorded steps, and a ledger equal to the pre-turn snapshot. Use the same exported predicate to enable a Discard control.
+`discardSessionUncertain(shared, sessionId)` restores and returns the prior recovery
+only when `isUncertainTurnDiscardable(record)` returns true: the turn is uncertain and recorded no step. Use the same exported predicate to enable a Discard control.
 
 `readHistory()` returns readable history and a damaged boundary.
 `validate()` separates byte integrity from resumability.
-`readManifest()` may return an older or unknown object; use
-`validateSessionManifest()` before interpreting logical schema-7 recovery.
+`readManifest()` may return an object of an unknown version; use
+`validateSessionManifest()` before interpreting logical schema-8 recovery.
 The store reads the schema-9 manifest file; do not parse it as a recovery
 snapshot. `exportBundle().manifest` contains its exact bytes, and
 `exportBundle().files` lists the session's portable files — the manifest, every
@@ -589,12 +502,11 @@ Each manifest, replay segment and blob part is at most 8 MiB. Total retained dis
 usage and hydrated memory can exceed that limit. Stop all old writers and upgrade
 the CLI and embedded hosts together before creating or converting sessions.
 Before saving v2 job hints, stop and upgrade every CLI,
-Spex SDK, embedded host, and synced device sharing the store. A valid matching
-v1 sidecar restores its Captain hint alone. All unscoped player tokens are
-discarded, including those beside an active job. Missing hints retain saved
-steps, clarifications, and effects. A logical call that already admitted an
+Spex SDK, embedded host, and synced device sharing the store. A sidecar of any
+other version is ignored. Missing hints retain saved steps and clarifications. A logical call that already admitted an
 exchange records `missing_hint`, while a new player call starts fresh without
-a reset.
+a reset. Such a call goes on only when Boss answers it or selects its retry,
+whose label names the new conversation.
 `playbook sessions upgrade` preserves the original files in `.legacy-sessions/`.
 `delete()` removes the
 bundle under the shared lease, with the manifest last. Management needs no
@@ -606,23 +518,21 @@ defines the files, versions and compatibility rules.
 
 ## Closing a stopped run as delivered
 
-Show proved delivery and attributable commits before the stop diagnostic and
+Show proved delivery before the stop diagnostic and
 available actions. The Captain reply already leads with the bounded delivery
 summary, including partial progress. For a structured view, use
 `observers[].onRecord` to read the optional `payload.delivery` on
 `captain_telemetry` records with topic `playbook.captain.fsm.state`. A stop can
 attach it to an ordinary transition or emit a same-mode `delivery-stop` event.
 The matching journal `outcome` stores it at `payload.delivery`. Each projection carries `rootSessionId`, the slash
-`command`, `complete`, ordered `milestones` and `commits`. Keep the stop
+`command`, `complete` and ordered `milestones`. Keep the stop
 diagnostic visible and use `rootSessionId` to distinguish stops reported by
 the same turn.
 
 Between turns, render `Close /<command> as delivered` only when
-`controller.listShellActions()` advertises `close-delivered` with
-`standing: 'ready'`. Use the returned label and show it alongside the other
+`controller.listShellActions()` advertises `close-delivered`. Use the returned label and show it alongside the other
 available choices. Eligibility requires an engaged root with a failure-parked
-leaf, complete proof for the current request, and a stack free of retained
-effect fences and unresolved outcomes. The shell revalidates the selection.
+leaf and complete proof for the current request. The shell revalidates the selection.
 On Boss's selection, call `await controller.submitShellAction(action.id)` with
 the advertised ID. The close makes no model call and repeats no workflow work.
 
@@ -648,13 +558,9 @@ ordinary interrupted-turn recovery to restore and report the prior stop.
 Recover the display by rereading the session without submitting another close.
 
 Stop older writers and upgrade the CLI, Spex and every embedded host and synced
-device sharing the store before any upgraded writer saves delivery data. The
-schema-4 runtime snapshot's optional `delivery` member can appear after ordinary
-governed work, including in retained generations and interrupted progress.
-The v20.0.0 reader rejects snapshots carrying that member even though the schema
-number is unchanged. Upgraded hosts accept earlier journals without delivery
-fields and leave unproved delivery unclaimed. Use `playbook sessions upgrade`
-for earlier on-disk formats as described above.
+device sharing the store before any upgraded writer saves a session. An older
+reader refuses a schema-8 manifest, and an upgraded one reads a schema-7
+manifest as history alone. Finish or give up open work before upgrading.
 
 ## Reading the published spec contracts
 
@@ -670,28 +576,25 @@ const url = import.meta.resolve('@sublang/playbook/slc/link.md');
 const link = await readFile(fileURLToPath(url), 'utf8');
 ```
 
-The five specs are [`slc/text2gears.md`](../slc/text2gears.md),
+The four specs are [`slc/text2gears.md`](../slc/text2gears.md),
 [`slc/gears2fsm.md`](../slc/gears2fsm.md),
 [`slc/link.md`](../slc/link.md) — the FSM-to-runtime contract that
 `@sublang/playbook/runtime` projects into TypeScript —
-[`slc/optimize.md`](../slc/optimize.md), and
-[`slc/prefix.md`](../slc/prefix.md).
+and [`slc/prefix.md`](../slc/prefix.md).
 
-Six supporting assets use the same resolution mechanism:
+Five supporting assets use the same resolution mechanism:
 
 | Asset | Purpose |
 | --- | --- |
-| [`slc/workflow-contracts.json`](../slc/workflow-contracts.json) | Public output schemas and default literal target bindings for the builtin REVIEW, DECIDE, CODE, BRANCH, and PR workflows; compilers and embedders can read them without importing workflow implementations. |
-| [`slc/materialize-link.mjs`](../slc/materialize-link.mjs) | Optional CLI that emits a thin linked module from a supported FSM and JSON descriptor; see the profiles and invocation in `slc/link.md`. |
+| [`slc/materialize-link.mjs`](../slc/materialize-link.mjs) | Optional CLI that emits a thin linked module of artifact schema 4 from a supported FSM and JSON descriptor, for an installed engine that lists that schema; see the profiles and invocation in `slc/link.md`. |
 | [`slc/scaffold-fsm.mjs`](../slc/scaffold-fsm.mjs) | Optional CLI that initializes an incomplete typed FSM from supported GEARS source. |
 | [`slc/prefix-prompts.mjs`](../slc/prefix-prompts.mjs) | CLI that performs the prompt-prefix pass's rewrite of a GEARS package exactly; see the invocation in `slc/prefix.md`. |
 | [`slc/experiments/fsm-scaffold-guidance.md`](../slc/experiments/fsm-scaffold-guidance.md) | Opt-in compiler guidance for the initializer, outside ordinary phase discovery. |
-| [`slc/slc.pin-inputs.json`](../slc/slc.pin-inputs.json) | SLC semantic-input closures for `gears2fsm`, `prefix`, and `link`, including the workflow catalog, the prefix tool, and, for `link`, the materializer. Other phases use SLC's inline-input discovery. |
+| [`slc/slc.pin-inputs.json`](../slc/slc.pin-inputs.json) | SLC semantic-input closures for `gears2fsm`, `prefix`, and `link`, including the prefix tool and, for `link`, the materializer. Other phases use SLC's inline-input discovery. |
 
-For example, resolve `@sublang/playbook/slc/workflow-contracts.json`, read it
-with `readFile`, and parse the result as JSON to inspect the published workflow
-interfaces. Execute the `.mjs` helpers with Node and their documented CLI
-arguments: their supported public interfaces are their resolvable paths and CLI
+What a packaged playbook returns, its own Source states, such as
+`reference/pr/playbooks/pr/pr.md`. Execute the `.mjs` helpers with Node and their
+documented CLI arguments: their supported public interfaces are their resolvable paths and CLI
 contracts. Their JavaScript module exports are internal implementation details
 and carry no SemVer compatibility guarantee.
 The initializer requires further semantic compilation and verification
@@ -764,7 +667,7 @@ Captured native media also becomes evidence for still-active parent workflows in
 
 Before adopting asset-bearing sessions, upgrade every Playbook CLI and embedded SDK that shares the store and stop all older writers. Older readers tolerating unknown replay records does not make older writers compatible: they may discard additive asset metadata on save.
 
-Accepted visible worker prose also reaches Captain as attributed, quoted observations, separately from effect and completion facts. Reports keep up to 8192 rendered characters each and 24576 across the latest accepted observations, labeling truncated or omitted content; full text stays in the durable ledger. Interrupted reporting uses an exact producing-boundary reference saved with the player result. Older progress without that reference contributes no inferred report, and recovery never reruns a worker merely to recreate its prose.
+Accepted visible worker prose also reaches Captain as attributed, quoted observations, separately from completion facts. Reports keep up to 8192 rendered characters each and 24576 across the latest accepted observations, labeling truncated or omitted content; full text stays in the durable replay. Interrupted reporting takes a report from the saved step whose player wrote it, and recovery never reruns a worker merely to recreate its prose.
 
 ## Live tool approvals
 

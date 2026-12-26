@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-import { latestCommitsLine, readLedgerFacts } from './ledger-facts.js';
 const SCRIPT_STATUS = /^Executed script for (.+) \(exit (-?\d+)\)\.$/;
 function recordOf(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -116,7 +115,6 @@ export function createRunRecordIndex() {
                 const roleId = text(payload.roleId);
                 const playerId = text(payload.playerId);
                 const call = text(payload.call);
-                const boundary = text(payload.boundary);
                 push({
                     kind: 'player',
                     seq,
@@ -127,7 +125,6 @@ export function createRunRecordIndex() {
                     ...(roleId === undefined ? {} : { roleId }),
                     ...(playerId === undefined ? {} : { playerId }),
                     ...(call === undefined ? {} : { call }),
-                    ...(boundary === undefined ? {} : { boundary }),
                 });
                 return;
             }
@@ -592,7 +589,6 @@ function stepsOf(machine) {
                         (candidate.call === undefined || event.call === undefined));
                 if (step !== undefined) {
                     step.calls.push(event.callId);
-                    step.starts?.push(event.seq);
                     step.traffic.push(call);
                     // A step begun by an exchange that named no call is the call's that
                     // a later exchange of it names; an adopter may bind the role to
@@ -617,7 +613,6 @@ function stepsOf(machine) {
                     ...(event.playerId === undefined ? {} : { playerId: event.playerId }),
                     ...(event.call === undefined ? {} : { call: event.call }),
                     calls: [event.callId],
-                    starts: [event.seq],
                     traffic: [call],
                 });
                 continue;
@@ -750,151 +745,6 @@ function stepsOf(machine) {
         asker.result = 'waiting on Boss';
     return steps;
 }
-/**
- * troubleshooting-2: receipts the record cannot place in this run or in the
- * other run that shares its session are counted, and what they prove is not
- * stated as this run's.
- */
-export const unplacedReceiptsStatement = (count) => `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
-/**
- * troubleshooting-2: the one decision of which ledger facts are a run's.
- *
- * A receipt is that of the exchange whose start names its boundary, and the
- * run's where that start is within the run's bounds; one whose start is in a
- * source the run adopted with no capture point cannot be placed.
- *
- * A receipt no start names is read by its owner alone, and stated for the
- * run, with no call. An adopted run's receipts are recorded under the first
- * source of its adoptions, so an owner a source and its adopter share does
- * not tell which of them a receipt is: it is placed with neither. A source
- * the record does not hold is that owner where the ledger holds receipts
- * under it; where it holds none, the owner is a source of that source, which
- * the record cannot name, and any owner of that playbook on the ledger may
- * be it: no such receipt of that playbook is placed, with that run or with
- * the run its owner names. Nothing is inferred from the order or the count
- * of calls and receipts.
- *
- * A fact is the run's where the receipt that states it is. A receipt of a
- * call's later exchange also carries what the call proved up to it, and the
- * call's own facts what its exchanges proved together: such a fact is the
- * run's that holds the last of those exchanges, and is not read while any of
- * them cannot be placed. What an exchange's own receipt states — its
- * commits, the movement of HEAD between its own observations, or the commit
- * it names at HEAD — is stated whatever the placement of the others.
- */
-export function runReceipts(scoped, ledger) {
-    const { index, bounds } = scoped;
-    const ledgerOwners = new Set(ledger.boundaries.map((boundary) => boundary.runtimeSessionId));
-    const ownerOf = (sessionId, seen = new Set()) => {
-        const source = index.sessions.get(sessionId)?.adoption?.sourceSessionId;
-        if (source === undefined || seen.has(source))
-            return sessionId;
-        seen.add(sessionId);
-        if (!index.sessions.has(source))
-            return ledgerOwners.has(source) ? source : undefined;
-        return ownerOf(source, seen);
-    };
-    /** The start that names each boundary. */
-    const links = new Map();
-    /** The owners a source and its adopters record under. */
-    const shared = new Set();
-    /** The playbooks of the sessions whose owner the record cannot name. */
-    const unnamed = new Set();
-    for (const session of index.sessions.values()) {
-        const owner = ownerOf(session.sessionId);
-        if (owner === undefined)
-            unnamed.add(session.playbookId);
-        else if (owner !== session.sessionId)
-            shared.add(owner);
-        for (const event of session.events) {
-            if (event.kind !== 'player' || event.phase !== 'started' || event.boundary === undefined) {
-                continue;
-            }
-            links.set(event.boundary, {
-                sessionId: session.sessionId,
-                callId: event.callId,
-                sequence: event.sequence,
-                seq: event.seq,
-            });
-        }
-    }
-    /** The owners the run's sessions record under, and its playbooks whose owner has no name. */
-    const owners = new Set();
-    const ownerless = new Set();
-    for (const sessionId of bounds.keys()) {
-        const owner = ownerOf(sessionId);
-        if (owner !== undefined)
-            owners.add(owner);
-        else
-            ownerless.add(index.sessions.get(sessionId)?.playbookId ?? '');
-    }
-    /** The sources the run's sessions were adopted from, at every remove. */
-    const lineage = new Set();
-    for (const sessionId of bounds.keys()) {
-        for (const member of adoptionLineage(index, sessionId))
-            lineage.add(member);
-    }
-    const placed = new Map();
-    const unplaced = new Set();
-    for (const boundary of ledger.boundaries) {
-        const start = links.get(boundary.boundaryId);
-        if (start !== undefined) {
-            const bound = bounds.get(start.sessionId);
-            if (bound !== undefined) {
-                placed.set(boundary.boundaryId, { own: start.sequence <= bound, start });
-            }
-            else if (lineage.has(start.sessionId)) {
-                unplaced.add(boundary.boundaryId);
-            }
-            continue;
-        }
-        const owner = boundary.runtimeSessionId;
-        if (!owners.has(owner) && !ownerless.has(boundary.playbookId))
-            continue;
-        if (shared.has(owner) || unnamed.has(boundary.playbookId)) {
-            unplaced.add(boundary.boundaryId);
-        }
-        else {
-            placed.set(boundary.boundaryId, { own: true });
-        }
-    }
-    const operations = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
-    const facts = [];
-    // The reading leaves out what an unplaced receipt states and what a call's
-    // exchanges prove together while one of them is unplaced, so each fact
-    // read rests on placed receipts alone and is the run's that holds the last.
-    for (const fact of readLedgerFacts(ledger, unplaced)) {
-        const boundaryId = fact.evidence.kind === 'operations'
-            ? operations.get(fact.evidence.id)?.boundaryIds.at(-1)
-            : fact.evidence.id;
-        const last = boundaryId === undefined ? undefined : placed.get(boundaryId);
-        if (last?.own !== true)
-            continue;
-        facts.push({ fact, ...(last.start === undefined ? {} : { start: last.start }) });
-    }
-    return { facts, unplaced: unplaced.size };
-}
-/** The most commits the outline states for calls the record does not hold. */
-const STEPLESS_COMMITS = 8;
-/**
- * The latest eight of a step's commit facts, or of the run's that no step
- * holds, counted by commit: one receipt may prove many, and a movement of
- * HEAD that names none counts as one, so neither a step's line nor the
- * closing words can outgrow the outline's bound and crowd the steps out.
- */
-function latestEight(facts) {
-    const shown = [];
-    let room = STEPLESS_COMMITS;
-    let earlier = 0;
-    for (const fact of [...facts].reverse()) {
-        const count = fact.commits?.length ?? 1;
-        if (room > 0)
-            shown.unshift(latestCommitsLine(fact, room));
-        earlier += Math.max(0, count - room);
-        room = Math.max(0, room - count);
-    }
-    return `${shown.join('; ')}${earlier === 0 ? '' : `; ${earlier} earlier left out`}`;
-}
 function outlineOf(scoped, options) {
     const { index, bounds } = scoped;
     // troubleshooting-5: a machine adopted from a source goes on as its
@@ -944,22 +794,6 @@ function outlineOf(scoped, options) {
         if (members.length === 0)
             last.result = `failed: ${live.code}`;
     }
-    // troubleshooting-2: the commits a step shows are the run's own facts, each
-    // on the step that holds the start naming the boundary of the receipt that
-    // proves it. One whose receipt no start names is stated after the steps.
-    const receipts = runReceipts(scoped, options.ledger);
-    const commits = new Map();
-    /** The run's commit facts whose calls the record does not hold. */
-    const stepless = [];
-    for (const { fact, start } of receipts.facts) {
-        if (fact.kind !== 'commit')
-            continue;
-        if (start === undefined) {
-            stepless.push(fact);
-            continue;
-        }
-        commits.set(start.seq, [...(commits.get(start.seq) ?? []), fact]);
-    }
     const quote = options.quote;
     const describe = options.describePlaybook ?? ((playbookId) => playbookId);
     const rootDepth = index.sessions.get(scoped.rootSessionId)?.depth ?? 0;
@@ -990,12 +824,11 @@ function outlineOf(scoped, options) {
                     : `returned ${quote(step.status)}${step.terminalKind === 'failure' ? ' at a failure terminal' : ''}`}`;
                 break;
         }
-        const proven = (step.starts ?? []).flatMap((seq) => commits.get(seq) ?? []);
         // A script's exit status and a nested run's return already say how the
         // step ended; only an agent's step states that no result is on record.
         const result = step.result ??
             (step.kind === 'script' || step.kind === 'nested' ? undefined : 'no result recorded');
-        return `${indent}- ${name} — ${actor}${result === undefined ? '' : `; ${result}`}${proven.length === 0 ? '' : `; commits ${latestEight(proven)}`}`;
+        return `${indent}- ${name} — ${actor}${result === undefined ? '' : `; ${result}`}`;
     };
     const closing = [];
     if (index.incomplete) {
@@ -1007,11 +840,6 @@ function outlineOf(scoped, options) {
     if (scoped.missingSource) {
         closing.push('The steps before this run was resumed or adopted are missing from the record.');
     }
-    if (stepless.length > 0) {
-        closing.push(`Commits of this run whose calls the record does not hold: ${latestEight(stepless)}`);
-    }
-    if (receipts.unplaced > 0)
-        closing.push(unplacedReceiptsStatement(receipts.unplaced));
     if (index.unattributed > 0) {
         closing.push(index.unattributed === 1
             ? '1 record entry could not be attributed to a run.'
@@ -1027,9 +855,8 @@ function outlineOf(scoped, options) {
 }
 /**
  * troubleshooting-5: the run's steps in record order, one line each — name,
- * who acted, result or failure cause code, and the commits the effect ledger
- * proves — with what the record lacks stated in fixed words
- * (troubleshooting-4). `undefined` while the run has no step and nothing is
+ * who acted, result or failure cause code — with what the record lacks
+ * stated in fixed words (troubleshooting-4). `undefined` while the run has no step and nothing is
  * missing.
  */
 export function renderRunOutline(scoped, options) {

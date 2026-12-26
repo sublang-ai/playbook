@@ -4,7 +4,7 @@
 // One machine identity per user and machine (DR-087, playbook-cli-97): a
 // tagged value read from a private file under the XDG state directory,
 // published once and exclusively, never replaced, and carried in the
-// `hostname` field of session leases and repository claims in place of
+// `hostname` field of session leases in place of
 // `os.hostname()`, which the network renames.
 
 import { randomUUID } from 'node:crypto';
@@ -46,7 +46,7 @@ export function isMachineIdentity(value) {
   );
 }
 
-/** How a lease or claim reader reads an owner's `hostname` field
+/** How a lease reader reads an owner's `hostname` field
  * (playbook-cli-23): the exact tag is an identity compared with this
  * machine's; a value that begins like the tag but fails its form is
  * unverifiable; anything else is a legacy host name compared with the
@@ -112,9 +112,9 @@ export function resolveMachineIdentity(options = {}) {
   return pending;
 }
 
-/** One store's or coordinator's lazy resolution (playbook-cli-97): the
+/** One store's lazy resolution (playbook-cli-97): the
  * first identity it resolves is kept for its lifetime, and a refusal is
- * not, so its next lease or claim resolves again once the file is
+ * not, so its next lease resolves again once the file is
  * repaired. */
 export function lazyMachineIdentity(resolve) {
   let pending;
