@@ -867,7 +867,7 @@ export function createCaptainSessionStore(options = {}) {
 
   const scanAdoptionPredecessor = async (
     target,
-    { onLegacyRecord, onInvalidRecord, mayAdoptFrom = async () => true } = {},
+    { onLegacyRecord, onInvalidRecord, mayAdoptFrom = async () => true, leasedSessionId } = {},
   ) => {
     let orderingUnproved = false;
     const legacyOrderingBoundaries = [];
@@ -901,13 +901,17 @@ export function createCaptainSessionStore(options = {}) {
           candidate.cwd === target.cwd,
       ),
     ]);
-    // A session the host refuses takes no part in the order, whatever its
-    // state, so the newest one it admits is the predecessor.
+    // Skip refusals until the leased predecessor. Withdrawing permission
+    // there ends the transfer, even if an older session would be eligible.
     let newestBoundary;
     for (const boundary of orderedBoundaries) {
-      if (!(await mayAdoptFrom(boundary.sessionId))) continue;
-      newestBoundary = boundary;
-      break;
+      if (await mayAdoptFrom(boundary.sessionId)) {
+        newestBoundary = boundary;
+        break;
+      }
+      if (boundary.sessionId === leasedSessionId) {
+        return { adoptionDeclined: true, newestBoundaryUpdatedAt: boundary.updatedAt };
+      }
     }
     const candidate =
       orderingUnproved || newestBoundary === undefined
@@ -2380,11 +2384,12 @@ async function createLease({
       let result = await useAvailableSession(
         selected.sessionId,
         async (sourceLease) => {
+          const rescanOptions = { ...predecessorScanOptions, leasedSessionId: selected.sessionId };
           const source = await sourceLease.read();
           if (source === undefined) {
             const currentScan = await scanAdoptionPredecessor(
               target,
-              predecessorScanOptions,
+              rescanOptions,
             );
             return {
               kind: 'declined',
@@ -2403,7 +2408,7 @@ async function createLease({
           }
           const currentScan = await scanAdoptionPredecessor(
             target,
-            predecessorScanOptions,
+            rescanOptions,
           );
           if (currentScan.candidate?.sessionId !== source.sessionId) {
             return {

@@ -153,6 +153,19 @@ describe('which sessions a fresh one may adopt from', () => {
     expect([await filesOf(newest), await filesOf(unreadable)]).toEqual(before);
   });
 
+  it('starts empty without asking about older sessions after refusal under lease', async () => {
+    const asked: string[] = [];
+    const fresh = await freshSession({
+      mayAdoptFrom: async (id: string) => {
+        asked.push(id);
+        if (id === older) throw new Error('older session must not be consulted');
+        return (await options.store.readLeaseState(id)) !== 'active';
+      },
+    });
+    expect(asked).toEqual([newest, newest]);
+    expect(fresh.retainedGenerations).toEqual({});
+  });
+
   it('changes no record when the answer changes or fails under the source lease', async () => {
     const records = () => Promise.all([older, newest].map((id) => readFile(manifestOf(id))));
     const before = await records();
