@@ -217,6 +217,7 @@ const scriptStep = (stateId, sourceItem, description, command, guards, next) => 
       stateId,
       sourceItem,
       command,
+      values: {},
       result: {
         [guards.ok]: 'The step command exited zero.',
         [guards.failed]: 'The step command exited nonzero.',
@@ -422,6 +423,7 @@ const machine = setup({}).createMachine({
           stateId: 'draft',
           sourceItem: 'NOTES-1',
           command: 'exit 0',
+          values: {},
           result: {
             drafted: 'The step command exited zero.',
             draftFailed: 'The step command exited nonzero.',
