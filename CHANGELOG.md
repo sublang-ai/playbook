@@ -10,19 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [23.0.0] - 2026-12-27
+
 **Before you upgrade:**
 
-- **Finish or end every open job, with the release that started it.** A session saved by an earlier release can only be read here. Its history, summary, export and deletion work. It cannot be continued, retried, restored or taken over, and its interrupted turn cannot be discarded. Nothing writes to it, and new sessions start beside it.
-- **Stop every program that shares the session store and upgrade them together, Spex IDE and synced computers included.** An older program cannot read a session saved by this release, and its `playbook run --continue` fails once the store holds one. Wait while Spex IDE or SLC, where you use one, has no release that accepts this version of Playbook.
-- **Compile your own playbooks again.** One compiled for 21 or 22 is refused by its schema number. Mark the commands in its Source first, or its script steps become agent steps, as described under Changed.
-- **Take 2.x of the packages `sublang/branch`, `code`, `decide`, `dev`, `inspect`, `pr` and `review`, where you installed them from the Spex registry.** This version refuses their 1.x, and 21 and 22 refuse 2.x. A request such as `^1.0.0` stays on 1.x until you change it.
+- **Stay on your current release for now if you use Spex IDE or SLC, or run playbooks that SLC compiled.** On the day of this release, no released version of either works with Playbook 23: SLC 0.25.0 and Spex IDE 0.9.0-beta.33 need Playbook 21. The playbooks that come inside this npm package work with it.
+- **Finish or end every open job, with the release that started it.** A session saved by an earlier release can only be read here. Its history, summary, export and deletion work, through a host program such as Spex IDE or the `@sublang/playbook/session-store` API: the command line has no command for them. It cannot be continued, retried, restored or taken over, and its interrupted turn cannot be discarded. Nothing writes to it, and new sessions start beside it.
+- **Stop every program that shares the session store and upgrade them together, Spex IDE and synced computers included.** An older program cannot read a session saved by this release, and its `playbook run --continue` fails once the store holds one. Release 22 then advises you to move or remove the file it cannot read. Do not: it is a good session of this release.
+- **Compile your own playbooks again, once an SLC release supports Playbook 23.** One compiled for 21 or 22 is refused by its schema number. Mark the commands in its Source first, or its script steps become agent steps, as described under Changed.
+- **Stay on the earlier release for now where you run `sublang/branch`, `code`, `decide`, `dev`, `inspect`, `pr` or `review` from the Spex registry.** This version refuses their 1.x. Their 2.x, which it needs and 21 and 22 refuse, will be published once Spex IDE accepts this version. A request such as `^1.0.0` then stays on 1.x until you change it.
 - **A change you left uncommitted is kept file by file.** CODE, DECIDE and REVIEW refuse work after which such a file is no longer as you left it, unless what is committed of that file has changed, and the reason gives the command that brings your change back. A new rule in `.gitignore` does not hide such a file from the check. Earlier releases also looked inside a file that the work committed. This one takes that commit as building on your change, and your earlier content stays in a copy for two weeks by default. An agent can no longer drop or move your uncommitted file without committing it, even on your request. [Working in a folder](docs/cli.md#working-in-a-folder)
 
 ### Added
 
 - **A playbook can state a command and keep what it prints.** In a Source, a paragraph marked (`$`) introduces a blockquote that is a command Captain runs, and can name the value where its output is kept. Each value the command reads is bound on an opening line `name='<value>'`. The kept value is the complete standard output, at most 16 KiB of UTF-8 text. Later prompts and commands can use it, and it survives a restart. A longer or unreadable output fails the step. The record of such a step then holds standard error alone. [Script behaviors](slc/text2gears.md#script-behaviors)
 - **A playbook can declare what it delivers.** Mark an outcome (`complete milestone: <key>`) or (`partial milestone: <key>`), then give its meaning in quotes and the values that identify it. The outcome can be an agent's, a command's zero exit or a called playbook's result. Mark a call (`relay milestones`) to report the called playbook's milestones too. Captain reports them when the run ends or stops. [Delivery milestones](slc/text2gears.md#delivery-milestones)
-- **A script step takes its values apart from its command.** An invocation can carry `values` beside a command with `'<name>'` placeholders. The runtime puts each in as one quoted word, and rejects the step before anything runs where a value is absent, is not a string or holds a NUL. [Embedding guide](docs/embedding.md#sessions-and-traces)
+- **A script step takes its values apart from its command.** The input of every script step carries `values` beside a command with `'<name>'` placeholders. In a workflow you write by hand, give an empty record where the command names no value. The runtime puts each value in as one quoted word, and rejects the step before anything runs where the record is missing, or a value is absent, is not a string or holds a NUL. [Embedding guide](docs/embedding.md#sessions-and-traces)
 
 ### Changed
 
@@ -40,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Where the repository has no commit, CODE and DECIDE make an empty first one. That commit needs your name and email in the Git configuration. They still make the repository in a new, empty folder. **In a folder that holds files and is in no repository they no longer make one**: they stop and say to run `git init` there first, because they would store a copy of every file in it that Git does not ignore. Every stop at a command of these playbooks gives its reason in the reply.
   - DEV calls PR only while the commit at HEAD is the one CODE returned as reviewed, and stops with nothing published where it is another.
   - REVIEW names one commit to Reviewer in every round: the one at HEAD when it started, or the one that passed the check of the last fix. A commit made meanwhile is not reviewed.
-  - REVIEW hands findings to Coder only while HEAD is that commit, and stops before Coder works where HEAD has moved. After Coder rebuts every finding it checks that the folder is exactly as it was, files made by a test run included, and stops where anything changed.
+  - Before REVIEW hands the findings of a round to Coder, it checks that HEAD is still that commit, and stops before Coder works where it is not. After Coder rebuts every finding it checks that HEAD and every file Git does not ignore are exactly as they were, files made by a test run included, and stops where anything changed.
   - A new topic given while DECIDE waits for an answer starts the proposals again.
   - The check stores in `.git` a copy of every changed or untracked file that Git does not ignore, so list large files in `.gitignore` first. It takes a change you make while the run works or waits for you as the run's own. [Working in a folder](docs/cli.md#working-in-a-folder)
 - **A CODE or DECIDE run by itself says what it delivered**, as in `Delivered /code: Reviewed work committed · evaluatedRevision=<commit>`, or `Work committed, review findings remain`. The commit is the one REVIEW judged last, its own fixes included. DEV reports its own milestones as before.
@@ -79,8 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `@sublang/playbook/host-capabilities`.
 - From `@sublang/playbook/runtime`: the `PlaybookEffect*` and `PlaybookRepository*` types, `PlaybookFailurePaths`, `PlaybookControlStanding`, `PlaybookControlActionReason` and `PlayerCallOptions.freshPrompt`. A host sends an agent the prompt it is given.
 - From `@sublang/playbook/xstate-runtime`: the effect-ledger functions, `playbookRepositoryFailureCause`, `playbookObservedReceiptLabel`, `playbookRequiredDispositionLabel`, and the adjudication, receipt and construction helpers and types that served them.
-- From `@sublang/playbook/playbook-captain`: `PlaybookCaptainRegistryEntryV3`, now `PlaybookCaptainRegistryEntry`, `PlaybookHostConstructionCapabilities` and `projectUnresolvedEffects`.
-- From `@sublang/playbook/session-store` and `/session-host`: `writeEffectLedger`, `beginUnresolvedEffectAbandonment`, `completeUnresolvedEffectAbandonment`, `recoverUnresolvedEffectAbandonment` and `reconcileRepositoryEffects`.
+- From `@sublang/playbook/playbook-captain`: `PlaybookCaptainRegistryEntryV3`, now `PlaybookCaptainRegistryEntry`, `PlaybookHostConstructionCapabilities` and `projectUnresolvedEffects`, `assertPlaybookCaptainUnresolvedEffects`, `PlaybookCaptainUnresolvedEffect` and `PlaybookCaptainUnresolvedEffectReference`.
+- From each `@sublang/playbook/<id>/playbook`: the type `PlaybookHostCapabilities`.
+- From `@sublang/playbook/session-store` and `/session-host`: `writeEffectLedger`, `beginUnresolvedEffectAbandonment`, `completeUnresolvedEffectAbandonment`, `recoverUnresolvedEffectAbandonment`, `reconcileRepositoryEffects` and the types `SessionEffectLedger`, `SessionUnresolvedEffect` and `SessionPriorDelivery`.
 - From `@sublang/playbook/captain/playbook`: the types `CaptainControllerInput`, `DecisionAction` and `ParsedActingDecision`, and those that `@sublang/playbook/runtime` exports: `JsonValue`, `NormalizedError`, `PlaybookControlReceipt`, `PlaybookControlView`, `PlaybookPendingCall`, `PlaybookRuntimeSnapshot` and `PlaybookTraceType`.
 
 ### Fixed
@@ -1364,7 +1368,8 @@ The [19.1.0-rc.8 release notes](https://github.com/sublang-ai/playbook/releases/
 - Conformance test suite (386 tests across six files) pinning the gears ↔ FSM 1:1 mapping (PLAYBOOK-1..6), runtime contract (PBRT-5..16), prompt composition, introspect helpers, and onDone arm coverage.
 - Package exports `./code/playbook` (the host-agnostic `createPlaybookRuntime` factory) and `./code/tmux-play` (the cligent-bound Captain factory).
 
-[Unreleased]: https://github.com/sublang-ai/playbook/compare/v22.0.0...HEAD
+[Unreleased]: https://github.com/sublang-ai/playbook/compare/v23.0.0...HEAD
+[23.0.0]: https://github.com/sublang-ai/playbook/compare/v22.0.0...v23.0.0
 [22.0.0]: https://github.com/sublang-ai/playbook/compare/v21.0.0...v22.0.0
 [21.0.0]: https://github.com/sublang-ai/playbook/compare/v20.0.0...v21.0.0
 [20.0.0]: https://github.com/sublang-ai/playbook/compare/v19.1.0...v20.0.0
