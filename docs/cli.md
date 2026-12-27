@@ -516,13 +516,13 @@ What this does not cover:
 - While the workflow runs, and while it waits for your answer, leave the folder
   to it: it takes a change you make there as its own work.
 - A step that is told to change nothing is not checked, with one exception: in
-  REVIEW, an agent that rebuts every finding must leave the folder exactly as it
-  was, files made by its test runs included, or the run stops and names what
-  changed.
+  REVIEW, an agent that rebuts every finding must leave HEAD and every file that
+  Git does not ignore exactly as they were, files made by its test runs included,
+  or the run stops and names what changed.
 
-REVIEW hands findings to the agent only while HEAD is the commit that was
-reviewed. Where HEAD has moved, it stops before the agent works and names that
-commit.
+Before REVIEW hands the findings of a round to the agent, it checks that HEAD is
+still the commit that was reviewed. Where it is not, it stops before the agent
+works and names that commit.
 
 Every other stop of these workflows also gives its reason in the reply, after
 the mark `runtime-defect`, which here means that the workflow stopped itself.

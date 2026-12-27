@@ -5,9 +5,9 @@
 
 ## Status
 
-Implemented (2026-12-26), not yet merged.
+Implemented and merged (2026-12-26).
 Tasks 1 to 23 are done.
-The work lands on `main` as one switch, since no version runs both contracts: between its commits the build and the suites of what a later commit moves may fail, and the last one passes every check.
+The work landed on `main` as one switch, since no version runs both contracts: between its commits the build and the suites of what a later commit moves may fail, and the last one passes every check.
 The major release, with its version, date, release gates, live acceptance and publication, is a change of its own after the merge, and adoption by SLC and Spex IDE follows under their own records.
 
 ## Intent

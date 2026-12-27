@@ -242,14 +242,15 @@ the session Captain that step's exit status and command, and that the output
 is on the session's record for the host — never the output itself — so the
 Captain's reply can point the Boss to where the host shows it.
 
-A step's input may carry `values`, a record from placeholder name to text. The
-runtime puts each value in place of `'<name>'`, quotes included, wherever that
-text stands in the command, as one single-quoted literal. The value is data
-only where the shell reads `'<name>'` as a quoted word, as in `name='<name>'`
-on a line of its own: within double quotes, a comment or a here-document it
-can run as shell code. Where a value the command names is absent, is not a
-string or holds a NUL, the step fails before anything runs and leaves no such
-record.
+The input of every script step carries `values`, a record from placeholder
+name to text, which is empty where the command names no value. The runtime
+puts each value in place of `'<name>'`, quotes included, wherever that text
+stands in the command, as one single-quoted literal. The value is data only
+where the shell reads `'<name>'` as a quoted word, as in `name='<name>'` on a
+line of its own: within double quotes, a comment or a here-document it can run
+as shell code. Where the record is missing, or a value the command names is
+absent, is not a string or holds a NUL, the step fails before anything runs
+and leaves no such record.
 
 A step whose input carries `keepStdout: true` returns its complete stdout, at
 most 16 KiB of UTF-8 text, as a value of the workflow. Its command writes that

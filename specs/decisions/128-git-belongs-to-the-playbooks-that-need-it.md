@@ -102,8 +102,8 @@ The rules below are those of the reference playbooks; another playbook states it
   | --- | --- |
   | Work that must be committed is accepted on one or more new commits after the revision observed before it, with nothing that Git sees uncommitted except what was uncommitted before it and is unchanged since | CODE and DECIDE, once before their review; a REVIEW fix that commits |
   | A file that was uncommitted before that work is as it was, or HEAD holds of it something else than the commit before the work held | The same checks |
-  | Coder is given findings only while HEAD is the commit under review | REVIEW, before each disposition |
-  | After a rebuttal of every finding, HEAD and every file are as observed before it | REVIEW |
+  | Coder is first given findings only while HEAD is the commit under review | REVIEW, before each disposition |
+  | After a rebuttal of every finding, HEAD and every file that Git did not ignore are as observed before it | REVIEW |
   | A revision a playbook returns or pins is read at HEAD by its own command, never taken from a report | REVIEW, BRANCH, PR, and the commit of all committed work |
   | A repository with no commit gets an empty first commit, with staged content kept | CODE, DECIDE |
   | An empty folder in no repository gets one; a folder that holds files and is in none is refused, and the refusal says to run `git init` | CODE, DECIDE |
