@@ -97,7 +97,7 @@ See [Using the CLI](docs/cli.md) for flags and durable continuation, [Configurin
 
 ## Create your own playbook
 
-The separate [SLC compiler](https://github.com/sublang-ai/slc) requires Node.js >= 25.5 (Node 26 LTS is recommended) and compiles a plain-language `.md` or `.txt` procedure. Playbook 23 needs an SLC release that supports it, and SLC 0.25.0 supports Playbook 21 only:
+The separate [SLC compiler](https://github.com/sublang-ai/slc) requires Node.js >= 25.5 (Node 26 LTS is recommended) and compiles a plain-language `.md` or `.txt` procedure. Playbook 23 needs SLC 0.26 or later:
 
 ```sh
 npm install -g @sublang/slc
