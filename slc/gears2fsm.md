@@ -826,15 +826,23 @@ jumpable state shall have a stable `id` [[9]]. A final state is not jumpable.
 A `playbook.suspended` call state with an outstanding child is also not a Boss
 interrupt target: the host routes Boss input to the active child leaf and
 resumes the parent only from the matching child result.
-The runtime sends `{ type: 'BOSS_INTERRUPT', targetId: '<id>' }`; the root machine handles it with one guarded transition per jumpable state targeting `#<id>` with `reenter: true` [[7]][[8]][[9]], so invoked actors restart cleanly.
+
+For every [classified interrupt](link.md#boss-event-mapping), the runtime sends
+`{ type: 'BOSS_INTERRUPT', targetId: '<id>', bossIntent: '<exact Boss text>' }`.
+The event type and guards shall accept the runtime-supplied `bossIntent` even
+when the target ignores it. Use the text only as Source directs.
+A [control jump](link.md#control-surface-optional) uses
+`{ type: 'BOSS_INTERRUPT', targetId: '<id>' }` for both discovery and execution.
+Allow `bossIntent` to be omitted for targets that can resume without fresh text.
+
+The root machine handles `BOSS_INTERRUPT` with one guarded transition per jumpable state targeting `#<id>` with `reenter: true` [[7]][[8]][[9]], so invoked actors restart cleanly.
 The compiler shall emit a `bossInterrupts(ids)` helper rather than hand-writing one transition per state.
 Each generated arm shall guard both the selected `targetId` and every typed
 context precondition required to enter that target safely. It shall not jump
 into a working or reassessment state with missing intent, prior result, plan,
 or other required context and shall not invent defaults merely to make an
 interrupt target executable.
-Control-action discovery probes these guards with optional textual fields
-omitted. Before applying a string operation such as `trim()`, a generated
+Before applying a string operation such as `trim()`, a generated
 guard shall narrow the field to a string; a missing required textual field
 shall make the guard return false, never throw, so the control view remains
 total and omits an action whose payload the runtime cannot source.
@@ -865,11 +873,11 @@ permits it; do not manufacture a required constructor value to satisfy a
 context-only entry guard. The linked runtime sends the entry event normally;
 entry metadata does not copy fresh text into context before the guard.
 An entry event's copy action shall not clear per-run parameters the event omits: an absent optional field falls back to the existing (input-seeded) context value.
-The two surfaces shall not be collapsed. `BOSS_INTERRUPT` always carries its
-target id and may additionally carry typed Boss-supplied fields such as an
-intent or IR number only where Source requires the pre-empted target to consume
-them; a parameterless entry event may collapse to interrupt-style routing only
-when state-jump and context-update semantics are identical.
+The two surfaces shall not be collapsed. Add fields beyond the
+[interrupt payload](#boss-interrupts), such as a typed IR number, only where
+Source requires the target to consume them. A parameterless entry event may
+collapse to interrupt-style routing only when state-jump and context-update
+semantics are identical.
 Entry events shall not be root-level transitions from every active state unless the workflow supports pre-emption; they belong on idle and recoverable states (e.g., `failed`).
 
 ### Boss-reply suspension

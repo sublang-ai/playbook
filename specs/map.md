@@ -149,7 +149,7 @@ meta.md       The spec of specs
 | [compiler-nested-tags.md](packages/compiler-nested-tags.md) | Nested-playbook call tagging aligned with runtime busy and suspended settlement |
 | [compiler-nested-calls.md](packages/compiler-nested-calls.md) | Nested-playbook call syntax, the names a caller reads a child's output by, and child-output routing duties |
 | [compiler-state-identity.md](packages/compiler-state-identity.md) | Public state metadata belongs to workflow nodes, never the machine root |
-| [compiler-source-state.md](packages/compiler-source-state.md) | Generated-FSM availability facts, Source-owned history, canonical Boss-reply context, and what clearing a field means |
+| [compiler-source-state.md](packages/compiler-source-state.md) | Generated-FSM availability facts, Source-owned history, canonical Boss-reply context, Boss interrupt payloads, and what clearing a field means |
 | [compiler-entry-options.md](packages/compiler-entry-options.md) | Public linked option validation and source-owned bootstrap requiredness |
 | [compiler-child-validation.md](packages/compiler-child-validation.md) | Canonical public child-result validation in generated FSMs without runner construction |
 | [fsm-scaffolding.md](packages/fsm-scaffolding.md) | Optional exact GEARS constants and incomplete typed FSM authoring scaffold |

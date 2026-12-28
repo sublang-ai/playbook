@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The GEARS-to-FSM compiler instructions now show the exact Boss text on classified interrupts. Generated guards could reject that text and fail the link check even when the target ignored it.
+
 ## [23.0.0] - 2026-12-27
 
 **Before you upgrade:**
