@@ -11,6 +11,22 @@ const definition = readFileSync(
   "utf8",
 );
 
+it("admits runtime text on classified interrupts and omits it on control jumps", () => {
+  const interrupts = definition
+    .split("### Boss interrupts")[1]!
+    .split("Where the default Captain")[0]!
+    .replace(/\s+/g, " ");
+  expect(interrupts).toContain(
+    "{ type: 'BOSS_INTERRUPT', targetId: '<id>', bossIntent: '<exact Boss text>' }",
+  );
+  expect(interrupts).toContain(
+    "guards shall accept the runtime-supplied `bossIntent` even when the target ignores it",
+  );
+  expect(interrupts).toContain(
+    "`{ type: 'BOSS_INTERRUPT', targetId: '<id>' }` for both discovery and execution",
+  );
+});
+
 it("guards deterministic source-owned outcome availability before accepting a result", async () => {
   expect(definition).toContain(
     "Where a Source outcome's availability condition is deterministically knowable from execution state",

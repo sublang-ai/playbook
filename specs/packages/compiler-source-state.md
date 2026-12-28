@@ -5,7 +5,7 @@
 
 ## Intent
 
-This package specifies compiler-definition duties for generated-FSM state that controls outcome availability or supplies prompt context, including Source-owned history and canonical Boss-reply fields.
+This package specifies compiler-definition duties for generated-FSM state that controls outcome availability or supplies prompt context, including Source-owned history, canonical Boss-reply fields and Boss interrupts.
 
 ## External Behavior
 
@@ -42,6 +42,10 @@ Where Source owns array-valued retained discussion with no initial history, when
 
 When gears2fsm emits an action that clears a context field, the action shall assign the field `undefined`, which the runtime's exported snapshot leaves out [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)], and the machine shall read every field that may be clear by its value, never by whether the context has it, so that a restored run takes the arms of the live one.
 
+### compiler-source-state-12
+
+When gears2fsm emits `BOSS_INTERRUPT`, the event type and guards shall admit the exact Boss text the runtime attaches as `bossIntent` on every classified interrupt [[playbook-runtime-7](playbook-runtime.md#playbook-runtime-7)], even for a target that ignores it, and handle a control jump with only `type` and `targetId` [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)] without throwing, accepting it exactly when the target's entry conditions hold without fresh text.
+
 ## Verification
 
 ### compiler-source-state-3
@@ -67,3 +71,7 @@ The suite shall verify the shipped initialization/reset guidance [[compiler-sour
 ### compiler-source-state-11
 
 When the integration suite drives a machine that clears its fields through the shared factory, it shall verify that the exported snapshot has no member for a cleared field, that a run restored from it ends as the live one does, and that the shipped gears2fsm definition states clearing in this way [[compiler-source-state-10](#compiler-source-state-10)].
+
+### compiler-source-state-13
+
+When the integration suite drives classified interrupts and control jumps through the shared runtime, it shall verify that both respect target guards, that only the classified event carries the exact Boss text as `bossIntent`, and that the shipped gears2fsm definition distinguishes these forms even for targets that ignore the text [[compiler-source-state-12](#compiler-source-state-12)].
