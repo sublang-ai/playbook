@@ -113,6 +113,7 @@ What is uncommitted when you begin was there before you: leave it as it is, or c
 Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.
 For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.
 If rebutting every finding, leave the folder as it was, without a file that your checks made or changed, and report the supporting evidence.
+After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 ```
 
 Captain shall append the request and findings in quotes (`>`):
@@ -191,6 +192,7 @@ The first refusal of this check for a disposition sends Coder back once. Captain
 
 ```markdown
 The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 ```
 
 Apart from a question, this step has one outcome: Coder replied, whatever the reply says. The work is then checked again, and `<coder-output>` stays that of the disposition. A question suspends for Boss, and the matching answer reenters this step.

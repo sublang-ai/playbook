@@ -309,6 +309,7 @@ const FIRST_PHASE_PROMPT = [
     "When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.",
     "Make the commit message explain concisely what changed and why, including relevant verification.",
     "Identify every new commit you make.",
+    "After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.",
     "Credit every AI that contributed to this commit: Coder <coder-llm>.",
     "",
     "> Original request: <caller-input>",
@@ -339,6 +340,7 @@ const TASK_PHASE_PROMPT = [
     "When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.",
     "Make the commit message explain concisely what changed and why, including relevant verification.",
     "Identify every new commit you make.",
+    "After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.",
     "Credit every AI that contributed to this commit: Coder <coder-llm>.",
     "",
     "> Original request: <caller-input>",
@@ -348,6 +350,7 @@ const TASK_PHASE_PROMPT = [
 
 const CORRECTION_PROMPT = [
     "The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.",
+    "After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.",
     "",
     "> Reason: <check-result>",
 ].join('\n');

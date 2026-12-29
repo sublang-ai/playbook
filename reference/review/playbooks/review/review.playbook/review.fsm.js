@@ -778,6 +778,7 @@ export const reviewMachine = setup({
                         "Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.",
                         "For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.",
                         "If rebutting every finding, leave the folder as it was, without a file that your checks made or changed, and report the supporting evidence.",
+                        "After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.",
                         "",
                         "> Original request: <caller-input>",
                         "> Reviewer findings: <reviewer-output>",
@@ -1040,6 +1041,7 @@ export const reviewMachine = setup({
                     sourceItem: 'review-31',
                     prompt: [
                         "The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.",
+                        "After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.",
                         "",
                         "> Reason: <check-result>",
                     ].join('\n'),
