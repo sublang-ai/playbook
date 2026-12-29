@@ -731,6 +731,12 @@ The compiler shall update or reset those source-owned facts only at their actual
 Transitions shall be self-driving when source items define the next obligation: an action item's `When` clause names the outcome it follows, and requirement items state bounds, completion, and what follows a nested call's return.
 Routing to an idle hub is for recovery, unrecoverable Boss input, or one-shot entry events — not the happy path.
 
+When Source repeats the current `captain`, `player`, `script`, or `playbook`
+step, every such transition shall target its own state with `reenter: true`
+[[7]]. Check each `invoke.onDone` arm and each `invoke.onError` recovery arm
+for a self-target, whether by state key or `#id`. A self-target alone leaves
+the state active. Reentry starts the actor again [[2]].
+
 In every delegated-player state, whose outcomes the linked runtime governs
 ([link.md "Captain adjudication"](link.md#captain-adjudication)),
 every accepted `onDone` arm — each arm that routes a declared outcome, not the

@@ -27,6 +27,19 @@ it("admits runtime text on classified interrupts and omits it on control jumps",
   );
 });
 
+it("requires reentry on every arm that repeats the invoking step", () => {
+  const transitions = definition
+    .split("## Transitions")[1]!
+    .split("## Boss control")[0]!
+    .replace(/\s+/g, " ");
+  expect(transitions).toContain(
+    "When Source repeats the current `captain`, `player`, `script`, or `playbook` step, every such transition shall target its own state with `reenter: true`",
+  );
+  expect(transitions).toContain(
+    "Check each `invoke.onDone` arm and each `invoke.onError` recovery arm for a self-target",
+  );
+});
+
 it("guards deterministic source-owned outcome availability before accepting a result", async () => {
   expect(definition).toContain(
     "Where a Source outcome's availability condition is deterministically knowable from execution state",

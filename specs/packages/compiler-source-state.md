@@ -5,7 +5,7 @@
 
 ## Intent
 
-This package specifies compiler-definition duties for generated-FSM state that controls outcome availability or supplies prompt context, including Source-owned history, canonical Boss-reply fields and Boss interrupts.
+This package specifies how generated FSMs preserve Source-defined state and step execution across outcomes, repeated steps, Boss replies and interrupts.
 
 ## External Behavior
 
@@ -46,6 +46,10 @@ When gears2fsm emits an action that clears a context field, the action shall ass
 
 When gears2fsm emits `BOSS_INTERRUPT`, the event type and guards shall admit the exact Boss text the runtime attaches as `bossIntent` on every classified interrupt [[playbook-runtime-7](playbook-runtime.md#playbook-runtime-7)], even for a target that ignores it, and handle a control jump with only `type` and `targetId` [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)] without throwing, accepting it exactly when the target's entry conditions hold without fresh text.
 
+### compiler-source-state-14
+
+Where a Source outcome returns directly to the same `captain`, `player`, `script` or `playbook` step, gears2fsm shall target the invoking state with `reenter: true` on every such transition so XState starts its actor again ([DR-001](../decisions/001-state-machine-tooling.md)).
+
 ## Verification
 
 ### compiler-source-state-3
@@ -75,3 +79,7 @@ When the integration suite drives a machine that clears its fields through the s
 ### compiler-source-state-13
 
 When the integration suite drives classified interrupts and control jumps through the shared runtime, it shall verify that both respect target guards, that only the classified event carries the exact Boss text as `bossIntent`, and that the shipped gears2fsm definition distinguishes these forms even for targets that ignore the text [[compiler-source-state-12](#compiler-source-state-12)].
+
+### compiler-source-state-15
+
+When the integration suite inspects gears2fsm and runs CODE through two tasks, it shall verify that the transition rules require reentry on every self-targeting completion or recovery arm for all four actor kinds and that `moreTasks` invokes Coder again in the same state [[compiler-source-state-14](#compiler-source-state-14)].
