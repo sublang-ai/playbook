@@ -204,6 +204,7 @@ When the observation of the folder [[code-39](#code-39)] ends with `observed` [[
 > When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.
 > Make the commit message explain concisely what changed and why, including relevant verification.
 > Identify every new commit you make.
+> After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 > Credit every AI that contributed to this commit: Coder <coder-llm>.
 >
 > > Original request: <caller-input>
@@ -242,6 +243,7 @@ When the first phase [[code-1](#code-1)] ends with `newIr` or `moreTasks`, a lat
 > When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.
 > Make the commit message explain concisely what changed and why, including relevant verification.
 > Identify every new commit you make.
+> After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 > Credit every AI that contributed to this commit: Coder <coder-llm>.
 >
 > > Original request: <caller-input>
@@ -324,6 +326,7 @@ Results:
 While Coder has not been sent back since the completed phase [[code-44](#code-44)], when the check [[code-40](#code-40)] ends with `refused`, Captain shall prompt Coder:
 
 > The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+> After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 >
 > > Reason: <check-result>
 

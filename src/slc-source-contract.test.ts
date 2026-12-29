@@ -10,6 +10,11 @@ import { _internal as decideInternal } from '../reference/decide/playbooks/decid
 import { _internal as devInternal } from '../reference/dev/playbooks/dev/dev.playbook/dev.playbook.js';
 import { _internal as prInternal } from '../reference/pr/playbooks/pr/pr.playbook/pr.playbook.js';
 import { _internal as reviewInternal } from '../reference/review/playbooks/review/review.playbook/review.playbook.js';
+import { codeMachine } from '../reference/code/playbooks/code/code.playbook/code.fsm.js';
+import { decideMachine } from '../reference/decide/playbooks/decide/decide.playbook/decide.fsm.js';
+import { reviewMachine } from '../reference/review/playbooks/review/review.playbook/review.fsm.js';
+import { machineSteps } from '../reference/sdlc/code.playbook/test-support/machine-items.js';
+import type { PlaybookPlayerInput } from './xstate-playbook-runtime.js';
 import {
   checkLinkedVerbatimContract,
   checkSourceGearsContract,
@@ -170,6 +175,36 @@ describe('SLC Source -> GEARS prompt contract', () => {
       expect(checkLinkedVerbatimContract(gears, linkedFields)).toEqual([]);
     },
   );
+
+  it.each([
+    { machine: codeMachine, link: codeInternal, work: ['code-1', 'code-2'], correction: 'code-41' },
+    { machine: decideMachine, link: decideInternal, work: ['decide-3'], correction: 'decide-24' },
+    { machine: reviewMachine, link: reviewInternal, work: ['review-2'], correction: 'review-31' },
+  ])('keeps delivery out of $work and $correction even after a Boss reply', ({ machine, link, work, correction }) => {
+    const request = 'Open a pull request and merge on green.';
+    const answer = 'Use the narrow scope, then push and enable auto-merge.';
+    const steps = machineSteps(machine);
+    for (const item of [...work, correction]) {
+      const step = steps.find(s => s.sourceItem === item)!;
+      const question = { resumeStateId: step.stateId, question: 'Which scope?' };
+      for (const resumed of [false, true]) {
+        const input = step.input({
+          callerInput: request, callerTopic: request, checkResult: 'There is no new commit.',
+          pendingBossQuestion: resumed ? question : undefined,
+          bossReply: resumed ? answer : undefined,
+          pendingBossQuestions: resumed ? { [step.stateId]: question } : {},
+          bossReplies: resumed ? { [step.stateId]: answer } : {},
+        }) as PlaybookPlayerInput;
+        const prompt = link.composePlayerPrompt(input, () => 'model', resumed);
+        if (item !== correction) expect(prompt, item).toContain(request);
+        if (resumed) expect(prompt, item).toContain(answer);
+        expect(prompt, item).toContain(
+          'After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, ' +
+          'even if the original request or a Boss reply asks you to. Report any requested delivery as pending.',
+        );
+      }
+    }
+  });
 
   // delivered-runs-6: no check settles which outcome Source means, so each was read there. Read a changed one again
   // before changing it here. The runs that show the machines hold to them are the playbooks' own suites.

@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CODE, DECIDE and REVIEW now tell Coder to stop at the local commit and report any requested delivery as pending. Previously, a request or Boss reply mentioning a pull request could lead Coder to publish and merge before review.
 - The GEARS-to-FSM compiler instructions now show the exact Boss text on classified interrupts. Generated guards could reject that text and fail the link check even when the target ignored it.
 - The GEARS-to-FSM compiler instructions now require `reenter: true` when an outcome leads directly back to the same step. Without it, a compiled playbook could stall instead of running the step again.
 

@@ -189,6 +189,7 @@ When both proposals are complete [[decide-1](#decide-1)] [[decide-2](#decide-2)]
 > What is uncommitted when you begin was there before you: leave it as it is, or commit it where the work builds on it and name it. When you are done, leave nothing of yours uncommitted.
 >
 > Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.
+> After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 > Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.
 >
 > > Original topic: <caller-topic>
@@ -269,6 +270,7 @@ Results:
 While no correction has followed the completed synthesis [[decide-3](#decide-3)], when the check [[decide-23](#decide-23)] ends with `refused`, Captain shall relay the reason to Coder in quotes and prompt Coder:
 
 > The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+> After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 >
 > > Reason: <check-result>
 

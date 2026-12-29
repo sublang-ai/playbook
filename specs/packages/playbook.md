@@ -90,6 +90,10 @@ Each prompt below shall carry its listed instruction on simplicity and scope, wi
 | REVIEW's Coder disposition [[playbook-62](#playbook-62)] | Rebut a finding that asks for work beyond the request. Fix each root cause in the simplest reliable way and replace the design when fixes keep adding exceptions or patches. |
 | PR check diagnosis and its coding request [[playbook-46](#playbook-46)] | Choose the simplest remedy that reliably fixes the cause within the original request. |
 
+#### playbook-77
+
+In each CODE phase [[playbook-20](#playbook-20)], DECIDE synthesis [[playbook-22](#playbook-22)], REVIEW disposition [[playbook-62](#playbook-62)] and their corrections [[playbook-74](#playbook-74)], the prompt shall tell Coder to stop at the local commit, report any requested delivery as pending and never push, open a pull request, enable auto-merge or merge, regardless of the original request or a Boss reply.
+
 #### playbook-52
 
 Every DEV prompt that invokes Analyst shall require a reply selecting work to give the chosen development path and a planning note of at most ten lines stating why — the decisions and spec items that settle the work, or the open point a decision must settle — carrying the scope, delivery destination or reason for local work, and any fact from a named issue that the called playbooks need, and shall leave design, proposals, implementation instructions and file-level findings to the called playbooks.
@@ -692,6 +696,10 @@ When the REVIEW prompt-contract suite runs, it shall fail if an affected-spec re
 #### playbook-69
 
 When the DEV, DECIDE, CODE, REVIEW and PR suites compose or capture the prompts that carry the simplicity and scope instructions, they shall verify that each contains its required instruction and that both DECIDE proposals receive the same one [[playbook-68](#playbook-68)].
+
+#### playbook-78
+
+With delivery requested in the original input where relayed and again in a Boss reply, the suite shall verify that each Coder prompt that permits a commit states the stopping point, prohibited actions and pending delivery report [[playbook-77](#playbook-77)] both on entry and on resumption.
 
 #### playbook-53
 

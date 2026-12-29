@@ -151,6 +151,7 @@ After the answer allows completion, make exactly one phase-owned commit.
 When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.
 Make the commit message explain concisely what changed and why, including relevant verification.
 Identify every new commit you make.
+After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 Credit every AI that contributed to this commit: Coder <coder-llm>.
 ```
 
@@ -233,6 +234,7 @@ The first refusal after a completed phase sends Coder back once. Captain shall r
 
 ```markdown
 The check of this work refused it. Put right what this run left, and nothing else: bring back each file that the reason calls lost, as it was, or commit it where the work builds on what it held; commit what belongs to the work in a new commit; and remove only what you made yourself and the work does not need. Otherwise leave every file you did not make untouched. Start no other work. Then say what you did.
+After committing locally, stop and report. Do not push, open a pull request, enable auto-merge or merge, even if the original request or a Boss reply asks you to. Report any requested delivery as pending.
 ```
 
 Apart from a question, this step has one outcome: Coder replied, whatever the reply says. The work is then checked again, and `<coder-output>` stays that of the phase. A question suspends for Boss, and the matching answer reenters this step.
