@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [23.0.1] - 2026-12-29
+
 ### Fixed
 
 - CODE, DECIDE and REVIEW now tell Coder to stop at the local commit and report any requested delivery as pending. Previously, a request or Boss reply mentioning a pull request could lead Coder to publish and merge before review.
@@ -1374,7 +1376,8 @@ The [19.1.0-rc.8 release notes](https://github.com/sublang-ai/playbook/releases/
 - Conformance test suite (386 tests across six files) pinning the gears ↔ FSM 1:1 mapping (PLAYBOOK-1..6), runtime contract (PBRT-5..16), prompt composition, introspect helpers, and onDone arm coverage.
 - Package exports `./code/playbook` (the host-agnostic `createPlaybookRuntime` factory) and `./code/tmux-play` (the cligent-bound Captain factory).
 
-[Unreleased]: https://github.com/sublang-ai/playbook/compare/v23.0.0...HEAD
+[Unreleased]: https://github.com/sublang-ai/playbook/compare/v23.0.1...HEAD
+[23.0.1]: https://github.com/sublang-ai/playbook/compare/v23.0.0...v23.0.1
 [23.0.0]: https://github.com/sublang-ai/playbook/compare/v22.0.0...v23.0.0
 [22.0.0]: https://github.com/sublang-ai/playbook/compare/v21.0.0...v22.0.0
 [21.0.0]: https://github.com/sublang-ai/playbook/compare/v20.0.0...v21.0.0
