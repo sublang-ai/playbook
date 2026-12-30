@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-08); revised (2026-12-25).
+Accepted (2026-12-08), revised (2026-12-29).
 Amends [DR-044](044-dev-planning-workflow.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-102](102-code-reviews-the-intent-once.md).
 Amended by [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
@@ -33,7 +33,11 @@ Discussion alone authorizes no repository change.
 
 On both delivery paths CODE's own rule decides whether the change carries an IR, and DEV adds no requirement for one.
 CODE continues an existing unfinished IR, creates one when the request asks for one or the work needs several commits, and otherwise implements the change directly.
-Before completing implementation, the Coder fixes failures and records passing results for every required check, including every test an IR's Verification names, using inputs that represent the committed change without depending on unrelated local edits.
+The request sets the task scope under [DR-102](102-code-reviews-the-intent-once.md).
+All checks required by the request remain mandatory.
+An IR's acceptance criteria and Verification tests apply except where they depend on a deferred task and the request does not require them.
+Coder reports each pending criterion or test with the task it depends on, so REVIEW can distinguish it from missing evidence for required work.
+Before completing implementation, Coder fixes failures and records passing results for every required check using inputs that represent the committed change without depending on unrelated local edits.
 The final phase commit records the checks and identifies the IR where there is one.
 DEV requests one final review through CODE of the entire authorized delivery, including any design and review-fix commits as well as CODE's implementation.
 A review fix that changes test inputs requires fresh evidence within that REVIEW, so the passing results cover the exact revision delivered.

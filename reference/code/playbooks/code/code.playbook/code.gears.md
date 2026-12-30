@@ -183,10 +183,11 @@ When the observation of the folder [[code-39](#code-39)] ends with `observed` [[
 >
 > Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.
 >
-> Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.
-> After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.
-> Report pending review, owner acceptance and later milestones separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.
-> Report what the IR and completed work establish in ordinary prose. In the final task, check every acceptance criterion.
+> Read the identified IR when implementing an IR task. Implement exactly its next unfinished task within the request, in IR order, including corresponding tests or specs, and mark progress and deliverables as applicable.
+> Without a task limit, the request covers all unfinished tasks. The final IR task for this run is the last requested task.
+> In ordinary prose, identify the task you implemented and name the next unfinished requested task or state that all requested tasks are complete.
+> Name any tasks left for later requests separately. Leave those tasks and the IR open.
+> Report pending review, owner acceptance and later milestones separately. They count as unfinished work only when assigned to a remaining requested task.
 >
 > The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.
 > Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.
@@ -194,7 +195,8 @@ When the observation of the folder [[code-39](#code-39)] ends with `observed` [[
 >
 > In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 >
-> For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
+> For a direct change, run the applicable checks or explain why none applies. For the final IR task, check every acceptance criterion and execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
+> If an IR criterion or test depends on a deferred task and the request does not require it, report it as pending with that task in the final commit and your final output.
 > In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.
 > Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.
 > Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.
@@ -211,21 +213,22 @@ When the observation of the folder [[code-39](#code-39)] ends with `observed` [[
 > > Run results: <run-results>
 
 Results:
-- `directImplementation`: Coder completed a new change intent as a direct implementation in one new commit, and the request allows direct implementation. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. Output shall include `coderOutput: <verbatim final text>`.
+- `directImplementation`: Coder completed a new change intent as a direct implementation in one new commit, and the request allows direct implementation. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing required check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. Exclude a pending IR criterion or test only if the result names the deferred task it depends on and the request does not require the criterion or test. Output shall include `coderOutput: <verbatim final text>`.
 - `newIr`: Coder started a new change intent by creating an IR in one new commit. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the requested obligations and their task assignments are recorded, and identifies the created IR. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`.
-- `moreTasks`: Coder continued an existing IR and implemented its next unfinished task in one new commit, and an IR task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
-- `finalTask`: Coder continued an existing IR and implemented its next unfinished task in one new commit, and that task is the final one: Coder's IR work is complete. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
+- `moreTasks`: Coder continued an existing IR and implemented its next unfinished requested task in one new commit, and another requested task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
+- `finalTask`: Coder continued an existing IR and implemented its next unfinished requested task in one new commit, and all requested tasks are complete, even if other IR tasks remain unfinished. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing required check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. Exclude a pending IR criterion or test only if the result names the deferred task it depends on and the request does not require the criterion or test. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
 
 ### code-2
 
 When the first phase [[code-1](#code-1)] ends with `newIr` or `moreTasks`, a later IR-task phase [[code-2](#code-2)] ends with `moreTasks`, or Boss jumps to the later IR-task phase [[code-37](#code-37)], Captain shall prompt Coder:
 
-> Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.
-> After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.
-> Report pending review, owner acceptance and later milestones separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.
-> Report what the IR and completed work establish in ordinary prose. In the final task, check every acceptance criterion.
+> Read the identified IR when implementing an IR task. Implement exactly its next unfinished task within the request, in IR order, including corresponding tests or specs, and mark progress and deliverables as applicable.
+> Without a task limit, the request covers all unfinished tasks. The final IR task for this run is the last requested task.
+> In ordinary prose, identify the task you implemented and name the next unfinished requested task or state that all requested tasks are complete.
+> Name any tasks left for later requests separately. Leave those tasks and the IR open.
+> Report pending review, owner acceptance and later milestones separately. They count as unfinished work only when assigned to a remaining requested task.
 >
-> The earlier phases of this intent await the one REVIEW that follows its final task; do not ask Boss to review or approve them.
+> The earlier phases of this request await the one REVIEW after the last requested task. Do not ask Boss to review or approve them.
 >
 > The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.
 > Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.
@@ -233,7 +236,8 @@ When the first phase [[code-1](#code-1)] ends with `newIr` or `moreTasks`, a lat
 >
 > In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 >
-> For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
+> For a direct change, run the applicable checks or explain why none applies. For the final IR task, check every acceptance criterion and execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
+> If an IR criterion or test depends on a deferred task and the request does not require it, report it as pending with that task in the final commit and your final output.
 > In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.
 > Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.
 > Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.
@@ -251,8 +255,8 @@ When the first phase [[code-1](#code-1)] ends with `newIr` or `moreTasks`, a lat
 > > Run results: <run-results>
 
 Results:
-- `moreTasks`: Coder implemented the next unfinished task of the IR in one new commit, and an IR task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
-- `finalTask`: Coder implemented the next unfinished task of the IR in one new commit, and that task is the final one: Coder's IR work is complete. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
+- `moreTasks`: Coder implemented the next unfinished requested task of the IR in one new commit, and another requested task still has unfinished Coder work. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result identifies the IR and the implemented task. Output shall include `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>` and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
+- `finalTask`: Coder implemented the next unfinished requested task of the IR in one new commit, and all requested tasks are complete, even if other IR tasks remain unfinished. Coder's result affirmatively supports this outcome, whatever the presentation format of the reply. A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome. The result establishes that the phase commit accounts for every obligation due in this phase. The result accounts for every required check on inputs matching the commit; a missing required check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome. Exclude a pending IR criterion or test only if the result names the deferred task it depends on and the request does not require the criterion or test. The result identifies the IR and the implemented task. Output shall include `coderOutput: <verbatim final text>`, `irNumber: <the identified IR, a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <the implemented task, a nonblank string naming it or a positive JSON safe integer giving its ordinal>`.
 
 ### code-40
 
@@ -338,6 +342,7 @@ Results:
 When the check [[code-40](#code-40)] ends with `passed`, Captain shall call playbook `review`:
 
 > Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.
+> Check that deferred tasks and their IR remain open. Exclude a pending IR criterion or test only if the report names the deferred task it depends on and the request does not require the criterion or test.
 > Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.
 > When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.
 > Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.
@@ -353,11 +358,11 @@ When the check [[code-40](#code-40)] ends with `passed`, Captain shall call play
 `code` shall run the request [[code-4](#code-4)] in phases [[code-1](#code-1)] [[code-2](#code-2)]:
 
 - a new change starts with an IR when the request requires one or the work needs multiple commits, and otherwise follows one direct implementation phase;
-- an existing IR follows one IR-task phase for each remaining unfinished task, starting with its next unfinished task.
+- an existing IR follows one phase per unfinished task covered by the request, in IR order. Without a task limit, the request covers all unfinished tasks. The final IR-task phase completes the last requested task, even if other tasks remain open.
 
 ### code-14
 
-When a new-IR or a nonfinal IR-task phase completes [[code-1](#code-1)] [[code-2](#code-2)], `code` shall continue with the next unfinished IR-task phase [[code-2](#code-2)] without a review.
+When a new-IR or a nonfinal IR-task phase completes [[code-1](#code-1)] [[code-2](#code-2)], `code` shall continue with the next unfinished requested task [[code-2](#code-2)] without a review.
 
 ### code-15
 
@@ -394,7 +399,8 @@ When the correlated `review` result [[code-3](#code-3)] returns, `code` shall va
 - an implementation result must establish that the phase commit accounts for every obligation due in that phase;
 - direct implementation requires that the request allow it;
 - a direct or final-task result must account for every required check on inputs matching the commit;
-- a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
+- a pending IR criterion or test is excluded only if the result names the deferred task it depends on and the request does not require the criterion or test;
+- a missing required check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
 
 ### code-28
 
@@ -451,7 +457,7 @@ While Coder completes a new change in one direct implementation phase and the ch
 
 ### code-23
 
-While the request requires an IR or the work needs multiple commits, when `review` returns the verdict `clean`, a `code` run shall:
+While a new change requires an IR or needs multiple commits, when `review` returns the verdict `clean`, a `code` run shall:
 
 - prompt Coder for the first phase [[code-1](#code-1)] and then once for each IR task in turn [[code-2](#code-2)] [[code-13](#code-13)], with no review between the phases [[code-14](#code-14)];
 - check the committed work once the final task is complete [[code-40](#code-40)];
@@ -465,7 +471,7 @@ While the request continues an existing IR, when a phase outcome identifies the 
 - IR given as the integer 48: retained as `048`;
 - task given as the ordinal 2: retained as `2`;
 - IR or task given as a nonblank string: retained verbatim;
-- in each case, Coder is prompted once for each remaining unfinished task, starting with the next one [[code-1](#code-1)] [[code-2](#code-2)] [[code-13](#code-13)].
+- in each case, Coder is prompted once per unfinished requested task in IR order, covering all unfinished tasks when no limit is given [[code-1](#code-1)] [[code-2](#code-2)] [[code-13](#code-13)].
 
 ### code-25
 
@@ -492,7 +498,9 @@ When Coder replies at the end of a phase, a `code` run shall settle the phase ou
 
 - affirmative support for one semantic outcome, in whatever presentation format: that outcome;
 - a commit statement alone, or contradictory or insufficient evidence: no commit outcome;
-- a direct or final-task result with a missing check, an unresolved failure or a pass dependent on uncommitted content: implementation incomplete.
+- another requested task remains unfinished: `moreTasks` [[code-1](#code-1)] [[code-2](#code-2)];
+- all requested tasks complete with other IR tasks deferred: `finalTask` with any pending criteria and tests tied to those deferred tasks [[code-1](#code-1)] [[code-2](#code-2)];
+- a direct or final-task result with a missing required check, an unresolved failure or a pass dependent on uncommitted content: implementation incomplete.
 
 ### code-48
 

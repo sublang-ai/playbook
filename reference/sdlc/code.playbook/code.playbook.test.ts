@@ -398,7 +398,7 @@ describe('CODE from the request to the review', () => {
     expect(host.accepted()).toEqual(['newIr', 'moreTasks', 'finalTask']);
     expect(host.playerCalls.map(({ resume }) => resume)).toEqual([false, 'coder-0', 'coder-1']);
     for (const { prompt } of host.playerCalls) {
-      expect(prompt).toContain('After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work;');
+      expect(prompt).toContain('In ordinary prose, identify the task you implemented and name the next unfinished requested task or state that all requested tasks are complete.');
       expect(prompt).not.toContain('Previous phase review');
     }
     for (const { prompt } of host.playerCalls.slice(1)) {
