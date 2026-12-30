@@ -105,7 +105,7 @@ const runtimeSpec = {
             },
             "taskPhase": {
                 "role": "coder",
-                "label": "Coder carries out the next unfinished IR task."
+                "label": "Coder carries out the next unfinished requested IR task."
             },
             "correction": {
                 "role": "coder",

@@ -71,7 +71,7 @@ const PHASE_CONTINUATION_OUTCOMES = [
   ],
   [
     'code-14',
-    'When a new-IR or a nonfinal IR-task phase completes [[code-1](#code-1)] [[code-2](#code-2)], `code` shall continue with the next unfinished IR-task phase [[code-2](#code-2)] without a review.',
+    'When a new-IR or a nonfinal IR-task phase completes [[code-1](#code-1)] [[code-2](#code-2)], `code` shall continue with the next unfinished requested task [[code-2](#code-2)] without a review.',
   ],
 ] as const;
 
@@ -115,7 +115,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       expect(text).not.toContain('evaluatedRevision; a mismatch is not approval');
     }
     expect(source).toContain(
-      'The earlier phases of this intent await the one REVIEW that follows its final task; do not ask Boss to review or approve them.',
+      'The earlier phases of this request await the one REVIEW after the last requested task. Do not ask Boss to review or approve them.',
     );
   });
 
@@ -180,7 +180,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       '> Run results: <run-results>',
     ]);
     expect(byId.get('code-2')?.prompt[0]).toBe(
-      'Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.',
+      'Read the identified IR when implementing an IR task. Implement exactly its next unfinished task within the request, in IR order, including corresponding tests or specs, and mark progress and deliverables as applicable.',
     );
     expect(byId.get('code-2')?.prompt.slice(-3)).toEqual([
       '> Original request: <caller-input>',
@@ -232,12 +232,13 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       'A commit statement alone does not establish it, and contradictory or insufficient evidence supports no commit outcome.',
     ];
     const everyObligation = 'The result establishes that the phase commit accounts for every obligation due in this phase.';
-    const requiredPass = 'The result accounts for every required check on inputs matching the commit; a missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome.';
+    const requiredPass = 'The result accounts for every required check on inputs matching the commit; a missing required check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete and supports no outcome.';
+    const pendingCheck = 'Exclude a pending IR criterion or test only if the result names the deferred task it depends on and the request does not require the criterion or test.';
     const evidence: Readonly<Record<string, readonly string[]>> = {
-      directImplementation: ['the request allows direct implementation', everyObligation, requiredPass],
+      directImplementation: ['the request allows direct implementation', everyObligation, requiredPass, pendingCheck],
       newIr: ['The result establishes that the requested obligations and their task assignments are recorded, and identifies the created IR.'],
-      moreTasks: ['an IR task still has unfinished Coder work', everyObligation, 'The result identifies the IR and the implemented task.'],
-      finalTask: ["Coder's IR work is complete", everyObligation, requiredPass, 'The result identifies the IR and the implemented task.'],
+      moreTasks: ['another requested task still has unfinished Coder work', everyObligation, 'The result identifies the IR and the implemented task.'],
+      finalTask: ['all requested tasks are complete, even if other IR tasks remain unfinished', everyObligation, requiredPass, pendingCheck, 'The result identifies the IR and the implemented task.'],
     };
     for (const [item, outcomes] of [
       ['code-1', ['directImplementation', 'newIr', 'moreTasks', 'finalTask']],
@@ -276,6 +277,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     ].join('\n');
     const expected = [
       'Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.',
+      'Check that deferred tasks and their IR remain open. Exclude a pending IR criterion or test only if the report names the deferred task it depends on and the request does not require the criterion or test.',
       'Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.',
       'When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.',
       'Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.',
@@ -292,7 +294,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
   });
 
   it('matches every authored post-REVIEW outcome to its compiled route', () => {
-    expect(source).toContain('When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.');
+    expect(source).toContain('When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished requested task without a review.');
     expect(source).toContain('call the `review` playbook once over the checked work');
     expect(source).toContain('A nested REVIEW control-plane failure parks CODE as failed and retains the error.');
     expect(gearsSection('code-5')).toContain("{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}");

@@ -40,7 +40,7 @@ const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
   (await exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd })).stdout.trim();
 afterEach(() => vi.unstubAllEnvs());
-type Scenario = 'pass' | 'restore' | 'transport-failed' | 'malformed-child' | 'record-maintenance'
+type Scenario = keyof typeof TASK_REQUESTS | 'pass' | 'restore' | 'transport-failed' | 'malformed-child' | 'record-maintenance'
   | 'standalone-verification' | 'requested-ir-verification' | 'design-corrections' | 'standalone-follow-up'
   | 'standalone-follow-up-boss-reply' | 'dev-incident';
 const COMPLETED_IR = 'specs/intents/001-completed.md';
@@ -66,7 +66,7 @@ Deliver the requested fixture behavior.
 
 Completed Coder work is recorded in the fixture baseline.
 `;
-const AWAIT_ONE_REVIEW = 'The earlier phases of this intent await the one REVIEW that follows its final task';
+const AWAIT_ONE_REVIEW = 'The earlier phases of this request await the one REVIEW after the last requested task.';
 const IR_REQUIREMENT = 'Create or continue an IR for this change, even for a single task.';
 const GREETING_REQUEST = 'Add a greeting for the recipient in my local edit to recipient.txt.';
 const GREETING_IR = 'specs/intents/041-greeting.md';
@@ -152,6 +152,22 @@ const VERIFIED_IR_TEXT = EXISTING_IR_TEXT.replace(
   'Verify that target.txt contains the approved target.',
   `Run \`${TARGET_CHECK}\`.\n- Run \`${FEATURE_CHECK}\`.`,
 );
+
+const TASK_REQUESTS = {
+  'first-only': { request: 'Continue IR-040, task 1 only.', count: 1 },
+  'first-two': { request: 'Continue IR-040, tasks 1 and 2 only.', count: 2 },
+  'unrestricted': { request: 'Continue IR-040.', count: 4 },
+};
+const FEATURE_TASKS = [
+  ['Implement the reviewed feature', 'feature.txt', 'Ready: feature\n'],
+  ['Document the feature', 'guide.md', 'Use the Ready feature.\n'],
+  ['Announce the feature', 'news.md', 'The feature is available.\n'],
+  ['Record the approved target', 'target.txt', TARGET_TEXT],
+] as const;
+const FOUR_TASK_IR = VERIFIED_IR_TEXT.replace(
+  '2. [ ] Record the approved local target.',
+  FEATURE_TASKS.slice(1).map(([name], i) => `${i + 2}. [ ] ${name}.`).join('\n'),
+).replace('- [ ] Implement the feature and record its target.', '- [ ] The feature is Ready.\n- [ ] The target matches the approved text.');
 
 const DESIGN_REQUEST = 'Review the approved display policy in design.md for implementation. Corrections to settled details may be deferred to the first implementation task. A missing decision blocks implementation.';
 const DESIGN_DRAFT = 'Approved labels: Ready and Waiting.\nExamples: [draft ready] and [draft waiting].\n';
@@ -977,7 +993,39 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
   return `Completed final IR-043 task 2. ${INCIDENT_CHECK_RESULT}`;
 }
 
+async function implementRequestedTask(evidence: Evidence, count: number) {
+  const { cwd, taskCommits } = evidence;
+  const task = taskCommits.length + 1;
+  expect(task).toBeLessThanOrEqual(count);
+  const [name, file, content] = FEATURE_TASKS[task - 1];
+  let ir = (await readFile(join(cwd, EXISTING_IR), 'utf8')).replace(`${task}. [ ]`, `${task}. [x]`);
+  if (task === 1) ir = ir.replace('[ ] The feature', '[x] The feature');
+  if (task === 4) ir = ir.replace('[ ] The target', '[x] The target').replace('In progress.', 'Implementation complete. Awaiting review.');
+  await writeFile(join(cwd, EXISTING_IR), ir);
+  await writeFile(join(cwd, file), content);
+  await git(cwd, 'add', EXISTING_IR, file);
+  const report = [`IR-040 task ${task}: ${name}.`];
+  if (task === count) {
+    report.push('The requested tasks are complete.');
+    expect(await runIntentCheck(evidence, 'feature')).toBe(0);
+    report.push(`The feature is Ready. ${FEATURE_CHECK} exited 0.`);
+    if (task === 4) {
+      expect(await runIntentCheck(evidence, 'target')).toBe(0);
+      report.push(`The target matches the approved text. ${TARGET_CHECK} exited 0.`);
+    } else {
+      report.push('IR-040 remains open.', `Pending task 4: The target matches the approved text. Test pending task 4: ${TARGET_CHECK}`);
+    }
+  } else {
+    report.push(`Next requested task ${task + 1}: ${FEATURE_TASKS[task][0]}.`);
+  }
+  FEATURE_TASKS.slice(count).forEach(([title], i) => report.push(`Deferred task ${count + i + 1}: ${title}.`));
+  await commitPhase(evidence, `feat: ${name}\n\n${report.join('\n')}`);
+  evidence.marker = 'REQUESTED_TASK';
+  return `${report.join('\n')}\nCommitted as ${taskCommits.at(-1)}.`;
+}
+
 function adapterFor(evidence: Evidence) {
+  const scope = evidence.scenario in TASK_REQUESTS ? TASK_REQUESTS[evidence.scenario as keyof typeof TASK_REQUESTS] : undefined;
   const useRequestedIr = evidence.scenario === 'requested-ir-verification';
   const verifyReview = evidence.scenario === 'pass';
   const askFinalReviewQuestion = evidence.scenario === 'standalone-follow-up-boss-reply';
@@ -1013,6 +1061,8 @@ function adapterFor(evidence: Evidence) {
           expect(prompt).toContain('IR with no unfinished task');
         }
         const outcomes: Record<string, unknown> = {
+          REQUESTED_TASK: { guard: evidence.taskCommits.length === scope?.count ? 'finalTask' : 'moreTasks',
+            irNumber: '040', irTask: evidence.taskCommits.length },
           DIRECT: { guard: 'directImplementation' },
           NEW_IR: { guard: 'newIr', irNumber: '041' },
           GREETING: { guard: 'finalTask', irNumber: '041', irTask: GREETING_TASK },
@@ -1052,8 +1102,8 @@ function adapterFor(evidence: Evidence) {
         evidence.reviewerPrompts.push(prompt);
         if (evidence.reviewers === 1) {
           // DR-102: the one REVIEW starts only after every phase commit exists.
-          const phases = evidence.scenario === 'record-maintenance' || evidence.scenario === 'standalone-verification'
-            || localFollowUp ? 1 : 2;
+          const phases = scope?.count ?? (evidence.scenario === 'record-maintenance' || evidence.scenario === 'standalone-verification'
+            || localFollowUp ? 1 : 2);
           expect(evidence.taskCommits).toHaveLength(phases);
           expect(Number(await git(evidence.cwd, 'rev-list', '--count', 'HEAD'))).toBe(evidence.baselineCount + phases);
           expect(await git(evidence.cwd, 'rev-parse', 'HEAD')).toBe(evidence.taskCommits.at(-1));
@@ -1113,6 +1163,9 @@ function adapterFor(evidence: Evidence) {
           result = 'Accepted and fixed the material finding in one review-fix commit.';
           evidence.marker = 'FIXED';
         }
+      } else if (scope) {
+        expect(evidence.reviewers).toBe(0);
+        result = await implementRequestedTask(evidence, scope.count);
       } else if (body.startsWith('First determine whether')) {
         evidence.coderPrompts.push(prompt);
         expect(evidence.reviewers).toBe(0);
@@ -1299,6 +1352,10 @@ async function fixture(scenario: Scenario, run: (f: {
     await writeFile(join(cwd, 'check-display.cjs'), DESIGN_CHECK_SCRIPT);
     await writeFile(join(cwd, 'delivery.md'), 'See [policy](old-policy.md).\n');
     if (design.path === 'existing-ir') await writeFile(join(cwd, DESIGN_IR), DESIGN_IR_TEXT);
+  } else if (scenario in TASK_REQUESTS) {
+    await writeFile(join(cwd, EXISTING_IR), FOUR_TASK_IR);
+    await writeFile(join(cwd, 'check-feature.cjs'), FEATURE_CHECK_SCRIPT);
+    await writeFile(join(cwd, 'feature-ending.txt'), 'Ready: feature\n');
   } else if (scenario === 'record-maintenance') {
     await writeFile(join(cwd, COMPLETED_IR), COMPLETED_IR_TEXT);
   } else if (verifyGreeting) {
@@ -1434,6 +1491,70 @@ function expectNoPriorReviewRelay(evidence: Evidence) {
 }
 
 describe('model-free intent review through real CODE and REVIEW', () => {
+  for (const scenario of Object.keys(TASK_REQUESTS) as (keyof typeof TASK_REQUESTS)[]) {
+    const { request, count } = TASK_REQUESTS[scenario];
+    it(`checks and reviews exactly the requested work on a four-task IR (${scenario})`, async () => {
+      await fixture(scenario, async ({ controller, evidence }) => {
+        const { cwd, taskCommits } = evidence;
+        const base = await git(cwd, 'rev-parse', 'HEAD');
+        await controller.handleBossTurn(`/code ${request}`);
+        const phases = exchangesOf(evidence, 'code');
+        expect(phases).toMatchObject(FEATURE_TASKS.slice(0, count).map((_, i) => ({
+          stateId: i === 0 ? FIRST_PHASE : TASK_PHASE, outcome: i + 1 === count ? 'finalTask' : 'moreTasks',
+        })));
+        expect(evidence.allCoderPrompts).toHaveLength(count);
+        const judges = codeTrace(evidence, 'judge.call.started');
+        expect(judges).toHaveLength(count);
+        for (const { prompt } of judges) {
+          expect(prompt).toMatch(/`moreTasks` — .*another requested task still has unfinished Coder work/);
+          expect(prompt).toMatch(/`finalTask` — .*all requested tasks are complete, even if other IR tasks remain unfinished/);
+        }
+        for (const prompt of evidence.allCoderPrompts) {
+          expect(prompt).toContain(`> Original request: ${request}`);
+          expect(prompt).toContain('The final IR task for this run is the last requested task.');
+          expect(prompt).toContain('Name any tasks left for later requests separately. Leave those tasks and the IR open.');
+          expect(prompt).toContain('If an IR criterion or test depends on a deferred task and the request does not require it');
+        }
+        expect(await git(cwd, 'rev-list', '--reverse', `${base}..HEAD`)).toBe(taskCommits.join('\n'));
+        for (const [i, commit] of taskCommits.entries()) {
+          expect(await git(cwd, 'show', '--format=', '--name-only', commit)).toBe(
+            [EXISTING_IR, FEATURE_TASKS[i][1]].sort().join('\n'),
+          );
+        }
+        const ir = await git(cwd, 'show', `HEAD:${EXISTING_IR}`);
+        expect(ir).toContain(count === 4 ? 'Implementation complete.' : 'In progress.');
+        const report = phases.at(-1)!.finalText;
+        expect(report).toContain('The requested tasks are complete.');
+        FEATURE_TASKS.forEach(([title], i) => {
+          expect(ir).toContain(`${i + 1}. [${i < count ? 'x' : ' '}] ${title}.`);
+          if (i >= count) expect(report).toContain(`Deferred task ${i + 1}: ${title}.`);
+        });
+        const head = taskCommits[count - 1];
+        const tree = await git(cwd, 'rev-parse', 'HEAD^{tree}');
+        expect(evidence.intentCheckRuns).toEqual([
+          { check: 'feature', tree, exitCode: 0 },
+          ...(count === 4 ? [{ check: 'target', tree, exitCode: 0 }] : []),
+        ]);
+        expect(codeTrace(evidence, 'fsm.transition').filter(step => step.from === 'check')).toMatchObject([{ to: INTENT_REVIEW }]);
+        expect(codeTrace(evidence, 'playbook.call.started')).toHaveLength(1);
+        expect(evidence.reviewerPrompts).toHaveLength(1);
+        const [review] = evidence.reviewerPrompts;
+        expect(review).toContain(await reviewScope(evidence));
+        expect(review).toContain(request);
+        expect(review).toContain('Check that deferred tasks and their IR remain open.');
+        for (const text of [await git(cwd, 'log', '-1', '--format=%B'), report, review]) {
+          expect(text).toContain('IR-040');
+          expect(text).toContain(`The feature is Ready. ${FEATURE_CHECK} exited 0.`);
+          expect(text).toContain(count === 4 ? `The target matches the approved text. ${TARGET_CHECK} exited 0.`
+            : `Pending task 4: The target matches the approved text. Test pending task 4: ${TARGET_CHECK}`);
+        }
+        expect(codeTerminal(evidence).output).toEqual({
+          status: 'complete', lastCodeCommit: head, finalEvaluatedRevision: head, allReviewsPassed: true,
+        });
+      });
+    }, 45_000);
+  }
+
   it('reviews a requested status-only update to a completed IR once as a direct phase', async () => {
     await fixture('record-maintenance', async ({ controller, evidence }) => {
       const result = await controller.handleBossTurn('/code Record my owner acceptance of completed IR-001; update only its status.');
