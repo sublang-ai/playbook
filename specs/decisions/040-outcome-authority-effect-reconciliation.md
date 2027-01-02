@@ -36,7 +36,7 @@ Every delegated-player outcome field shall declare exactly one authority in vers
 
 The hidden adjudicator shall return exactly one declared semantic outcome in its closed schema, with every required semantic field and no undeclared field, or one of the readings that are no outcome ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)); a semantic field's schema is the value shape the compiled machine admits ([DR-089](089-judge-replies-take-the-machines-shapes.md)).
 For a marked outcome, including a recovered one, the structural check includes machine admission under [DR-123](123-check-the-outcome-before-delivery.md).
-For a step the host deferred there is no adjudicator: its worker states the semantic outcome, which passes the same field and admission checks ([DR-129](129-a-steps-work-may-be-done-outside-the-host.md) §3).
+For a step the host deferred there is no adjudicator: its worker states the semantic outcome, which passes the same field-ownership and admission checks, the guards alone judging value shapes ([DR-129](129-a-steps-work-may-be-done-outside-the-host.md) §3).
 Whether a reply is judged live or judged again when saved, a first structurally invalid adjudication reply shall make one corrective hidden judge call eligible with the schema and validation error restated over the same retained evidence.
 A second structurally invalid reply or an abort before the corrective call begins shall fail closed.
 Neither the spent correction nor a refused candidate is saved, since a saved reply may always be judged again ([DR-128](128-git-belongs-to-the-playbooks-that-need-it.md)): a restart can cost one more corrective judge call, and the first refused candidate cannot be inspected later.

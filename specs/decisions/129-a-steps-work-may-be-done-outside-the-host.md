@@ -18,7 +18,9 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-036](036-coherent-abort-
 - Considered and rejected:
   - supporting the recovery route as the interface: it needs a failure state and a single checkpoint, so every machine shape outside the flat one becomes an exception;
   - a separate external mode of the compiler or a new artifact schema: one compiled output must serve both ways, already compiled playbooks included;
-  - marking each outcome available or unavailable before submission: exact availability needs conditions the artifacts do not declare, and any estimate is the guess this record removes;
+  - having the engine tell which outcomes are available by evaluating guards: a guard reads state and values together, so any such reading is the guess this record removes;
+  - listing every outcome a state can ever declare: it offers an outcome the workflow already forbids, such as one open only after a Boss reply or within a retry limit;
+  - a new artifact schema carrying eligibility beside the guards: the result map a step already computes from its state can say it, and an artifact compiled earlier stays usable;
   - a single call that starts, submits and answers over an opaque continuation: the existing entry, snapshot and restore already do the starting and saving, so two added calls are the smaller surface;
   - limiting the interface to sequential workflows: holding a step open is one rule for a flat machine, a parallel group and a nested child alike.
 
@@ -35,9 +37,11 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-036](036-coherent-abort-
 
 ### 2. The step is described completely and without guessing
 
-- A pending step carries a fresh identity, its state and role, the complete prompt for a player holding no earlier conversation, and every outcome its state declares.
+- A pending step carries a fresh identity, its state and role, the complete prompt for a player holding no earlier conversation, and the outcomes its invocation declares.
+- The invocation's result map, which the compiled step computes from the machine's state, is the workflow's own statement of what the step allows: where an outcome's availability is knowable from execution state, the compiler leaves it out of the map while it is unavailable, by the one condition that also guards its acceptance.
+- The host's judge and an outside worker therefore read the same outcomes, and the outline is fixed when the step is invoked, so a restore changes nothing in it.
 - Each outcome carries its authored meaning and, per field, whether the field comes from the reply or is stated beside it, with the guidance its description authors.
-- No outcome is withheld and no value shape is inferred: the machine's guards judge a submission when it is made.
+- The runtime adds and withholds no outcome, evaluates no guard to describe a step, and infers no value shape: the machine's guards judge a submission when it is made.
 
 ### 3. The worker states the outcome and the machine admits it
 
@@ -70,7 +74,9 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-036](036-coherent-abort-
 
 - The types `PlayerResult`, `PlaybookRunResult` and `PlaybookRuntime` gain members, which is a breaking change for consumers that match them exhaustively.
 - A host that never defers observes no change.
-- `skillc` can drop each of its workarounds, and lists every declared outcome instead of withholding those it guessed unavailable.
+- `skillc` can drop each of its workarounds: an exhausted outcome disappears because the workflow's own result map omits it, and a constrained valid one stays.
+- A reference playbook whose outcome depends on execution state, such as DEV's discussion complete, is recompiled to state it in its result map; an artifact compiled earlier keeps listing what it declares, its guards refusing as before.
+- The outcome authority covers every outcome a state can declare, and an invocation may declare fewer.
 - The bundled shell and CLI keep serving their players in-process and never defer.
 - A workflow with a direct-Captain step needs a host that serves `callCaptain` and `callJudge`.
 - An older engine refuses a snapshot that carries pending steps, since it admits no undeclared member.

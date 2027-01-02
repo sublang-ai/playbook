@@ -164,7 +164,7 @@ integer `RUNTIME_ABI` it implements and the read-only integer array
 `SUPPORTED_ARTIFACT_SCHEMAS` it accepts.
 The supported set shall be exactly `[4]` under runtime ABI `1` and shall exclude every legacy artifact schema.
 Each successfully constructed shared factory shall expose the exact validated `{ artifactSchema, runtimeAbi }` pair as an immutable own `compat` data property, captured before later mutation of the supplied spec, so a containing registry can declare the factory profile without duplicating or re-reading link-time compatibility.
-Schema `4` shall require `outcomeAuthority` as an own exact plain-JSON data property whose `governedPlayerStates` keys exactly cover the player states of `roleStates`, or are explicitly empty for a roleless artifact; each such state shall exactly cover its invoked result outcomes, each outcome shall carry only `fields`, and its field keys shall exactly cover the non-`guard` payload fields named by that outcome's result description.
+Schema `4` shall require `outcomeAuthority` as an own exact plain-JSON data property whose `governedPlayerStates` keys exactly cover the player states of `roleStates`, or are explicitly empty for a roleless artifact; each such state shall exactly cover the result outcomes its invocations can declare, an invocation's `result` map holding those its state then allows [[compiler-source-state-1](compiler-source-state.md#compiler-source-state-1)], each outcome shall carry only `fields`, and its field keys shall exactly cover the non-`guard` payload fields named by that outcome's result description.
 Each payload field shall declare exactly one of `presentation` or `semantic` authority: `question` and every linker-declared verbatim field shall be presentation-owned, while the outcome key owns the semantic discriminator.
 A player state that declares `needsBossReply` shall declare its presentation-owned `question` and be registered as resumable, so Boss's answer can return to it; the factory shall refuse construction otherwise.
 The factory shall accept the artifact's configured options as its only argument, detach them, and pass them to FSM input ([DR-128](../decisions/128-git-belongs-to-the-playbooks-that-need-it.md)).
@@ -347,7 +347,7 @@ tagged `playbook.busy` is active — the idle state, the failure state,
 the terminal state, a nested-call suspension, or the
 `awaitBossReply` Boss-reply suspension state (per
 [slc/gears2fsm.md "Boss-reply suspension"](../../slc/gears2fsm.md#boss-reply-suspension))
-— or every state so tagged holds a pending step [[external-steps-2](external-steps.md#external-steps-2)] — and only then return. Before returning it shall drain pending
+— or the machine is quiescent with pending steps [[external-steps-2](external-steps.md#external-steps-2)] — and only then return. Before returning it shall drain pending
 port emissions and return the matching `PlaybookRunResult`.
 
 #### playbook-runtime-12
@@ -669,7 +669,7 @@ Working states shall carry `playbook.busy`, Boss-waiting states shall
 carry `playbook.parked`, and nested-call states shall carry
 `playbook.suspended`.
 The runtime shall use XState `waitFor` to settle its imperative drive
-boundary only when no busy state remains, every busy state holds a pending step [[external-steps-2](external-steps.md#external-steps-2)], or the actor is terminal or in
+boundary only when no busy state remains, the machine is quiescent with pending steps [[external-steps-2](external-steps.md#external-steps-2)], or the actor is terminal or in
 error; it shall not model workflow waiting with a polling loop, async
 action, or runtime-owned join.
 FSM telemetry and the matching `fsm.transition` trace shall carry
@@ -1431,8 +1431,8 @@ When the shell initializes each real CODE, REVIEW, and DECIDE registry with an a
 The test suite shall fail unless the `@sublang/playbook/runtime`
 contract agrees with
 [slc/link.md](../../slc/link.md#playbookruntime-contract):
-`PlayerResult.status` admits exactly the members `ok`, `aborted`, and
-`error`, and `PlaybookPorts` declares exactly the members `callPlayer`,
+`PlayerResult.status` admits exactly the members `ok`, `aborted`,
+`error`, and `deferred`, and `PlaybookPorts` declares exactly the members `callPlayer`,
 `callCaptain`, `callJudge`, `callPlaybook`, `emitStatus`, and
 `emitTelemetry`.
 The test suite shall additionally fail unless the module exports
@@ -1546,7 +1546,7 @@ Where the integration suite drives the shared factory over a synthetic two-regio
 - construction accepts that shape and omits `adopt`, and rejects a region without a wait leaf, a wait leaf resuming its sibling region, a reused state id, and a missing join (verifying [[playbook-runtime-61](#playbook-runtime-61)] and [[playbook-runtime-87](#playbook-runtime-87)]);
 - both player calls of the entered working leaves overlap, adjudication never overlaps, the member that finished first completes its region first, each role line is announced once, and no role status trace names a state id while both run (verifying [[playbook-runtime-41](#playbook-runtime-41)], [[playbook-runtime-89](#playbook-runtime-89)], and [[playbook-runtime-90](#playbook-runtime-90)]);
 - one member's invalid judgment earns that member alone one correction, and both members' results are delivered (verifying [[playbook-runtime-90](#playbook-runtime-90)]);
-- a member's rejected call or non-`ok` result cancels its sibling, whose finish records `aborted`, and the turn fails with that member's cause on the run result and control view and that member's state on the failure's trace, though the sibling rejects with the same value (verifying [[playbook-runtime-90](#playbook-runtime-90)] and [[playbook-runtime-91](#playbook-runtime-91)]);
+- a member's rejected call or `aborted` or `error` result cancels its sibling, whose finish records `aborted`, and the turn fails with that member's cause on the run result and control view and that member's state on the failure's trace, though the sibling rejects with the same value (verifying [[playbook-runtime-90](#playbook-runtime-90)] and [[playbook-runtime-91](#playbook-runtime-91)]);
 - a cancelled sibling whose port ignores its signal holds the turn open until it returns, and its late result changes neither its player's token nor the failure (verifying [[playbook-runtime-91](#playbook-runtime-91)]);
 - two members bound to one player start at most one player call, and the group fails (verifying [[playbook-runtime-90](#playbook-runtime-90)]);
 - two branch questions pend together in state telemetry, the exported snapshot, and the control view, a classifier reply naming no question moves nothing, and a reply naming one resumes only its region (verifying [[playbook-runtime-88](#playbook-runtime-88)] and [[playbook-runtime-90](#playbook-runtime-90)]);
