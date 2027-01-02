@@ -1597,6 +1597,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookSession",
       "PlaybookStepGroup",
       "PlaybookStepRecord",
+      "PlaybookStepRefusal",
       "PlaybookState",
       "PlaybookStateValue",
       "PlaybookSuspendedCall",

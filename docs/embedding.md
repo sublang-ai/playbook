@@ -18,7 +18,8 @@ The port and runtime contracts live in the type-only module
 semver-stable surface (`PlayerResult`, `PlaybookPorts`,
 `PlaybookRuntime`, `PlaybookSession`, `PlaybookRoleBinding`,
 `PlayerCallOptions`, `PlayerSessionStore`, `CaptainCallOptions`, `CaptainResult`,
-`PlaybookTraceEvent`, and `PlaybookRuntimeFactory`) that imports no CODE
+`PlaybookTraceEvent`, `PlaybookPendingStep`, `PlaybookStepRefusal`,
+and `PlaybookRuntimeFactory`) that imports no CODE
 or FSM types, so a host satisfies it once and inherits every playbook.
 The generated CODE, REVIEW, DECIDE, DEV, BRANCH, PR and INSPECT modules re-export their shared
 runtime contract types from their public `playbook` subpaths;
@@ -280,6 +281,138 @@ that playbook's to handle and to report.
 
 Nothing prevents two sessions from working in one folder. A host that wants one
 at a time must see to it.
+
+## Doing a step's work outside your program
+
+Your `callPlayer` need not do the work itself. Return `{ status: 'deferred' }`,
+with nothing else in it, and hand the step to whoever does it, such as the
+agent that called your program or a person. The turn then ends with the outcome
+`step`, whose `steps` list every waiting step. Save the run, exit, and let
+another process deliver what came back. The playbook's own rules decide what
+follows, as for a player of yours, and no playbook needs recompiling.
+
+The first process starts the run and saves it. `ports` and `roleBindings` are
+those of the [example above](#constructing-a-runtime-against-your-own-ports):
+
+```ts
+import createPlaybookRuntime from '@sublang/playbook/review/playbook';
+import type { PlaybookSession } from '@sublang/playbook/runtime';
+import { randomUUID } from 'node:crypto';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+
+const openSession = (sessionId: string): PlaybookSession => ({
+  sessionId,
+  playbookId: 'review',
+  rootSessionId: sessionId,
+  depth: 0,
+  cwd: '/absolute/path/to/project',
+  roleBindings,
+  ports: { ...ports, callPlayer: async () => ({ status: 'deferred' }) },
+});
+
+export async function start(text: string): Promise<void> {
+  const sessionId = randomUUID();
+  const runtime = createPlaybookRuntime({});
+  await runtime.init(openSession(sessionId));
+  const run = await runtime.handleBossInput({
+    text,
+    signal: new AbortController().signal,
+  });
+  if (run.outcome === 'step') {
+    // Give the worker each step's prompt, and its outcomes to choose from.
+    for (const { stepId, prompt, outcomes } of run.steps) {
+      console.log(stepId, prompt, outcomes);
+    }
+  }
+  const snapshot = runtime.exportSnapshot!();
+  await writeFile('run.json', JSON.stringify({ sessionId, snapshot }));
+}
+```
+
+Each entry of `outcomes` has the `outcome` name, its `meaning` and its
+`fields`. A field with `from: 'reply'` is the worker's reply itself, so you do
+not pass it. Pass a value for each field with `from: 'fields'`, and only for
+those.
+
+A later process restores the run, in place of `init`, under the same session
+id, options and working directory. It then submits what the worker returned:
+
+```ts
+export async function submit(
+  stepId: string,
+  outcome: string,
+  reply: string,
+): Promise<void> {
+  const { sessionId, snapshot } = JSON.parse(await readFile('run.json', 'utf8'));
+  const runtime = createPlaybookRuntime({});
+  await runtime.restore!(openSession(sessionId), snapshot);
+  const run = await runtime.submitStep!({
+    stepId,
+    outcome,
+    reply,
+    // fields: { … } where the outcome asks for any
+    signal: new AbortController().signal,
+  });
+  if (run.refusal !== undefined) {
+    // Nothing changed: correct the submission and send it again.
+    console.error(run.refusal.code, run.refusal.detail);
+    return;
+  }
+  if (run.outcome === 'terminal') {
+    console.log(run.stateDescription, run.output);
+    await rm('run.json');
+    return;
+  }
+  // The next step, a question or a failure: save the new position first.
+  const next = runtime.exportSnapshot!();
+  await writeFile('run.json', JSON.stringify({ sessionId, snapshot: next }));
+}
+```
+
+An accepted submission runs the playbook on to its next stop, its script steps
+included. Replace the saved snapshot every time, and delete it when the run
+finishes. An old one still holds the
+step you submitted, and submitting to it repeats the work that followed.
+
+**Refusals.** Any result can carry `refusal`, whose `code` says what was wrong
+and whose `detail` is text you can show the worker. The workflow may not admit
+an outcome at that moment although the step lists it: that is `not-admitted`.
+
+**Steps that run together.** A playbook such as DECIDE starts two steps at
+once, and `steps` lists both. Submit them in any order. The first accepted
+submission returns `step` again with the one still waiting, and the run goes
+on when both are in. You can defer one and serve the other yourself.
+
+**Questions.** When the worker needs an answer, it states the step's question
+outcome, and the run stops with a pending question. Read it from
+`runtime.describe!().pendingQuestions` and answer by its id:
+
+```ts
+await runtime.answerQuestion!({
+  questionId,
+  answer: 'Merge it after the release.',
+  signal: new AbortController().signal,
+});
+```
+
+The answer reaches the workflow word for word, without a judge call, and the
+next prompt includes it. `handleBossInput` also takes an answer, but has the
+judge read it, and while a step is waiting it refuses any text with
+`steps-pending`.
+
+**How a waiting step ends.** It waits for as long as you keep the snapshot. It
+ends when its submission is accepted, when a step running beside it fails, or
+when you `dispose()` the runtime. Submitting to it later returns
+`unknown-step`. Disposing reports the step as aborted on the trace but leaves
+your saved snapshot good, so a process that hands the run over can exit
+without it. To drop a run, delete the snapshot.
+
+**Nested playbooks.** When a child's turn ends with `step`, return
+`{ state: 'suspended', childSessionId }` from `callPlaybook`, and give the
+child's result to the parent's `resumePlaybookCall` once it has finished.
+
+Only a player's step can be deferred. The `playbook` command and the hosts of
+`@sublang/playbook/session-host` run their players themselves and never defer.
 
 ## Sharing the CLI session store
 

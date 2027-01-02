@@ -7,24 +7,30 @@
 // another process would take it up.
 
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { assign, createMachine } from 'xstate';
 
+import devRegistry from '../reference/dev/playbooks/dev/dev.playbook/dev.registry.js';
 import { reviewMachine } from '../reference/review/playbooks/review/review.playbook/review.fsm.js';
 import reviewRegistry from '../reference/review/playbooks/review/review.playbook/review.registry.js';
 import { machineSteps } from '../reference/sdlc/code.playbook/test-support/machine-items.js';
-import { initWorktree } from '../reference/sdlc/code.playbook/test-support/worktree.js';
+import { git, initWorktree } from '../reference/sdlc/code.playbook/test-support/worktree.js';
 import { CODER, openDecide, stepOf, TOPIC } from '../reference/sdlc/decide.playbook/decide-harness.js';
 import type {
+  PlaybookPendingStep,
   PlaybookPorts,
+  PlaybookRunResult,
   PlaybookRuntime,
   PlaybookRuntimeSnapshot,
   PlaybookSession,
   PlaybookStepRecord,
+  PlaybookStepRefusal,
   PlayerResult,
 } from './runtime.js';
+import { createXStatePlaybookRuntime, RUNTIME_ABI } from './xstate-runtime.js';
 
 const DEFERRED = { status: 'deferred' } as PlayerResult;
 const signal = (): AbortSignal => new AbortController().signal;
@@ -32,52 +38,141 @@ const parsed = (runtime: PlaybookRuntime): PlaybookRuntimeSnapshot =>
   JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-/** The shipped REVIEW on a real folder, every port call on record. */
-function openReview(callPlayer: PlaybookPorts['callPlayer']) {
+/** One artifact on a real folder, every port call on record. */
+function openArtifact(
+  playbookId: string,
+  create: () => PlaybookRuntime,
+  roles: readonly string[],
+  callPlayer: PlaybookPorts['callPlayer'],
+  callJudge: (prompt: string) => string = () => {
+    throw new Error('unexpected callJudge');
+  },
+) {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), 'external-steps-'));
   initWorktree(folder);
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  /** Every port call, by port. */
+  const calls: string[] = [];
   const prompts: string[] = [];
   const judged: string[] = [];
   const records: { step: PlaybookStepRecord; position?: PlaybookRuntimeSnapshot }[] = [];
   const traces: { type: string; callId?: string; payload: Record<string, unknown> }[] = [];
   const unexpected = (port: string) => async (): Promise<never> => {
+    calls.push(port);
     throw new Error(`unexpected ${port}`);
   };
   const ports: PlaybookPorts = {
     callPlayer: async (role, prompt, playerSignal, options) => {
+      calls.push('callPlayer');
       prompts.push(prompt);
       return callPlayer(role, prompt, playerSignal, options);
     },
     callJudge: async (prompt) => {
+      calls.push('callJudge');
       judged.push(prompt);
-      throw new Error('unexpected callJudge');
+      return callJudge(prompt);
     },
     callCaptain: unexpected('callCaptain'),
     callPlaybook: unexpected('callPlaybook'),
     recordStep: async (step, position) => {
+      calls.push('recordStep');
       records.push({ step, ...(position === undefined ? {} : { position }) });
     },
-    emitStatus: async () => {},
+    emitStatus: async () => {
+      calls.push('emitStatus');
+    },
     emitTelemetry: async ({ topic, payload }) => {
+      calls.push('emitTelemetry');
       if (topic === 'playbook.trace') traces.push(payload as typeof traces[number]);
     },
   };
   const sessionId = randomUUID();
   const session: PlaybookSession = {
-    playbookId: 'review',
+    playbookId,
     sessionId,
     rootSessionId: sessionId,
     depth: 0,
     cwd: folder,
     ports,
-    roleBindings: {
-      coder: { playerId: 'dev.coder', promptIdentity: 'CoderModel' },
-      reviewer: { playerId: 'dev.reviewer', promptIdentity: 'ReviewerModel' },
-    },
+    roleBindings: Object.fromEntries(roles.map((role) => [
+      role,
+      { playerId: `dev.${role}`, promptIdentity: `${role[0]!.toUpperCase()}${role.slice(1)}Model` },
+    ])),
   };
-  const create = (): PlaybookRuntime => reviewRegistry.createRuntime({} as never) as PlaybookRuntime;
-  return { session, prompts, judged, records, traces, create };
+  return { folder, session, calls, prompts, judged, records, traces, create };
+}
+type Opened = ReturnType<typeof openArtifact>;
+
+/** The shipped REVIEW. */
+const openReview = (
+  callPlayer: PlaybookPorts['callPlayer'],
+  callJudge?: (prompt: string) => string,
+): Opened => openArtifact(
+  'review',
+  () => reviewRegistry.createRuntime({} as never) as PlaybookRuntime,
+  ['coder', 'reviewer'],
+  callPlayer,
+  callJudge,
+);
+
+const disposeLater = (runtime: PlaybookRuntime): PlaybookRuntime => {
+  onTestFinished(() => runtime.dispose());
+  return runtime;
+};
+
+/** Goes on in another process: a new runtime from the snapshot parsed from JSON. */
+async function takeUp(h: Opened, from: PlaybookRuntime): Promise<PlaybookRuntime> {
+  const saved = parsed(from);
+  const calls = [...h.calls];
+  const next = disposeLater(h.create());
+  await next.restore!(h.session, saved);
+  // external-steps-4: taking the run up calls no port and changes nothing.
+  expect(h.calls).toEqual(calls);
+  expect(parsed(next)).toEqual(saved);
+  return next;
+}
+
+/** The steps a turn ended with, its settlement being `step`. */
+function stepsOf(run: PlaybookRunResult): readonly PlaybookPendingStep[] {
+  if (run.outcome !== 'step') throw new Error(`settled ${run.outcome}`);
+  return run.steps;
+}
+
+/** Starts a run on deferring ports and returns it at its first pending step. */
+async function startDeferred(h: Opened, text: string) {
+  const runtime = disposeLater(h.create());
+  await runtime.init(h.session);
+  const run = await runtime.handleBossInput({ text, signal: signal() });
+  expect(stepsOf(run)).toHaveLength(1);
+  return { runtime, run, step: stepsOf(run)[0]! };
+}
+
+type Submission = Omit<Parameters<NonNullable<PlaybookRuntime['submitStep']>>[0], 'signal'>;
+const submit = (runtime: PlaybookRuntime, input: Submission) =>
+  runtime.submitStep!({ ...input, signal: signal() });
+
+/** Submits what is refused, and holds the runtime to having changed nothing. */
+async function expectRefusal(
+  h: Opened,
+  runtime: PlaybookRuntime,
+  pending: PlaybookRunResult,
+  input: Submission,
+  code: PlaybookStepRefusal['code'],
+): Promise<PlaybookStepRefusal> {
+  const before = JSON.stringify(runtime.exportSnapshot!());
+  const calls = [...h.calls];
+  const { refusal, ...result } = await submit(runtime, input);
+  // external-steps-5: the unchanged machine settles as it did, the refusal
+  // beside it carrying the submitted step id.
+  expect(result).toEqual(pending);
+  expect(refusal).toEqual({
+    code,
+    detail: expect.stringMatching(/\S/u),
+    stepId: input.stepId,
+  });
+  expect(JSON.stringify(runtime.exportSnapshot!())).toBe(before);
+  expect(h.calls).toEqual(calls);
+  return refusal!;
 }
 
 describe('external-steps: a deferred step is held, described, saved and restored', () => {
@@ -283,9 +378,12 @@ describe('external-steps: a deferred step is held, described, saved and restored
 
     // Reviewer's region resumes while Coder's step is pending: it is not a
     // member of that earlier group (playbook-runtime-90).
-    h.classify({ type: 'BOSS_REPLY', questionId: h.questions()[0]![0] });
     h.players.reviewer.push(DEFERRED);
-    const two = await h.say('The durable queue.');
+    const two = await h.runtime.answerQuestion!({
+      questionId: h.questions()[0]![0]!,
+      answer: 'The durable queue.',
+      signal: signal(),
+    });
     if (two.outcome !== 'step') throw new Error(`settled ${two.outcome}`);
     expect(two.steps.map(({ stateId }) => stateId)).toEqual([coder, reviewer]);
     const saved = h.snapshot();
@@ -298,3 +396,615 @@ describe('external-steps: a deferred step is held, described, saved and restored
     h.spent();
   });
 });
+
+/** What the worker of each REVIEW step reports, in order, and its outcome. */
+const QUESTION = 'Which base should I compare with?';
+const ANSWER = 'Compare with `main`.\n\nIt is the "target".';
+const WORK: readonly { outcome: string; reply: string; adds?: string }[] = [
+  { outcome: 'needsBossReply', reply: QUESTION },
+  { outcome: 'hasFindings', reply: 'F1: c.txt is missing.\n  Evidence `x`.' },
+  { outcome: 'committed', reply: 'Fixed F1.\nChecks pass.', adds: 'c.txt' },
+  { outcome: 'noFindings', reply: 'No findings remain.' },
+];
+
+/** Does in the run's folder what `work` reports. */
+function carryOut(h: Opened, { adds }: typeof WORK[number]): void {
+  if (adds === undefined) return;
+  writeFileSync(join(h.folder, adds), 'x\n');
+  git(h.folder, 'add', adds);
+  git(h.folder, 'commit', '--quiet', '-m', `add ${adds}`);
+}
+
+/**
+ * What a run leaves behind that does not depend on its ids. The state a
+ * transition left is compared without `quiescent`: a machine whose step is
+ * pending counts as quiescent (external-steps-2).
+ */
+const evidence = (h: Opened) => ({
+  states: h.traces.filter(({ type }) => type === 'fsm.transition').map(({ payload }) => {
+    const { quiescent: _quiescent, ...previousState } =
+      (payload.previousState ?? {}) as Record<string, unknown>;
+    return { ...payload, previousState };
+  }),
+  accepted: h.traces.filter(({ type }) => type === 'outcome.accepted').map(({ payload }) => payload),
+  records: h.records.map(({ step: { id: _id, exchange, ...step } }) => ({
+    ...step,
+    ...(exchange === undefined
+      ? {}
+      : { exchange: { ordinal: exchange.ordinal, allowance: exchange.allowance } }),
+  })),
+});
+
+describe('external-steps: a deferred step is submitted and the workflow goes on', () => {
+  it('runs REVIEW across restored instances to what an in-process run reaches (external-steps-8)', async () => {
+    // Equal dates give both folders equal commits, so nothing compared below
+    // has to be read past a revision.
+    vi.stubEnv('GIT_AUTHOR_DATE', '2027-01-01T00:00:00Z');
+    vi.stubEnv('GIT_COMMITTER_DATE', '2027-01-01T00:00:00Z');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const request = 'Review the change.\nUse: merge.';
+
+    // In one process: the players answer and the judge states each outcome.
+    const played = [...WORK];
+    const readings = WORK.map(({ outcome }) => outcome);
+    const inside = openReview(
+      async () => {
+        const work = played.shift()!;
+        carryOut(inside, work);
+        return { status: 'ok', finalText: work.reply };
+      },
+      (prompt) => JSON.stringify(prompt.includes('Classify the following Boss message')
+        ? { type: 'BOSS_REPLY', questionId: 'firstReview' }
+        : { guard: readings.shift() }),
+    );
+    const live = disposeLater(inside.create());
+    await live.init(inside.session);
+    const insideAsked = await live.handleBossInput({ text: request, signal: signal() });
+    const insideEnd = await live.handleBossInput({ text: ANSWER, signal: signal() });
+    expect(insideEnd).toMatchObject({ outcome: 'terminal', terminal: { kind: 'success' } });
+    expect([played, readings]).toEqual([[], []]);
+    const readingsGiven = inside.judged.filter((prompt) => !prompt.includes('Classify the following Boss message'));
+
+    // Outside the host: every call defers, and each boundary is a new process.
+    const outside = openReview(async () => DEFERRED);
+    const guards = (reviewMachine as unknown as {
+      implementations: { guards: Record<'reviewerOutcome' | 'asksBoss', () => boolean> };
+    }).implementations.guards;
+    const evaluated = [vi.spyOn(guards, 'reviewerOutcome'), vi.spyOn(guards, 'asksBoss')];
+    onTestFinished(() => { for (const spy of evaluated) spy.mockRestore(); });
+    let { runtime, run } = await startDeferred(outside, request) as { runtime: PlaybookRuntime; run: PlaybookRunResult };
+    // external-steps-3: no guard is evaluated to describe a step.
+    for (const spy of evaluated) expect(spy).not.toHaveBeenCalled();
+
+    const stepIds: string[] = [];
+    let outsideAsked: PlaybookRunResult | undefined;
+    for (const [index, work] of WORK.entries()) {
+      // external-steps-2 / -3: the one pending step gives its worker what the
+      // player and its judge are given in-process.
+      const [step, ...others] = stepsOf(run);
+      expect(others).toEqual([]);
+      stepIds.push(step!.stepId);
+      expect(step!.prompt).toBe(inside.prompts[index]);
+      expect(step!.outcomes.map(({ outcome, meaning }) => [outcome, meaning])).toEqual(
+        [...readingsGiven[index]!.matchAll(/^- `(\w+)` — (.+)$/gmu)].map(([, outcome, meaning]) => [outcome, meaning]),
+      );
+      const declared = machineSteps(reviewMachine)
+        .find(({ stateId }) => stateId === step!.stateId)!
+        .input({ callerInput: 'x', evaluatedRevision: 'y' }).result as Record<string, string>;
+      expect(Object.fromEntries(step!.outcomes.map(({ outcome, meaning, fields }) => [
+        outcome,
+        [meaning, ...fields.map(({ name, guidance }) => `\`${name}: ${guidance}\`.`)].join(' Output shall include '),
+      ]))).toEqual(declared);
+
+      runtime = await takeUp(outside, runtime);
+      expect(runtime.describe!().pendingSteps).toEqual([step]);
+      carryOut(outside, work);
+      run = await submit(runtime, { stepId: step!.stepId, outcome: work.outcome, reply: work.reply });
+      expect(run.refusal).toBeUndefined();
+
+      if (work.outcome === 'needsBossReply') {
+        // external-steps-6: an identified answer goes on as the classified
+        // reply does, across a restore of the waiting question too.
+        outsideAsked = run;
+        runtime = await takeUp(outside, runtime);
+        const [question, ...more] = runtime.describe!().pendingQuestions;
+        expect([question!.question, more]).toEqual([QUESTION, []]);
+        run = await runtime.answerQuestion!({
+          questionId: question!.questionId,
+          answer: ANSWER,
+          signal: signal(),
+        });
+      }
+    }
+
+    // external-steps-5: the same settlements, states, saved records and
+    // accepted outcomes, with no judge, and the guards alone admitting.
+    expect(outsideAsked).toEqual(insideAsked);
+    expect(run).toEqual(insideEnd);
+    expect(run).toMatchObject({
+      outcome: 'terminal',
+      output: { verdict: 'clean', evaluatedRevision: git(outside.folder, 'rev-parse', 'HEAD'), reviewerOutput: 'No findings remain.' },
+    });
+    expect(evidence(outside)).toEqual(evidence(inside));
+    expect(evidence(outside).accepted).toHaveLength(WORK.length);
+    expect(outside.prompts).toHaveLength(WORK.length);
+    expect(outside.calls).not.toContain('callJudge');
+    for (const spy of evaluated) expect(spy).toHaveBeenCalled();
+    expect(new Set(stepIds).size).toBe(WORK.length);
+
+    // Each step's call starts once and finishes once, `ok` with its reply.
+    const started = outside.traces.filter(({ type }) => type === 'player.call.started');
+    const finished = outside.traces.filter(({ type }) => type === 'player.call.finished');
+    expect(finished.map(({ callId }) => callId)).toEqual(started.map(({ callId }) => callId));
+    expect(finished.map(({ payload }) => [payload.status, payload.finalText]))
+      .toEqual(WORK.map(({ reply }) => ['ok', reply]));
+  });
+
+  it('saves a submitted reply as an exchange that returned it does (external-steps-5)', async () => {
+    // recovery-1: the record holds the exact text, the fields its trimmed form.
+    const reply = '  No findings remain.\n';
+    const inside = openReview(
+      async () => ({ status: 'ok', finalText: reply }),
+      () => JSON.stringify({ guard: 'noFindings' }),
+    );
+    const live = disposeLater(inside.create());
+    await live.init(inside.session);
+    await live.handleBossInput({ text: 'Review the change.', signal: signal() });
+    const outside = openReview(async () => DEFERRED);
+    const { runtime, step } = await startDeferred(outside, 'Review the change.');
+    expect(await submit(runtime, { stepId: step.stepId, outcome: 'noFindings', reply }))
+      .toMatchObject({ outcome: 'terminal', output: { reviewerOutput: reply.trim() } });
+    const told = (h: Opened) => [
+      ...h.records.map(({ step: record }) => record.reply),
+      ...h.traces.filter(({ type }) => type === 'player.call.finished').map(({ payload }) => payload.finalText),
+    ];
+    expect(told(inside)).toContain(reply);
+    expect(told(outside)).toEqual(told(inside));
+  });
+
+  // external-steps-9: each case fails at its own check and at every later one
+  // too, so the first failing check is the one that refuses.
+  it.each<[PlaybookStepRefusal['code'], Partial<Submission>]>([
+    ['unknown-step', { stepId: randomUUID(), reply: ' ', outcome: 'maybe', fields: { extra: 1 } }],
+    ['blank-reply', { reply: ' \n\t', outcome: 'maybe', fields: { extra: 1 } }],
+    ['undeclared-outcome', { outcome: 'maybe', fields: { extra: 1 } }],
+    // What the reply fills is not stated beside it.
+    ['invalid-fields', { fields: { reviewerOutput: 'No findings.' } }],
+  ])('refuses a REVIEW submission as %s, changing nothing (external-steps-9)', async (code, wrong) => {
+    const h = openReview(async () => DEFERRED);
+    const { runtime, run, step } = await startDeferred(h, 'Review the change.');
+    const right = { stepId: step.stepId, outcome: 'noFindings', reply: 'No findings.' };
+    await expectRefusal(h, runtime, run, { ...right, ...wrong }, code);
+    expect(runtime.describe!().pendingSteps).toEqual([step]);
+
+    // The step is as it was: the right submission is accepted, once.
+    const end = await submit(runtime, right);
+    expect(end).toMatchObject({ outcome: 'terminal', output: { verdict: 'clean', reviewerOutput: 'No findings.' } });
+    await expectRefusal(h, runtime, end, right, 'unknown-step');
+    expect(h.judged).toEqual([]);
+  });
+
+  it('refuses a DEV outcome open only after a Boss reply, and accepts it after one (external-steps-9)', async () => {
+    const h = openArtifact(
+      'dev',
+      () => devRegistry.createRuntime({}) as unknown as PlaybookRuntime,
+      ['analyst'],
+      async () => DEFERRED,
+    );
+    const { runtime, run, step } = await startDeferred(h, 'Explain the retry rule.');
+    const done = { outcome: 'discussionComplete', reply: 'Nothing should follow.' };
+    // external-steps-3: described all the same, and refused when submitted.
+    expect(step.outcomes.map(({ outcome }) => outcome)).toContain('discussionComplete');
+    await expectRefusal(h, runtime, run, { stepId: step.stepId, ...done }, 'not-admitted');
+
+    expect(await submit(runtime, { stepId: step.stepId, outcome: 'needsBossReply', reply: 'Should work follow?' }))
+      .toMatchObject({ outcome: 'quiescent' });
+    const [next] = stepsOf(await runtime.answerQuestion!({
+      questionId: runtime.describe!().pendingQuestions[0]!.questionId,
+      answer: 'No.',
+      signal: signal(),
+    }));
+    expect(next!.outcomes).toEqual(step.outcomes);
+    expect(await submit(runtime, { stepId: next!.stepId, ...done }))
+      .toMatchObject({ outcome: 'terminal', terminal: { stateId: 'discussionComplete' } });
+    expect(h.judged).toEqual([]);
+  });
+
+  it('describes an outcome past its limit and refuses it there, the step staying pending (external-steps-9)', async () => {
+    const h = openFixture();
+    const { runtime, run, step } = await startDeferred(h, 'Do it.');
+    const again = { outcome: 'again', reply: 'One more pass.\n', fields: { files: ['a.ts'] } };
+    // external-steps-3: who states each field, and its authored guidance.
+    expect(step.outcomes[0]).toEqual({
+      outcome: 'again',
+      meaning: 'The work needs another pass.',
+      fields: [
+        { name: 'files', from: 'fields', guidance: '<files left>' },
+        { name: 'report', from: 'reply', guidance: '<verbatim final text>' },
+      ],
+    });
+    // The fields stated are exactly the ones the reply does not fill.
+    for (const fields of [undefined, { files: undefined }, { files: [Number.NaN] }, { files: [], report: 'x' }]) {
+      await expectRefusal(h, runtime, run, { stepId: step.stepId, ...again, fields } as unknown as Submission, 'invalid-fields');
+    }
+    // A value the guard does not take is the machine's refusal.
+    await expectRefusal(h, runtime, run, { stepId: step.stepId, ...again, fields: { files: 'a.ts' } }, 'not-admitted');
+
+    const second = await submit(runtime, { stepId: step.stepId, ...again });
+    const [next] = stepsOf(second);
+    expect(next!.stepId).not.toBe(step.stepId);
+    expect(next!.prompt).toContain('Left: ["a.ts"] One more pass.');
+    // The limit is reached: still described, no longer admitted.
+    expect(next!.outcomes).toEqual(step.outcomes);
+    await expectRefusal(h, runtime, second, { stepId: next!.stepId, ...again }, 'not-admitted');
+    await expectRefusal(h, runtime, second, { stepId: step.stepId, ...again }, 'unknown-step');
+    expect(runtime.describe!().pendingSteps).toEqual([next]);
+    expect(await submit(runtime, { stepId: next!.stepId, outcome: 'finished', reply: 'Done.' }))
+      .toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
+    expect(h.judged).toEqual([]);
+  });
+
+  it('refuses as guard-fault what a guard throws on, and accepts another outcome after it (external-steps-9)', async () => {
+    const h = openFixture();
+    const { runtime, run, step } = await startDeferred(h, 'Do it.');
+    const refusal = await expectRefusal(
+      h, runtime, run, { stepId: step.stepId, outcome: 'faulty', reply: 'Broken.' }, 'guard-fault',
+    );
+    expect(refusal.detail).toContain('the guard throws by design');
+    expect(await submit(runtime, { stepId: step.stepId, outcome: 'finished', reply: 'Done.' }))
+      .toMatchObject({ outcome: 'terminal' });
+  });
+
+  it('rejects when an accepted outcome leaves the state with nothing to go on (external-steps-9)', async () => {
+    const h = openFixture();
+    const { runtime, step } = await startDeferred(h, 'Do it.');
+    await expect(submit(runtime, { stepId: step.stepId, outcome: 'noted', reply: 'Noted.' }))
+      .rejects.toThrow(/state work accepted its outcome and stays active with no running invocation and no pending step/u);
+    expect(h.judged).toEqual([]);
+  });
+
+  // The state left with nothing to go on is named whichever submission
+  // releases the group that held its result; the boundary must not wait.
+  it.each<[string, readonly ('coder' | 'reviewer')[]]>([
+    ['before its sibling finishes', ['coder', 'reviewer']],
+    ['after its sibling finishes', ['reviewer', 'coder']],
+  ])('rejects naming the stranded member of a parallel group submitted %s (external-steps-9)', async (_when, order) => {
+    const h = openPair();
+    const runtime = disposeLater(h.create());
+    await runtime.init(h.session);
+    const steps = stepsOf(await runtime.handleBossInput({ text: 'Do it.', signal: signal() }));
+    expect(steps.map(({ stateId }) => stateId)).toEqual(['coderWork', 'reviewerWork']);
+    const submission = (role: string): Submission => ({
+      stepId: steps.find(({ roleId }) => roleId === role)!.stepId,
+      ...(role === 'coder' ? { outcome: 'noted', reply: 'Noted.' } : { outcome: 'finished', reply: 'Done.' }),
+    });
+    // The group holds the first result, so its sibling alone is pending.
+    expect(stepsOf(await submit(runtime, submission(order[0]!))))
+      .toEqual(steps.filter(({ roleId }) => roleId === order[1]));
+    await expect(submit(runtime, submission(order[1]!))).rejects.toThrow(STRANDED_CODER);
+    expect(h.judged).toEqual([]);
+  }, 5_000);
+
+  it('rejects naming a stranded region whose sibling is pending in a group of its own (external-steps-9)', async () => {
+    const h = openPair();
+    const runtime = disposeLater(h.create());
+    await runtime.init(h.session);
+    let run = await runtime.handleBossInput({ text: 'Do it.', signal: signal() });
+    for (const { stepId, roleId } of stepsOf(run)) {
+      run = await submit(runtime, { stepId, outcome: 'needsBossReply', reply: `What should ${roleId} do?` });
+    }
+    expect(run.outcome).toBe('quiescent');
+    for (const questionId of ['coderWork', 'reviewerWork']) {
+      run = await runtime.answerQuestion!({ questionId, answer: 'The first part.', signal: signal() });
+    }
+    expect(parsed(runtime).stepGroups!.map(({ members }) => members)).toEqual([['coderWork'], ['reviewerWork']]);
+    const [coder] = stepsOf(run);
+    await expect(submit(runtime, { stepId: coder!.stepId, outcome: 'noted', reply: 'Noted.' }))
+      .rejects.toThrow(STRANDED_CODER);
+    expect(h.judged).toEqual([]);
+  }, 5_000);
+
+  it('reports aborted and changes nothing for a signal already aborted (external-steps-5)', async () => {
+    const h = openReview(async () => DEFERRED);
+    const { runtime, step } = await startDeferred(h, 'Review the change.');
+    const before = JSON.stringify(runtime.exportSnapshot!());
+    const calls = [...h.calls];
+    const aborted = AbortSignal.abort(new Error('the host gave up'));
+    const right = { stepId: step.stepId, outcome: 'noFindings', reply: 'No findings.' };
+    const result = await runtime.submitStep!({ ...right, signal: aborted });
+    expect(result).toMatchObject({ outcome: 'aborted', state: { stateId: step.stateId } });
+    expect(result.refusal).toBeUndefined();
+    expect(JSON.stringify(runtime.exportSnapshot!())).toBe(before);
+    expect(h.calls).toEqual(calls);
+    expect(await submit(runtime, right)).toMatchObject({ outcome: 'terminal' });
+  });
+
+  // The abort lands while the accepted reply is being saved or its finish
+  // traced, and that port rejects with the signal's own reason.
+  it.each(['recordStep', 'emitTelemetry'] as const)(
+    'settles an acceptance aborted inside %s as an exchange that returned its reply does (external-steps-5)',
+    async (port) => {
+      const reason = new Error('the host gave up');
+      const reply = 'No findings.';
+      const aborting = (h: Opened) => {
+        const controller = new AbortController();
+        const ports = h.session.ports;
+        const abort = (): never => {
+          controller.abort(reason);
+          throw reason;
+        };
+        const session: PlaybookSession = {
+          ...h.session,
+          ports: {
+            ...ports,
+            recordStep: async (step, position) => {
+              if (port === 'recordStep' && step.reply !== undefined && step.result === undefined) abort();
+              await ports.recordStep!(step, position);
+            },
+            emitTelemetry: async (event) => {
+              if (port === 'emitTelemetry' &&
+                (event.payload as { type?: string }).type === 'player.call.finished') abort();
+              await ports.emitTelemetry(event);
+            },
+          },
+        };
+        return { opened: { ...h, session }, signal: controller.signal };
+      };
+
+      const inside = aborting(openReview(async () => ({ status: 'ok', finalText: reply })));
+      const live = disposeLater(inside.opened.create());
+      await live.init(inside.opened.session);
+      const insideEnd = await live.handleBossInput({ text: 'Review the change.', signal: inside.signal });
+
+      const outside = aborting(openReview(async () => DEFERRED));
+      const { runtime, step } = await startDeferred(outside.opened, 'Review the change.');
+      const end = await runtime.submitStep!({
+        stepId: step.stepId, outcome: 'noFindings', reply, signal: outside.signal,
+      });
+      expect(outside.signal.aborted).toBe(true);
+      expect(end.outcome).toBe('aborted');
+      expect(end).toEqual(insideEnd);
+      const settled = (h: Opened) => h.records
+        .flatMap(({ step: { kind, result } }) => kind === 'player' && result !== undefined ? [result] : []);
+      expect(settled(outside.opened)).toEqual([{ exchange: 'aborted' }]);
+      expect(settled(outside.opened)).toEqual(settled(inside.opened));
+      expect(outside.opened.judged).toEqual([]);
+    },
+  );
+});
+
+const meta = (stateId: string, description: string, role?: string) => ({
+  playbook: { stateId, description, ...(role === undefined ? {} : { role }) },
+});
+const accepts = (acceptedOutcome: string, target: string) => ({
+  type: 'playbook.acceptedOutcome',
+  params: { source: 'work', target, acceptedOutcome },
+});
+const states = (event: unknown, outcome: string): boolean =>
+  (event as { output: { guard: string } }).output.guard === outcome;
+
+/**
+ * One working step with an outcome admitted once, one whose guard throws, one
+ * that ends the run, and one whose transition enters no invocation.
+ */
+const passMachine = createMachine({
+  id: 'passes',
+  initial: 'ready',
+  context: { task: '', passes: 0, left: '', lastError: undefined as unknown },
+  states: {
+    ready: {
+      tags: ['playbook.parked'],
+      meta: meta('ready', 'Waiting'),
+      on: { START: { target: 'work', actions: assign({ task: ({ event }) => event.text }) } },
+    },
+    work: {
+      tags: ['playbook.busy'],
+      meta: meta('work', 'Do the work', 'coder'),
+      invoke: {
+        src: 'player',
+        input: ({ context }) => ({
+          stateId: 'work',
+          role: 'coder',
+          sourceItem: 'passes-1',
+          prompt: `Do the work: ${context.task} Left: ${context.left}`,
+          result: {
+            again: 'The work needs another pass. Output shall include `files: <files left>` and `report: <verbatim final text>`.',
+            faulty: 'The work is broken.',
+            noted: 'The work is noted.',
+            finished: 'The work is finished.',
+          },
+        }),
+        onDone: [
+          {
+            guard: ({ context, event }) => states(event, 'again') && context.passes < 1 &&
+              Array.isArray((event.output as { files: unknown }).files),
+            target: 'work',
+            reenter: true,
+            actions: [accepts('again', 'work'), assign({
+              passes: ({ context }) => context.passes + 1,
+              left: ({ event }) => {
+                const { files, report } = event.output as { files: string[]; report: string };
+                return `${JSON.stringify(files)} ${report}`;
+              },
+            })],
+          },
+          {
+            guard: ({ event }) => {
+              if (states(event, 'faulty')) throw new Error('the guard throws by design');
+              return false;
+            },
+            target: 'done',
+            actions: [accepts('faulty', 'done')],
+          },
+          { guard: ({ event }) => states(event, 'noted'), actions: [accepts('noted', 'work')] },
+          {
+            guard: ({ event }) => states(event, 'finished'),
+            target: 'done',
+            actions: [accepts('finished', 'done')],
+          },
+          { target: 'failed' },
+        ],
+        onError: { target: 'failed', actions: assign({ lastError: ({ event }) => event.error }) },
+      },
+    },
+    failed: {
+      tags: ['playbook.parked'],
+      meta: meta('failed', 'The work needs recovery'),
+      on: { START: 'work' },
+    },
+    done: { type: 'final', meta: meta('done', 'Finished') },
+  },
+}, { actions: { 'playbook.acceptedOutcome': () => undefined } });
+
+const createPasses = createXStatePlaybookRuntime(passMachine, {
+  label: 'PASSES',
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
+  snapshotOptions: () => ({}),
+  entryEvent: { type: 'START', textField: 'text' },
+  roleStates: { work: { role: 'coder', label: 'Do the work' } },
+  outcomeAuthority: {
+    governedPlayerStates: {
+      work: {
+        again: { fields: { files: 'semantic', report: 'presentation' } },
+        faulty: { fields: {} },
+        noted: { fields: {} },
+        finished: { fields: {} },
+      },
+    },
+  },
+});
+const openFixture = (): Opened =>
+  openArtifact('passes', () => createPasses({}), ['coder'], async () => DEFERRED);
+
+/** The control error of the parallel fixture's stranded Coder region. */
+const STRANDED_CODER = /state coderWork accepted its outcome and stays active with no running invocation and no pending step/u;
+
+interface PairContext {
+  pendingBossQuestions: Record<string, unknown>;
+  bossReplies: Record<string, string>;
+  lastError: unknown;
+}
+
+/** A region of the compiled parallel shape whose `noted` enters no invocation. */
+const pairRegion = (role: string) => {
+  const [work, wait, done] = [`${role}Work`, `${role}Wait`, `${role}Done`];
+  const accepted = (acceptedOutcome: string, target: string) => ({
+    type: 'playbook.acceptedOutcome',
+    params: { source: work, target, acceptedOutcome },
+  });
+  return {
+    initial: work,
+    states: {
+      [work]: {
+        tags: ['playbook.busy'],
+        meta: meta(work, `${role} works`, role),
+        invoke: {
+          src: 'player',
+          input: ({ context }: { context: PairContext }) => ({
+            stateId: work,
+            role,
+            sourceItem: 'pair-1',
+            prompt: 'Do your part.',
+            result: {
+              noted: 'The part is noted.',
+              finished: 'The part is finished.',
+              needsBossReply: 'The role asked Boss. Output shall include `question: <verbatim question>`.',
+            },
+            ...(context.bossReplies[work] === undefined
+              ? {}
+              : { pendingBossQuestion: context.pendingBossQuestions[work], bossReply: context.bossReplies[work] }),
+          }),
+          onDone: [
+            { guard: ({ event }: { event: unknown }) => states(event, 'noted'), actions: [accepted('noted', work)] },
+            {
+              guard: ({ event }: { event: unknown }) => states(event, 'finished'),
+              target: done,
+              actions: [accepted('finished', done)],
+            },
+            {
+              guard: ({ event }: { event: unknown }) => states(event, 'needsBossReply'),
+              target: wait,
+              actions: [accepted('needsBossReply', wait), {
+                type: 'ask',
+                params: ({ event }: { event: unknown }) => ({
+                  questionId: work,
+                  resumeStateId: work,
+                  sourceItem: 'pair-1',
+                  asker: { kind: 'role', roleId: role },
+                  question: (event as { output: { question: string } }).output.question,
+                }),
+              }],
+            },
+          ],
+          onError: { target: '#failed', actions: 'fail' },
+        },
+      },
+      [wait]: {
+        tags: ['playbook.parked'],
+        meta: meta(wait, `${role} waits for Boss`),
+        on: {
+          BOSS_REPLY: {
+            guard: ({ event }: { event: unknown }) => (event as { questionId: string }).questionId === work,
+            target: work,
+            actions: 'answer',
+          },
+        },
+      },
+      [done]: { type: 'final' as const, meta: meta(done, `${role} finished`) },
+    },
+  };
+};
+
+const createPair = createXStatePlaybookRuntime(createMachine({
+  id: 'pair',
+  initial: 'ready',
+  context: { pendingBossQuestions: {}, bossReplies: {}, lastError: undefined } as PairContext,
+  states: {
+    ready: { tags: ['playbook.parked'], meta: meta('ready', 'Waiting'), on: { START: 'parts' } },
+    parts: {
+      type: 'parallel',
+      meta: meta('parts', 'Both roles work'),
+      states: { coder: pairRegion('coder'), reviewer: pairRegion('reviewer') },
+      onDone: 'done',
+    },
+    failed: { id: 'failed', tags: ['playbook.parked'], meta: meta('failed', 'The work needs recovery') },
+    done: { type: 'final', meta: meta('done', 'Finished') },
+  },
+} as never, {
+  actions: {
+    'playbook.acceptedOutcome': () => undefined,
+    ask: assign(({ context }, question) => {
+      const asked = question as unknown as { questionId: string };
+      return {
+        pendingBossQuestions: {
+          ...(context as PairContext).pendingBossQuestions,
+          [asked.questionId]: asked,
+        },
+      };
+    }),
+    answer: assign(({ context, event }) => {
+      const { questionId, answer } = event as unknown as { questionId: string; answer: string };
+      return { bossReplies: { ...(context as PairContext).bossReplies, [questionId]: answer } };
+    }),
+    fail: assign(({ event }) => ({ lastError: (event as unknown as { error: unknown }).error })),
+  },
+} as never), {
+  label: 'PAIR',
+  compat: { artifactSchema: 4, runtimeAbi: RUNTIME_ABI },
+  snapshotOptions: () => ({}),
+  entryEvent: { type: 'START', textField: 'text' },
+  resumableStateIds: new Set(['coderWork', 'reviewerWork']),
+  roleStates: {
+    coderWork: { role: 'coder', label: 'coder works' },
+    reviewerWork: { role: 'reviewer', label: 'reviewer works' },
+  },
+  outcomeAuthority: {
+    governedPlayerStates: Object.fromEntries(['coderWork', 'reviewerWork'].map((stateId) => [stateId, {
+      noted: { fields: {} },
+      finished: { fields: {} },
+      needsBossReply: { fields: { question: 'presentation' } },
+    }])),
+  },
+});
+const openPair = (): Opened =>
+  openArtifact('pair', () => createPair({}), ['coder', 'reviewer'], async () => DEFERRED);

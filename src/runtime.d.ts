@@ -161,7 +161,7 @@ export type PlaybookCallStart = {
     state: 'suspended';
     childSessionId: string;
 };
-export type PlaybookRunResult = {
+export type PlaybookRunResult = ({
     outcome: 'quiescent' | 'no-action';
     state: PlaybookState;
 } | {
@@ -182,7 +182,19 @@ export type PlaybookRunResult = {
     outcome: 'step';
     state: PlaybookState;
     steps: readonly PlaybookPendingStep[];
+}) & {
+    refusal?: PlaybookStepRefusal;
 };
+/**
+ * Why a submission, an answer or Boss text changed nothing (DR-129 §3): the
+ * result beside it is what the unchanged machine settles as.
+ */
+export interface PlaybookStepRefusal {
+    readonly code: 'unknown-step' | 'blank-reply' | 'undeclared-outcome' | 'invalid-fields' | 'not-admitted' | 'guard-fault' | 'blank-answer' | 'unknown-question' | 'steps-pending';
+    readonly detail: string;
+    /** The pending step a refused submission named. */
+    readonly stepId?: string;
+}
 /** One field of a pending step's outcome and where its value comes from (DR-129 §2). */
 export interface PlaybookPendingStepField {
     readonly name: string;
@@ -475,6 +487,23 @@ export interface PlaybookRuntime {
     resumePlaybookCall(input: {
         callId: string;
         result: PlaybookCallResult;
+        signal: AbortSignal;
+    }): Promise<PlaybookRunResult>;
+    /**
+     * DR-129 §3: deliver the outcome of a pending step done outside the host.
+     * The machine's guards admit it or the result carries a `refusal`.
+     */
+    submitStep?(input: {
+        stepId: string;
+        outcome: string;
+        reply: string;
+        fields?: Record<string, JsonValue>;
+        signal: AbortSignal;
+    }): Promise<PlaybookRunResult>;
+    /** DR-129 §5: answer an identified pending Boss question without a judge. */
+    answerQuestion?(input: {
+        questionId: string;
+        answer: string;
         signal: AbortSignal;
     }): Promise<PlaybookRunResult>;
     dispose(): Promise<void>;

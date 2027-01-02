@@ -94,6 +94,7 @@ import type {
   PlaybookFailureCause,
   PlaybookPendingCall,
   PlaybookPendingStepEntry,
+  PlaybookStepRefusal,
   PlaybookPendingStepOutcome,
   PlaybookStepRecord,
   PlaybookPorts,
@@ -2004,7 +2005,13 @@ export function createPlayerBridge(
       } catch (error) {
         // A step held pending ends with its invocation, whose signal alone it
         // follows (external-steps-1).
-        const aborted = isAbortFailure(error, activeSignal) || isAbortFailure(error, signal);
+        // external-steps-5: a held exchange ends under the boundary that
+        // submitted it, which is the one active now.
+        const current = getActiveSignal?.();
+        const aborted =
+          isAbortFailure(error, activeSignal) ||
+          isAbortFailure(error, signal) ||
+          (current !== undefined && isAbortFailure(error, current));
         await settleBeforeStop(aborted ? 'aborted' : 'failed');
         throw error;
       }
@@ -2530,6 +2537,16 @@ interface PendingStepState {
   call?: OpenPlayerCall;
   /** Finishes the step's trace; known once its invocation holds it. */
   finish?: (outcome: Record<string, unknown>) => Promise<void>;
+  /** The invocation's input, whose guards admit a submission. */
+  input?: PlaybookPlayerInput;
+  /** Ends the hold with an accepted submission (external-steps-5). */
+  submit?: (accepted: AcceptedStep) => void;
+}
+
+/** external-steps-5: a submission the invocation's guards admitted. */
+interface AcceptedStep {
+  readonly reply: string;
+  readonly output: PlaybookActorOutput;
 }
 
 function malformedParallelState(
@@ -4678,6 +4695,9 @@ export function createXStatePlaybookRuntime<TOptions>(
     // external-steps-1: the steps held pending, by working state, in the
     // order deferred, and the waits a change in them wakes.
     const pendingSteps = new Map<string, PendingStepState>();
+    // external-steps-5: the admitted output of each accepted submission, by
+    // the `ok` result its exchange ends with.
+    const submittedOutputs = new WeakMap<PlayerResult, PlaybookActorOutput>();
     const pendingStepListeners = new Set<() => void>();
     function notifyPendingSteps(): void {
       for (const listener of [...pendingStepListeners]) listener();
@@ -4687,7 +4707,9 @@ export function createXStatePlaybookRuntime<TOptions>(
      * has ended with a result its group still holds, at least one pending.
      */
     function pendingStepsAccount(snapshot: unknown): boolean {
-      if (pendingSteps.size === 0) return false;
+      return pendingSteps.size > 0 && onlyHeldInvocations(snapshot);
+    }
+    function onlyHeldInvocations(snapshot: unknown): boolean {
       const children = (snapshot as {
         children?: Record<string, { getSnapshot(): { status?: string; input?: unknown } } | undefined>;
       }).children ?? {};
@@ -5791,29 +5813,38 @@ export function createXStatePlaybookRuntime<TOptions>(
      * state. The step ends here only with its invocation — the machine leaving
      * the state or the runtime's disposal — which drops it and finishes its
      * trace `aborted`; a step the runtime already took off its record, at
-     * disposal or a failed restore, ends silently.
+     * disposal or a failed restore, ends silently. external-steps-5: an
+     * accepted submission ends the hold with the step's reply and output.
      */
     async function holdPendingStep(
       step: PendingStepState,
+      input: PlaybookPlayerInput,
       stepSignal: AbortSignal,
       finish: NonNullable<PendingStepState['finish']>,
-    ): Promise<never> {
+    ): Promise<AcceptedStep> {
       const { stateId } = step.entry.step;
       step.restored = false;
       step.finish = finish;
+      step.input = input;
       notifyPendingSteps();
-      const dropped = await new Promise<boolean>((resolve) => {
+      let dropped = false;
+      const accepted = await new Promise<AcceptedStep | undefined>((resolve) => {
         const drop = (): void => {
-          const held = pendingSteps.get(stateId) === step;
-          if (held) {
+          dropped = pendingSteps.get(stateId) === step;
+          if (dropped) {
             pendingSteps.delete(stateId);
             notifyPendingSteps();
           }
-          resolve(held);
+          resolve(undefined);
+        };
+        step.submit = (submission) => {
+          stepSignal.removeEventListener('abort', drop);
+          resolve(submission);
         };
         if (stepSignal.aborted) drop();
         else stepSignal.addEventListener('abort', drop, { once: true });
       });
+      if (accepted !== undefined) return accepted;
       if (dropped) {
         try {
           await finish({ status: 'aborted', error: normalizeError(stepSignal.reason) });
@@ -5999,25 +6030,24 @@ export function createXStatePlaybookRuntime<TOptions>(
         // alone, so its finish is classified against that signal and the
         // boundary active when it ends.
         const stepSignal = exchange.stepSignal ?? signal;
-        const hold = (step: PendingStepState): Promise<never> =>
-          holdPendingStep(step, stepSignal, (outcome) =>
-            finish(
-              outcome,
-              parallelProfile === undefined
-                ? undefined
-                : abortReasonClassifier(stepSignal, activeAborts),
-            ));
+        const finishHeld = (outcome: Record<string, unknown>): Promise<void> =>
+          finish(
+            outcome,
+            parallelProfile === undefined
+              ? undefined
+              : abortReasonClassifier(stepSignal, activeAborts),
+          );
+        // external-steps-5: an accepted submission is the exchange's `ok`
+        // result without a token, its output already admitted.
+        const hold = async (step: PendingStepState): Promise<PlayerResult> => {
+          const accepted = await holdPendingStep(step, input, stepSignal, finishHeld);
+          const submitted: PlayerResult = { status: 'ok', finalText: accepted.reply };
+          submittedOutputs.set(submitted, accepted.output);
+          return submitted;
+        };
         const playerKey = continuationKey(roleId, playerId);
-        if (restored !== undefined) {
-          // The step holds its player, as it did when it was deferred.
-          activePlayerKeys.add(playerKey);
-          try {
-            return await hold(restored);
-          } finally {
-            activePlayerKeys.delete(playerKey);
-          }
-        }
-        if (activePlayerKeys.has(playerKey)) {
+        // The step holds its player, as it did when it was deferred.
+        if (restored === undefined && activePlayerKeys.has(playerKey)) {
           const error = new Error(
             `simultaneous calls to player key ${playerKey} are not allowed`,
           );
@@ -6029,105 +6059,116 @@ export function createXStatePlaybookRuntime<TOptions>(
         try {
           // playbook-runtime-104: Boss's words are saved with the start of
           // the exchange that carries them, and withdrawn where that fails.
-          const exchangesBefore = bossExchanges;
-          if (bossWords !== undefined) {
-            bossExchanges = Object.freeze([
-              ...bossExchanges,
-              Object.freeze({ reply: bossWords }),
-            ]);
-          }
-          try {
-            await startExchange(input, call, exchange.allowance);
-          } catch (error) {
-            bossExchanges = exchangesBefore;
-            if (!isAbortFailure(error, signal)) controlPlaneFailure ??= { error };
-            throw error;
-          }
-          signal.throwIfAborted();
-          await announce();
-
           let result: PlayerResult;
-          try {
-            // An abort may land while the awaited started emission drains
-            // (e.g. fired from the trace sink itself); the host call must
-            // never start after abort, so settle the already-started pair
-            // as `aborted` through the catch below.
-            signal.throwIfAborted();
-            const rawResult: unknown = await requireHostPorts().callPlayer(
-              roleId,
-              prompt,
-              signal,
-              {
-                resume,
-                ...(resume === false && call.started > 1
-                  ? { continuedCall: true as const } : {}),
-              },
-            );
-            // A host promise is not required to honor cancellation. Do not
-            // let a late result mutate continuity or publish a successful
-            // finish.
-            signal.throwIfAborted();
-            result = validatePlayerResult(rawResult);
-          } catch (rejection) {
-            const error = failureFor(rejection);
-            const aborted = isAbortFailure(error, signal);
-            if (!aborted) controlPlaneFailure ??= { error };
-            try {
-              await finish({
-                status: aborted ? 'aborted' : 'error',
-                error: normalizeError(error),
-              });
-            } catch {
-              // The original rejection remains authoritative.
+          if (restored !== undefined) {
+            result = await hold(restored);
+          } else {
+            const exchangesBefore = bossExchanges;
+            if (bossWords !== undefined) {
+              bossExchanges = Object.freeze([
+                ...bossExchanges,
+                Object.freeze({ reply: bossWords }),
+              ]);
             }
-            // A thrown port call carries no authoritative result, so the
-            // prior token remains available for a later explicit resume.
-            throw decidePlayerCallFailure(error, roleId, playerId, signal);
-          }
+            try {
+              await startExchange(input, call, exchange.allowance);
+            } catch (error) {
+              bossExchanges = exchangesBefore;
+              if (!isAbortFailure(error, signal)) controlPlaneFailure ??= { error };
+              throw error;
+            }
+            signal.throwIfAborted();
+            await announce();
 
-          // external-steps-1: a deferred exchange is held open: nothing is
-          // read, judged or followed up, and its start trace stays unpaired.
-          if (result.status === 'deferred') {
-            const record = exchangeSteps.get(call);
-            const step: PendingStepState = {
-              entry: deepFreeze({
-                step: {
-                  stepId: randomUUID(),
-                  stateId,
-                  roleId,
-                  prompt: completePrompt,
-                  outcomes: describeStepOutcomes(
-                    input,
-                    outcomeAuthority?.governedPlayerStates[stateId],
-                    extractFields,
-                  ),
+            try {
+              // An abort may land while the awaited started emission drains
+              // (e.g. fired from the trace sink itself); the host call must
+              // never start after abort, so settle the already-started pair
+              // as `aborted` through the catch below.
+              signal.throwIfAborted();
+              const rawResult: unknown = await requireHostPorts().callPlayer(
+                roleId,
+                prompt,
+                signal,
+                {
+                  resume,
+                  ...(resume === false && call.started > 1
+                    ? { continuedCall: true as const } : {}),
                 },
-                call: { operationId: call.id, exchanges: call.started },
-                ...(record?.exchange === undefined
-                  ? {}
-                  : { stepRecord: { id: record.id, allowance: record.exchange.allowance } }),
-                trace: { callId, ...(turnId === undefined ? {} : { turnId }) },
-              }),
-              restored: false,
-              call,
-            };
-            pendingSteps.set(stateId, step);
-            return await hold(step);
+              );
+              // A host promise is not required to honor cancellation. Do not
+              // let a late result mutate continuity or publish a successful
+              // finish.
+              signal.throwIfAborted();
+              result = validatePlayerResult(rawResult);
+            } catch (rejection) {
+              const error = failureFor(rejection);
+              const aborted = isAbortFailure(error, signal);
+              if (!aborted) controlPlaneFailure ??= { error };
+              try {
+                await finish({
+                  status: aborted ? 'aborted' : 'error',
+                  error: normalizeError(error),
+                });
+              } catch {
+                // The original rejection remains authoritative.
+              }
+              // A thrown port call carries no authoritative result, so the
+              // prior token remains available for a later explicit resume.
+              throw decidePlayerCallFailure(error, roleId, playerId, signal);
+            }
+
+            // external-steps-1: a deferred exchange is held open: nothing is
+            // read, judged or followed up, and its start trace stays unpaired.
+            if (result.status === 'deferred') {
+              const record = exchangeSteps.get(call);
+              const step: PendingStepState = {
+                entry: deepFreeze({
+                  step: {
+                    stepId: randomUUID(),
+                    stateId,
+                    roleId,
+                    prompt: completePrompt,
+                    outcomes: describeStepOutcomes(
+                      input,
+                      outcomeAuthority?.governedPlayerStates[stateId],
+                      extractFields,
+                    ),
+                  },
+                  call: { operationId: call.id, exchanges: call.started },
+                  ...(record?.exchange === undefined
+                    ? {}
+                    : { stepRecord: { id: record.id, allowance: record.exchange.allowance } }),
+                  trace: { callId, ...(turnId === undefined ? {} : { turnId }) },
+                }),
+                restored: false,
+                call,
+              };
+              pendingSteps.set(stateId, step);
+              result = await hold(step);
+            }
           }
+          const held = submittedOutputs.has(result);
+          const finishExchange = held ? finishHeld : finish;
+          // A held exchange ends under the boundary that submitted it, whose
+          // abort is the one a failure here may be.
+          const abortedHere = (error: unknown): boolean =>
+            isAbortFailure(error, signal) ||
+            (held && activeAborts?.isAbortReason(error) === true);
 
           try {
             updatePlayerResume(roleId, playerId, result);
           } catch (error) {
-            if (!isAbortFailure(error, signal)) controlPlaneFailure ??= { error };
+            if (!abortedHere(error)) controlPlaneFailure ??= { error };
             try {
-              await finish({ status: 'error', error: normalizeError(error) });
+              await finishExchange({ status: 'error', error: normalizeError(error) });
             } catch {
               // The continuation-store failure remains authoritative.
             }
             throw error;
           }
 
-          await finish({
+          await finishExchange({
             status: result.status,
             ...(result.finalText !== undefined ? { finalText: result.finalText } : {}),
             ...(result.error !== undefined ? { error: normalizeError(result.error) } : {}),
@@ -6157,7 +6198,7 @@ export function createXStatePlaybookRuntime<TOptions>(
             try {
               await saveReply(stateId, call, result);
             } catch (error) {
-              if (!isAbortFailure(error, signal)) controlPlaneFailure ??= { error };
+              if (!abortedHere(error)) controlPlaneFailure ??= { error };
               throw error;
             }
           }
@@ -6168,6 +6209,14 @@ export function createXStatePlaybookRuntime<TOptions>(
       },
 
       judgeReply(input, call, result, signal) {
+        // external-steps-5: a submitted outcome is delivered with no judge.
+        const submitted = submittedOutputs.get(result);
+        if (submitted !== undefined) {
+          return Promise.resolve({
+            status: 'resolved',
+            output: submitted,
+          } as PlaybookSemanticReconciliation);
+        }
         return judgePlayerReply(
           input,
           result.finalText!,
@@ -8427,6 +8476,356 @@ export function createXStatePlaybookRuntime<TOptions>(
         : undefined;
     }
 
+    /**
+     * One Boss turn: the text mapped to an FSM event, or `answer` as the
+     * identified reply it already is (external-steps-6), sent and settled.
+     */
+    async function runBossTurn(
+      text: string,
+      signal: AbortSignal,
+      onAccepted?: () => void,
+      answer?: EventObject,
+    ): Promise<PlaybookRunResult> {
+      if (!actor) throw new Error('playbook runtime has no actor');
+      const turnId = ++turnSequence;
+      activeTurnId = turnId;
+      activeSignal = signal;
+      activeAborts = abortReasonClassifier(signal);
+      activeAbortEmission = undefined;
+      controlPlaneFailure = undefined;
+      // call-continuation-12: Boss's input opens a turn for the held call.
+      openCallTurn();
+      let result: PlaybookRunResult | undefined;
+      let operationFailure: LatchedFailure | undefined;
+      // The boundary sentinel releases on every exit: a settlement defect
+      // past the drain — a snapshot normalization throw inside
+      // `runResultFor` included — must never wedge every later public
+      // boundary and `dispose` itself behind "another runtime turn is
+      // active". Mirrors the apply boundary's finally.
+      try {
+        try {
+          await emitTrace('boss.input.received', { text }, { turnId });
+          // Record the attempted input, then refuse a boundary that entered
+          // aborted before deterministic mapping or the classifier can
+          // perform host-visible work (DR-036 §5).
+          signal.throwIfAborted();
+          // 1. Map the Boss text to an FSM event: deterministic exact entry
+          //    where applicable (slc/link.md §Boss-event mapping), judge
+          //    classification otherwise.
+          let event: EventObject | undefined;
+          let classifiedSnapshot: unknown;
+          let pendingQuestions: readonly PlaybookPendingBossQuestionContext[] = [];
+          // call-continuation-11: the call parked open the text was
+          // classified against, if any.
+          let parkedCall:
+            | NonNullable<PlaybookRuntimeSnapshot['recoveryCheckpoint']>
+            | undefined;
+          const trimmed = text.trim();
+          if (trimmed !== '') {
+            const snapshot = actor.getSnapshot();
+            classifiedSnapshot = snapshot;
+            const terminal = snapshot.status === 'done';
+            const stateId = normalizePlaybookSnapshot(snapshot).stateId;
+            const snapshotContext = ((snapshot as { context?: unknown })
+              .context ?? {}) as Record<string, unknown>;
+            pendingQuestions = pendingBossQuestionsFor(
+              normalizePlaybookSnapshot(snapshot),
+              snapshotContext,
+            );
+            // PBRT-1 / slc/link.md §Boss-event mapping: the idle entry, the
+            // recoverable failure state, and the reconstructed terminal all
+            // accept exactly one ordinary textual entry event, so delivered
+            // text enters deterministically — no judge call to spend and no
+            // classifier whim to settle a restart as no action. Every other
+            // parked state — a reply wait or an authored mid-workflow
+            // checkpoint — classifies under its own Boss-event contracts.
+            if (answer !== undefined) {
+              // external-steps-6: an identified answer is the reply itself.
+              event = answer;
+            } else if (
+              stateId === 'failed' &&
+              !terminal &&
+              (parkedCall = parkedOpenCall()) !== undefined
+            ) {
+              // playbook-runtime-2 / -7: a call parked open takes no
+              // deterministic entry. The judge chooses among its
+              // continuation, a fresh directive, and no action.
+              event = await derivedClassifyBossText(
+                text,
+                runtimePorts!,
+                signal,
+                snapshot,
+                boundary,
+                undefined,
+                stateDescriptions.get(parkedCall.stateId)!,
+              );
+            } else if (
+              spec.entryEvent !== undefined &&
+              (stateId === 'ready' || stateId === 'failed' || terminal)
+            ) {
+              event = {
+                type: spec.entryEvent.type,
+                [spec.entryEvent.textField]: text,
+              };
+            } else {
+              // Classify a finished run against its fresh entry context,
+              // without starting/replacing an actor or running the returned
+              // executable actions. Pure context/assign initialization is
+              // evaluated under the supported FSM contract.
+              // Detach the input so pure initialization cannot mutate the
+              // current actor or the host's bound input through an alias.
+              const input = terminal
+                ? machineInput(boundOptions, requireSession())
+                : undefined;
+              const classificationSnapshot = terminal
+                ? initialTransition(
+                    machine,
+                    input === undefined
+                      ? undefined
+                      : snapshotJsonValue(input, 'initial classification input'),
+                  )[0]
+                : snapshot;
+              event = spec.classifyBossText !== undefined
+                ? await spec.classifyBossText(
+                    text,
+                    runtimePorts!,
+                    signal,
+                    classificationSnapshot,
+                    boundary,
+                    boundOptions,
+                  )
+                : await derivedClassifyBossText(
+                    text,
+                    runtimePorts!,
+                    signal,
+                    classificationSnapshot,
+                    boundary,
+                    terminal ? initialEntryEventTypes : undefined,
+                  );
+              if (
+                terminal &&
+                event !== undefined &&
+                (!initialEntryEventTypes.has(event.type) ||
+                  (spec.classifyBossText !== undefined &&
+                    !snapshotCan(classificationSnapshot, event)))
+              ) {
+                await runtimePorts!.emitStatus(
+                  'Classifier selected an invalid initial entry event',
+                );
+                event = undefined;
+              }
+            }
+            signal.throwIfAborted();
+          }
+          // DR-114 §7: a reply that answers no pending question exactly
+          // changes nothing and leaves the question standing.
+          const answered =
+            event?.type === 'BOSS_REPLY'
+              ? answeredQuestion(classifiedSnapshot, event, pendingQuestions)
+              : undefined;
+          if (event?.type === 'BOSS_REPLY' && pendingQuestions.length > 0 && answered === undefined) {
+            event = undefined;
+          }
+          if (event?.type === CALL_CONTINUATION_TYPE) {
+            // call-continuation-11: Boss's words go to the player of the
+            // call parked open, unchanged, as its next exchange — by the
+            // continuation the call advertises, the applied retry's path.
+            const checkpoint = parkedCall!;
+            let accepted = false;
+            await retryFromCheckpoint(
+              checkpoint,
+              callContinuationFor(checkpoint, undefined, false, text),
+              () => {
+                accepted = true;
+                onAccepted?.();
+              },
+            );
+            throwControlPlaneFailure();
+            // playbook-runtime-34: words no exchange carried are refused
+            // input.
+            const outcome = settledOutcome(signal);
+            result = runResultFor(
+              outcome === 'failed' && !accepted ? 'no-action' : outcome,
+            );
+          } else if (event === undefined) {
+            // Empty input, no-action classifier output, or invalid
+            // classifier output — nothing to send.
+            result = runResultFor('no-action');
+          } else {
+            if (parkedCall !== undefined) {
+              // call-continuation-14: a fresh
+              // directive past a call parked open ends the call.
+              const { call: _call, ...ended } = withoutReply(parkedCall);
+              recoveryCheckpoint = ended;
+              heldCall = undefined;
+            }
+            // 2. Optional Captain-pane classification line: the bare FSM
+            //    event type, emitted before the FSM advances.
+            const statusLine = classificationStatus(event);
+            if (statusLine !== undefined) {
+              await runtimePorts!.emitStatus(statusLine);
+            }
+            signal.throwIfAborted();
+            // 3. A final actor cannot accept new events; reconstruct only
+            //    after classification produced a real event.
+            if (actor.getSnapshot().status === 'done') {
+              stopActor();
+              actor = buildActor();
+              // The replacement actor's snapshots are real state entries.
+              suppressInspectionEmissions = false;
+              actor.start();
+              // DR-090 §1: a finished run's exchanges end with it.
+              bossExchanges = [];
+            }
+            beginRunIfEntry(event);
+            recordBossExchange(event, pendingQuestions);
+            onAccepted?.();
+            answeredQuestionStateId = answered?.resumeStateId;
+            try {
+              if (event.type === spec.entryEvent?.type || initialEntryEventTypes.has(event.type)) {
+                admittedEntry = event;
+              }
+              try {
+                actor.send(event);
+              } finally {
+                admittedEntry = undefined;
+              }
+              await waitForPlaybookQuiescence(actor, quiescenceObservers());
+            } finally {
+              answeredQuestionStateId = undefined;
+            }
+            throwControlPlaneFailure();
+            result = runResultFor(settledOutcome(signal));
+          }
+        } catch (error) {
+          operationFailure = { error };
+        }
+
+        let drainFailure: LatchedFailure | undefined;
+        try {
+          await drainEmissions();
+        } catch (error) {
+          drainFailure = { error };
+        }
+        const latchedControlFailure = controlPlaneFailure;
+        // A drain rejection that is the exact abort reason evidences the
+        // cancellation, not a control-plane failure (slc/link.md §Abort).
+        const drainAbort =
+          drainFailure !== undefined && isAbortFailure(drainFailure.error, signal);
+        const effectiveDrainFailure = drainAbort ? undefined : drainFailure;
+        const primaryFailure =
+          latchedControlFailure ?? effectiveDrainFailure ?? operationFailure;
+        const abortError =
+          latchedControlFailure === undefined &&
+          effectiveDrainFailure === undefined &&
+          ((operationFailure !== undefined &&
+            isAbortFailure(operationFailure.error, signal)) ||
+            (drainAbort && operationFailure === undefined));
+        const settlementResult =
+          primaryFailure === undefined
+            ? (result ?? runResultFor('no-action'))
+            : runResultFor(
+                abortError ? 'aborted' : 'failed',
+                primaryFailure,
+              );
+
+        let settlementEmissionFailure: LatchedFailure | undefined;
+        try {
+          await emitTrace(
+            'boss.input.settled',
+            settlementTracePayload(settlementResult),
+            { turnId },
+          );
+        } catch (error) {
+          settlementEmissionFailure = { error };
+        }
+        try {
+          await drainEmissions();
+        } catch (error) {
+          settlementEmissionFailure ??= { error };
+        }
+        if (
+          settlementEmissionFailure !== undefined &&
+          isAbortFailure(settlementEmissionFailure.error, signal)
+        ) {
+          settlementEmissionFailure = undefined;
+        }
+        const failure =
+          controlPlaneFailure ??
+          latchedControlFailure ??
+          effectiveDrainFailure ??
+          (abortError
+            ? (settlementEmissionFailure ?? operationFailure)
+            : (operationFailure ?? settlementEmissionFailure));
+
+        if (
+          failure !== undefined &&
+          !(abortError && settlementEmissionFailure === undefined)
+        ) {
+          throw rejectionValueOf(failure.error);
+        }
+        return settlementResult;
+      } finally {
+        activeSignal = undefined;
+        activeAborts = undefined;
+        activeAbortEmission = undefined;
+        activeTurnId = undefined;
+        controlPlaneFailure = undefined;
+      }
+    }
+
+    /** The guards every public turn boundary opens with. */
+    function assertBoundaryOpen(name: string): void {
+      if (!actor || !savedPorts) {
+        throw new Error(
+          `createPlaybookRuntime.${name}: init must be called first`,
+        );
+      }
+      if (disposed || disposalPromise !== undefined) {
+        throw new Error(
+          `createPlaybookRuntime.${name}: runtime is disposing or disposed`,
+        );
+      }
+      if (activeSignal !== undefined) {
+        throw new Error(
+          `createPlaybookRuntime.${name}: another runtime turn is active`,
+        );
+      }
+    }
+
+    /** external-steps-5 to -7: the unchanged machine's result and why. */
+    function refusedResult(
+      signal: AbortSignal,
+      refusal: PlaybookStepRefusal,
+    ): PlaybookRunResult {
+      return { ...runResultFor(settledOutcome(signal)), refusal };
+    }
+
+    /**
+     * external-steps-5: the working state an accepted result left active
+     * with no running invocation and no pending step, which nothing can
+     * take further. Read only once no invocation is running, since a
+     * running one may yet move the machine.
+     */
+    function strandedState(snapshot: unknown): string | undefined {
+      if (
+        !isMachineSnapshot(snapshot) ||
+        snapshot.status !== 'active' ||
+        !onlyHeldInvocations(snapshot)
+      ) {
+        return undefined;
+      }
+      const node = getStateNodes(snapshot.machine.root, snapshot.value).find(
+        (candidate) =>
+          candidate.tags.includes('playbook.busy') &&
+          candidate.invoke.some(({ src }) => src === 'player') &&
+          candidate.invoke.every(
+            ({ id }) => snapshot.children[id]?.getSnapshot().status !== 'active',
+          ),
+      );
+      return node === undefined ? undefined : playbookStateIdOf(node.config);
+    }
+
     const runtime = {
       ...(retainedGenerationMetadata === undefined
         ? {}
@@ -8936,303 +9335,20 @@ export function createXStatePlaybookRuntime<TOptions>(
         signal: AbortSignal;
         onAccepted?: () => void;
       }): Promise<PlaybookRunResult> {
-        if (!actor || !savedPorts) {
-          throw new Error(
-            'createPlaybookRuntime.handleBossInput: init must be called first',
-          );
+        assertBoundaryOpen('handleBossInput');
+        // external-steps-7: while a step is pending Boss's text classifies
+        // nothing and changes nothing.
+        if (text.trim() !== '' && pendingSteps.size > 0) {
+          return {
+            ...runResultFor('step'),
+            refusal: {
+              code: 'steps-pending',
+              detail:
+                'a step is pending: submit its outcome with submitStep, or answer an identified question with answerQuestion',
+            },
+          };
         }
-        if (disposed || disposalPromise !== undefined) {
-          throw new Error(
-            'createPlaybookRuntime.handleBossInput: runtime is disposing or disposed',
-          );
-        }
-        if (activeSignal !== undefined) {
-          throw new Error(
-            'createPlaybookRuntime.handleBossInput: another runtime turn is active',
-          );
-        }
-        const turnId = ++turnSequence;
-        activeTurnId = turnId;
-        activeSignal = signal;
-        activeAborts = abortReasonClassifier(signal);
-        activeAbortEmission = undefined;
-        controlPlaneFailure = undefined;
-        // call-continuation-12: Boss's input opens a turn for the held call.
-        openCallTurn();
-        let result: PlaybookRunResult | undefined;
-        let operationFailure: LatchedFailure | undefined;
-        // The boundary sentinel releases on every exit: a settlement defect
-        // past the drain — a snapshot normalization throw inside
-        // `runResultFor` included — must never wedge every later public
-        // boundary and `dispose` itself behind "another runtime turn is
-        // active". Mirrors the apply boundary's finally.
-        try {
-          try {
-            await emitTrace('boss.input.received', { text }, { turnId });
-            // Record the attempted input, then refuse a boundary that entered
-            // aborted before deterministic mapping or the classifier can
-            // perform host-visible work (DR-036 §5).
-            signal.throwIfAborted();
-            // 1. Map the Boss text to an FSM event: deterministic exact entry
-            //    where applicable (slc/link.md §Boss-event mapping), judge
-            //    classification otherwise.
-            let event: EventObject | undefined;
-            let classifiedSnapshot: unknown;
-            let pendingQuestions: readonly PlaybookPendingBossQuestionContext[] = [];
-            // call-continuation-11: the call parked open the text was
-            // classified against, if any.
-            let parkedCall:
-              | NonNullable<PlaybookRuntimeSnapshot['recoveryCheckpoint']>
-              | undefined;
-            const trimmed = text.trim();
-            if (trimmed !== '') {
-              const snapshot = actor.getSnapshot();
-              classifiedSnapshot = snapshot;
-              const terminal = snapshot.status === 'done';
-              const stateId = normalizePlaybookSnapshot(snapshot).stateId;
-              const snapshotContext = ((snapshot as { context?: unknown })
-                .context ?? {}) as Record<string, unknown>;
-              pendingQuestions = pendingBossQuestionsFor(
-                normalizePlaybookSnapshot(snapshot),
-                snapshotContext,
-              );
-              // PBRT-1 / slc/link.md §Boss-event mapping: the idle entry, the
-              // recoverable failure state, and the reconstructed terminal all
-              // accept exactly one ordinary textual entry event, so delivered
-              // text enters deterministically — no judge call to spend and no
-              // classifier whim to settle a restart as no action. Every other
-              // parked state — a reply wait or an authored mid-workflow
-              // checkpoint — classifies under its own Boss-event contracts.
-              if (
-                stateId === 'failed' &&
-                !terminal &&
-                (parkedCall = parkedOpenCall()) !== undefined
-              ) {
-                // playbook-runtime-2 / -7: a call parked open takes no
-                // deterministic entry. The judge chooses among its
-                // continuation, a fresh directive, and no action.
-                event = await derivedClassifyBossText(
-                  text,
-                  runtimePorts!,
-                  signal,
-                  snapshot,
-                  boundary,
-                  undefined,
-                  stateDescriptions.get(parkedCall.stateId)!,
-                );
-              } else if (
-                spec.entryEvent !== undefined &&
-                (stateId === 'ready' || stateId === 'failed' || terminal)
-              ) {
-                event = {
-                  type: spec.entryEvent.type,
-                  [spec.entryEvent.textField]: text,
-                };
-              } else {
-                // Classify a finished run against its fresh entry context,
-                // without starting/replacing an actor or running the returned
-                // executable actions. Pure context/assign initialization is
-                // evaluated under the supported FSM contract.
-                // Detach the input so pure initialization cannot mutate the
-                // current actor or the host's bound input through an alias.
-                const input = terminal
-                  ? machineInput(boundOptions, requireSession())
-                  : undefined;
-                const classificationSnapshot = terminal
-                  ? initialTransition(
-                      machine,
-                      input === undefined
-                        ? undefined
-                        : snapshotJsonValue(input, 'initial classification input'),
-                    )[0]
-                  : snapshot;
-                event = spec.classifyBossText !== undefined
-                  ? await spec.classifyBossText(
-                      text,
-                      runtimePorts!,
-                      signal,
-                      classificationSnapshot,
-                      boundary,
-                      boundOptions,
-                    )
-                  : await derivedClassifyBossText(
-                      text,
-                      runtimePorts!,
-                      signal,
-                      classificationSnapshot,
-                      boundary,
-                      terminal ? initialEntryEventTypes : undefined,
-                    );
-                if (
-                  terminal &&
-                  event !== undefined &&
-                  (!initialEntryEventTypes.has(event.type) ||
-                    (spec.classifyBossText !== undefined &&
-                      !snapshotCan(classificationSnapshot, event)))
-                ) {
-                  await runtimePorts!.emitStatus(
-                    'Classifier selected an invalid initial entry event',
-                  );
-                  event = undefined;
-                }
-              }
-              signal.throwIfAborted();
-            }
-            // DR-114 §7: a reply that answers no pending question exactly
-            // changes nothing and leaves the question standing.
-            const answered =
-              event?.type === 'BOSS_REPLY'
-                ? answeredQuestion(classifiedSnapshot, event, pendingQuestions)
-                : undefined;
-            if (event?.type === 'BOSS_REPLY' && pendingQuestions.length > 0 && answered === undefined) {
-              event = undefined;
-            }
-            if (event?.type === CALL_CONTINUATION_TYPE) {
-              // call-continuation-11: Boss's words go to the player of the
-              // call parked open, unchanged, as its next exchange — by the
-              // continuation the call advertises, the applied retry's path.
-              const checkpoint = parkedCall!;
-              let accepted = false;
-              await retryFromCheckpoint(
-                checkpoint,
-                callContinuationFor(checkpoint, undefined, false, text),
-                () => {
-                  accepted = true;
-                  onAccepted?.();
-                },
-              );
-              throwControlPlaneFailure();
-              // playbook-runtime-34: words no exchange carried are refused
-              // input.
-              const outcome = settledOutcome(signal);
-              result = runResultFor(
-                outcome === 'failed' && !accepted ? 'no-action' : outcome,
-              );
-            } else if (event === undefined) {
-              // Empty input, no-action classifier output, or invalid
-              // classifier output — nothing to send.
-              result = runResultFor('no-action');
-            } else {
-              if (parkedCall !== undefined) {
-                // call-continuation-14: a fresh
-                // directive past a call parked open ends the call.
-                const { call: _call, ...ended } = withoutReply(parkedCall);
-                recoveryCheckpoint = ended;
-                heldCall = undefined;
-              }
-              // 2. Optional Captain-pane classification line: the bare FSM
-              //    event type, emitted before the FSM advances.
-              const statusLine = classificationStatus(event);
-              if (statusLine !== undefined) {
-                await runtimePorts!.emitStatus(statusLine);
-              }
-              signal.throwIfAborted();
-              // 3. A final actor cannot accept new events; reconstruct only
-              //    after classification produced a real event.
-              if (actor.getSnapshot().status === 'done') {
-                stopActor();
-                actor = buildActor();
-                // The replacement actor's snapshots are real state entries.
-                suppressInspectionEmissions = false;
-                actor.start();
-                // DR-090 §1: a finished run's exchanges end with it.
-                bossExchanges = [];
-              }
-              beginRunIfEntry(event);
-              recordBossExchange(event, pendingQuestions);
-              onAccepted?.();
-              answeredQuestionStateId = answered?.resumeStateId;
-              try {
-                if (event.type === spec.entryEvent?.type || initialEntryEventTypes.has(event.type)) {
-                  admittedEntry = event;
-                }
-                try {
-                  actor.send(event);
-                } finally {
-                  admittedEntry = undefined;
-                }
-                await waitForPlaybookQuiescence(actor, quiescenceObservers());
-              } finally {
-                answeredQuestionStateId = undefined;
-              }
-              throwControlPlaneFailure();
-              result = runResultFor(settledOutcome(signal));
-            }
-          } catch (error) {
-            operationFailure = { error };
-          }
-
-          let drainFailure: LatchedFailure | undefined;
-          try {
-            await drainEmissions();
-          } catch (error) {
-            drainFailure = { error };
-          }
-          const latchedControlFailure = controlPlaneFailure;
-          // A drain rejection that is the exact abort reason evidences the
-          // cancellation, not a control-plane failure (slc/link.md §Abort).
-          const drainAbort =
-            drainFailure !== undefined && isAbortFailure(drainFailure.error, signal);
-          const effectiveDrainFailure = drainAbort ? undefined : drainFailure;
-          const primaryFailure =
-            latchedControlFailure ?? effectiveDrainFailure ?? operationFailure;
-          const abortError =
-            latchedControlFailure === undefined &&
-            effectiveDrainFailure === undefined &&
-            ((operationFailure !== undefined &&
-              isAbortFailure(operationFailure.error, signal)) ||
-              (drainAbort && operationFailure === undefined));
-          const settlementResult =
-            primaryFailure === undefined
-              ? (result ?? runResultFor('no-action'))
-              : runResultFor(
-                  abortError ? 'aborted' : 'failed',
-                  primaryFailure,
-                );
-
-          let settlementEmissionFailure: LatchedFailure | undefined;
-          try {
-            await emitTrace(
-              'boss.input.settled',
-              settlementTracePayload(settlementResult),
-              { turnId },
-            );
-          } catch (error) {
-            settlementEmissionFailure = { error };
-          }
-          try {
-            await drainEmissions();
-          } catch (error) {
-            settlementEmissionFailure ??= { error };
-          }
-          if (
-            settlementEmissionFailure !== undefined &&
-            isAbortFailure(settlementEmissionFailure.error, signal)
-          ) {
-            settlementEmissionFailure = undefined;
-          }
-          const failure =
-            controlPlaneFailure ??
-            latchedControlFailure ??
-            effectiveDrainFailure ??
-            (abortError
-              ? (settlementEmissionFailure ?? operationFailure)
-              : (operationFailure ?? settlementEmissionFailure));
-
-          if (
-            failure !== undefined &&
-            !(abortError && settlementEmissionFailure === undefined)
-          ) {
-            throw rejectionValueOf(failure.error);
-          }
-          return settlementResult;
-        } finally {
-          activeSignal = undefined;
-          activeAborts = undefined;
-          activeAbortEmission = undefined;
-          activeTurnId = undefined;
-          controlPlaneFailure = undefined;
-        }
+        return runBossTurn(text, signal, onAccepted);
       },
 
       async resumePlaybookCall(input: {
@@ -9338,6 +9454,208 @@ export function createXStatePlaybookRuntime<TOptions>(
           activeTurnId = undefined;
           controlPlaneFailure = undefined;
         }
+      },
+
+      async submitStep(input: {
+        stepId: string;
+        outcome: string;
+        reply: string;
+        fields?: Record<string, JsonValue>;
+        signal: AbortSignal;
+      }): Promise<PlaybookRunResult> {
+        assertBoundaryOpen('submitStep');
+        const { stepId, signal } = input;
+        if (signal.aborted) return runResultFor('aborted', { error: signal.reason });
+        // external-steps-5: the checks run in order before any save or
+        // effect, the first failure refusing with the machine unchanged.
+        const step = [...pendingSteps.values()].find(
+          (candidate) => candidate.entry.step.stepId === stepId,
+        );
+        if (step === undefined || step.input === undefined || step.submit === undefined) {
+          return refusedResult(signal, {
+            code: 'unknown-step',
+            detail: `no pending step has the id ${JSON.stringify(stepId)}`,
+            ...(typeof stepId === 'string' ? { stepId } : {}),
+          });
+        }
+        const { stateId } = step.entry.step;
+        const refuse = (
+          code: PlaybookStepRefusal['code'],
+          detail: string,
+        ): PlaybookRunResult => refusedResult(signal, { code, detail, stepId });
+        const reply = typeof input.reply === 'string' ? input.reply.trim() : '';
+        if (reply === '') return refuse('blank-reply', 'reply holds no text');
+        const described = step.entry.step.outcomes.find(
+          ({ outcome }) => outcome === input.outcome,
+        );
+        if (described === undefined) {
+          return refuse(
+            'undeclared-outcome',
+            `${stateId} declares no outcome ${JSON.stringify(input.outcome)}; it declares ${step.entry.step.outcomes.map(({ outcome }) => outcome).join(', ')}`,
+          );
+        }
+        const stated = input.fields ?? {};
+        const owned = described.fields
+          .filter(({ from }) => from === 'fields')
+          .map(({ name }) => name);
+        if (
+          !isPlainObject(stated) ||
+          Object.keys(stated).length !== owned.length ||
+          owned.some((name) => !Object.hasOwn(stated, name))
+        ) {
+          return refuse(
+            'invalid-fields',
+            `fields must hold exactly ${owned.length === 0 ? 'no member' : owned.join(', ')} for ${stateId}.${described.outcome}`,
+          );
+        }
+        // The proposed output: the outcome, each stated field unchanged, and
+        // the reply as every field the reply itself is.
+        const output: Record<string, JsonValue> = { guard: described.outcome };
+        for (const { name, from } of described.fields) {
+          if (from === 'reply') {
+            output[name] = reply;
+            continue;
+          }
+          try {
+            output[name] = snapshotJsonValue(stated[name], `fields.${name}`);
+          } catch (error) {
+            return refuse('invalid-fields', normalizeError(error).message);
+          }
+        }
+        let admitted: boolean;
+        try {
+          admitted = admitsPlayerOutcome(
+            actor!.getSnapshot(),
+            step.input,
+            output as PlaybookActorOutput,
+          );
+        } catch (error) {
+          return refuse('guard-fault', normalizeError(error).message);
+        }
+        if (!admitted) {
+          return refuse(
+            'not-admitted',
+            `the workflow does not admit ${stateId}.${described.outcome} with these fields now`,
+          );
+        }
+
+        // Accepted: the held exchange ends as an `ok` exchange does, on the
+        // turn that started it, and the machine runs to its next settlement.
+        activeTurnId = step.entry.trace.turnId;
+        activeSignal = signal;
+        activeAborts = abortReasonClassifier(signal);
+        activeAbortEmission = undefined;
+        controlPlaneFailure = undefined;
+        try {
+          let result: PlaybookRunResult | undefined;
+          let operationFailure: LatchedFailure | undefined;
+          const stranded = new AbortController();
+          const watch = actor!.subscribe((snapshot) => {
+            const at = stranded.signal.aborted ? undefined : strandedState(snapshot);
+            if (at !== undefined) {
+              stranded.abort(
+                new Error(
+                  `${label} state ${at} accepted its outcome and stays active with no running invocation and no pending step`,
+                ),
+              );
+            }
+          });
+          try {
+            pendingSteps.delete(stateId);
+            // The reply is saved as given; only its fields take it trimmed.
+            step.submit({ reply: input.reply, output: output as PlaybookActorOutput });
+            await waitForPlaybookQuiescence(actor!, {
+              ...quiescenceObservers(),
+              signal: stranded.signal,
+            });
+            throwControlPlaneFailure();
+            result = runResultFor(settledOutcome(signal));
+          } catch (error) {
+            operationFailure = { error };
+          } finally {
+            watch.unsubscribe();
+          }
+          let drainFailure: LatchedFailure | undefined;
+          try {
+            await drainEmissions();
+          } catch (error) {
+            drainFailure = { error };
+          }
+          const aborts = activeAborts ?? abortReasonClassifier(signal);
+          const controlFailure = controlPlaneFailure;
+          const drainAbort =
+            controlFailure === undefined &&
+            drainFailure !== undefined &&
+            aborts.isAbortReason(drainFailure.error);
+          const operationAbort =
+            controlFailure === undefined &&
+            operationFailure !== undefined &&
+            aborts.isAbortReason(operationFailure.error);
+          const abortEvidence =
+            activeAbortEmission ??
+            (drainAbort ? drainFailure : undefined) ??
+            (operationAbort ? operationFailure : undefined);
+          const failure =
+            controlFailure ??
+            (drainAbort ? undefined : drainFailure) ??
+            (operationAbort ? undefined : operationFailure);
+          if (failure !== undefined) throw rejectionValueOf(failure.error);
+          if (
+            abortEvidence !== undefined &&
+            result?.outcome !== 'terminal' &&
+            result?.outcome !== 'suspended' &&
+            result?.outcome !== 'step'
+          ) {
+            result = runResultFor('aborted', abortEvidence);
+          }
+          if (result === undefined) {
+            throw new Error('playbook step submission produced no runtime result');
+          }
+          return result;
+        } finally {
+          activeSignal = undefined;
+          activeAborts = undefined;
+          activeAbortEmission = undefined;
+          activeTurnId = undefined;
+          controlPlaneFailure = undefined;
+        }
+      },
+
+      async answerQuestion(input: {
+        questionId: string;
+        answer: string;
+        signal: AbortSignal;
+      }): Promise<PlaybookRunResult> {
+        assertBoundaryOpen('answerQuestion');
+        const { questionId, answer, signal } = input;
+        if (signal.aborted) return runResultFor('aborted', { error: signal.reason });
+        // external-steps-6: a refused answer leaves every question standing
+        // and records nothing.
+        if (typeof answer !== 'string' || answer.trim() === '') {
+          return refusedResult(signal, {
+            code: 'blank-answer',
+            detail: 'answer holds no text',
+          });
+        }
+        const snapshot = actor!.getSnapshot();
+        const pending = pendingBossQuestionsFor(
+          normalizePlaybookSnapshot(snapshot),
+          ((snapshot as { context?: unknown }).context ?? {}) as Record<string, unknown>,
+        );
+        if (!pending.some((question) => question.questionId === questionId)) {
+          return refusedResult(signal, {
+            code: 'unknown-question',
+            detail: `no pending question has the id ${JSON.stringify(questionId)}`,
+          });
+        }
+        const reply = { type: 'BOSS_REPLY', questionId, answer };
+        if (!snapshotCan(snapshot, reply)) {
+          return refusedResult(signal, {
+            code: 'not-admitted',
+            detail: `the workflow does not admit this answer to question ${JSON.stringify(questionId)} now`,
+          });
+        }
+        return runBossTurn(answer, signal, undefined, reply);
       },
 
       dispose(): Promise<void> {
