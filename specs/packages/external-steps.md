@@ -75,7 +75,7 @@ When `answerQuestion({ questionId, answer, signal })` is called, the runtime sha
 
 - the reply records its Boss exchange and takes every other effect of a classified reply [[playbook-runtime-104](playbook-runtime.md#playbook-runtime-104)];
 - an `answer` that is blank after trimming, a `questionId` no pending question carries, or a reply the machine's guard refuses, as for a classified reply [[playbook-runtime-2](playbook-runtime.md#playbook-runtime-2)], leaves every question standing, records no exchange, and resolves the result the unchanged machine settles as, carrying `refusal: { code, detail }` with code `blank-answer`, `unknown-question` or `not-admitted`;
-- other steps may be pending meanwhile and stay so;
+- other steps may be pending meanwhile, each staying pending unless the machine then leaves its working state [[external-steps-7](#external-steps-7)];
 - a boundary entered with an already-aborted signal changes nothing and reports `aborted`.
 
 ### external-steps-7
@@ -109,9 +109,10 @@ When an integration test submits to a pending step, it shall assert each case be
 | Machine | Case |
 | --- | --- |
 | Shipped REVIEW | `unknown-step`, `blank-reply`, `undeclared-outcome` and `invalid-fields`, each on its own submission, then the right submission accepted, and that submission again refused as `unknown-step` |
-| Shipped DEV | `not-admitted` for an outcome its guards admit only after a Boss reply, and the same submission accepted after that reply |
+| Shipped DEV | `not-admitted` for an outcome its guards admit only after a Boss reply, and the same outcome and reply accepted for the step that reply starts |
 | Flat fixture machine | `invalid-fields` for a missing semantic-owned field, a value JSON cannot carry, a presentation-owned field stated beside it, an accessor, a symbol-keyed member, a non-enumerable member and a non-object, none of their code run |
 | Flat fixture machine | A field named `__proto__` delivered as the value given |
+| Flat fixture machine | A semantic-owned field given `null` accepted, and, where the save of that result fails, the exported snapshot restored and retried to the terminal result with no further player call |
 | Flat fixture machine | `guard-fault` for an outcome whose guard throws by design, and another outcome accepted after it |
 | Flat fixture machine | `not-admitted` for a field value its guard does not take |
 | Flat fixture machine | An outcome its guards admit only within a limit still described past the limit [[external-steps-3](#external-steps-3)] and refused there as `not-admitted`, the step staying pending |
@@ -130,7 +131,7 @@ When an integration test runs the shipped DECIDE artifact on deferring ports acr
 
 ### external-steps-13
 
-When an integration test restores a snapshot of a parallel fixture machine, it shall assert that the snapshot as saved restores and takes its submissions to the terminal result where both members are pending, where one is pending and one held, and where one is pending in an invocation a Boss reply entered, whose input relays the answer from that event, and that each change below to a snapshot of the first two makes `restore` reject with no port called [[external-steps-4](#external-steps-4)]:
+When an integration test restores a snapshot of a parallel fixture machine, it shall assert that the snapshot as saved restores and takes its submissions to the terminal result where both members are pending, where one is pending and one held, and where one is pending in an invocation a Boss reply entered, whose input relays the answer from that event, that a snapshot of the first, unchanged and holding its steps' start records, is rejected with no port called by a session without `recordStep`, and that each change below to a snapshot of the first two makes `restore` reject with no port called [[external-steps-4](#external-steps-4)]:
 
 | Change to the saved snapshot |
 | --- |
@@ -139,7 +140,6 @@ When an integration test restores a snapshot of a parallel fixture machine, it s
 | A described field given the other owner |
 | A held result with an undeclared outcome, a missing field or an undeclared field |
 | A held result of a declared outcome in its declared shape that its invocation's guard refuses |
-| A pending step's start record kept for a session without `recordStep` |
 
 ### external-steps-11
 

@@ -10,7 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { and, assign, createMachine, stateIn } from 'xstate';
 
@@ -141,9 +140,10 @@ async function expectRestoreRefusal(
   message: RegExp,
 ): Promise<void> {
   const calls = [...h.calls];
-  await expect(h.create().restore!(session, saved)).rejects.toThrow(message);
-  // Nothing the failed start left running calls one later either.
-  await sleep(10);
+  const runtime = h.create();
+  await expect(runtime.restore!(session, saved)).rejects.toThrow(message);
+  // Nothing the failed start left behind calls one as the runtime ends either.
+  await runtime.dispose();
   expect(h.calls).toEqual(calls);
 }
 
@@ -816,6 +816,36 @@ describe('external-steps: a deferred step is submitted and the workflow goes on'
     expect(keptOutputs.splice(0)).toEqual([given]);
     expect(h.records.flatMap(({ step: { result } }) => result === undefined ? [] : [JSON.stringify(result)]))
       .toEqual([given]);
+  });
+
+  it('restores an accepted null field whose save failed, and retries to the end without repeating work (external-steps-9)', async () => {
+    const h = openFixture();
+    // The host saves the reply and loses the save of the accepted result.
+    const { recordStep } = h.session.ports;
+    let down = true;
+    h.session.ports.recordStep = async (saved, position) => {
+      if (down && saved.result !== undefined) throw new Error('the store is down');
+      await recordStep!(saved, position);
+    };
+    const { runtime, step } = await startDeferred(h, 'Do it.');
+    const failed = await submit(runtime, {
+      stepId: step.stepId, outcome: 'kept', reply: 'Kept.', fields: { ['__proto__']: null },
+    });
+    expect(failed).toMatchObject({ outcome: 'failed', error: { message: 'the store is down' } });
+    const given = '{"guard":"kept","__proto__":null}';
+    expect(JSON.stringify(parsed(runtime).recoveryCheckpoint!.result)).toBe(given);
+    expect(keptOutputs).toEqual([]);
+    down = false;
+
+    // recovery-1: the accepted result goes on from the saved position.
+    const next = await takeUp(h, runtime);
+    const before = h.calls.length;
+    const [action] = next.describe!().actions!;
+    const { run } = await next.apply!({ actionId: action!.id, key: 'Boss retries', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
+    expect(keptOutputs.splice(0)).toEqual([given]);
+    expect(h.calls.slice(before)).not.toContain('callPlayer');
+    expect(h.judged).toEqual([]);
   });
 
   it('refuses as guard-fault what a guard throws on, and accepts another outcome after it (external-steps-9)', async () => {

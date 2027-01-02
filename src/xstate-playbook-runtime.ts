@@ -5840,7 +5840,7 @@ export function createXStatePlaybookRuntime<TOptions>(
         // A script's declared property is filled from `stdout`, checked above.
         const fields = keepsStdout ? [] : extractFields(String(input.result[output.guard]));
         for (const field of fields) {
-          if (output[field] === undefined || output[field] === null) throw new TypeError(`${label} saved step result is missing ${field}`);
+          if (!Object.hasOwn(output, field)) throw new TypeError(`${label} saved step result is missing ${field}`);
         }
       }
     }

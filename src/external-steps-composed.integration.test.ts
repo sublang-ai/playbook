@@ -10,7 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createMachine } from 'xstate';
 
@@ -491,8 +490,9 @@ describe('external-steps-10: DECIDE on deferring ports, across restores', () => 
       .finally(() => { resolved = true; });
     await begun;
     // external-steps-7: the machine has left the step's state, and the
-    // boundary that took it there waits for the save.
-    await sleep(100);
+    // boundary that took it there waits for the save: it has not resolved
+    // once everything already settled has run.
+    await new Promise((resolve) => { setImmediate(resolve); });
     expect(h.traces('fsm.transition').at(-1)!.payload).toMatchObject({ state: { stateId: 'failed' } });
     expect(resolved).toBe(false);
     expect(paired(h, records, CODER_PROPOSAL)[1]!.saved).toEqual([]);

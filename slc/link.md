@@ -1864,7 +1864,8 @@ It shall refuse, leaving every question standing and recording nothing, an
 `answer` that is blank after trimming as `blank-answer`, a `questionId` no
 pending question carries as `unknown-question`, and a reply the machine cannot
 take as `not-admitted`.
-Steps pending meanwhile stay pending.
+Steps pending meanwhile stay pending unless the machine then leaves their
+state.
 
 A pending step ends by its accepted submission, by the machine leaving its
 state (§PlaybookPorts contract), or by disposal (§Session lifecycle).
