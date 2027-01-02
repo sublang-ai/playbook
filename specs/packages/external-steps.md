@@ -19,7 +19,7 @@ When `callPlayer` resolves `{ status: 'deferred' }` with no other member for an 
 
 ### external-steps-2
 
-While every active working state's call is a pending step or holds a result accepted for its parallel group [[external-steps-5](#external-steps-5)], the runtime shall count the machine as quiescent, and a public boundary settling there shall resolve `{ outcome: 'step', steps }`:
+While every active working state's call is a pending step or has ended with an accepted result its parallel group still holds [[playbook-runtime-90](playbook-runtime.md#playbook-runtime-90)], at least one being a pending step, the runtime shall count the machine as quiescent, and a public boundary settling there shall resolve `{ outcome: 'step', steps }`:
 
 - `steps` lists every pending step, in the order deferred, each as the description of [[external-steps-3](#external-steps-3)];
 - that settlement takes the place of a suspended pending call in the settlement precedence [[playbook-runtime-13](playbook-runtime.md#playbook-runtime-13)];
@@ -34,16 +34,17 @@ When a step becomes pending, the runtime shall describe it as a `PlaybookPending
 | `stepId` | A fresh UUID, never given to another step |
 | `stateId`, `roleId` | The working state and the local role it calls |
 | `prompt` | The complete prompt composed for a conversation that holds nothing earlier, with the run's Boss exchanges [[playbook-runtime-104](playbook-runtime.md#playbook-runtime-104)], whatever resume selection the call was offered |
-| `outcomes` | One entry per guard key of the invocation's `result` map as the machine's state gave it when the step was invoked, which holds the outcomes that state allows [[compiler-source-state-1](compiler-source-state.md#compiler-source-state-1)]; the runtime adds and withholds none and evaluates no guard to tell |
+| `outcomes` | One entry per guard key of the invocation's `result` map that its `unavailableOutcomes` does not name, both as the machine's state gave them when the step was invoked [[compiler-source-state-1](compiler-source-state.md#compiler-source-state-1)]; the runtime evaluates no guard to tell, and an invocation without that member describes every key |
 
 Each outcome entry shall carry `meaning`, its description before the `Output shall include` clause verbatim, and `fields`, one entry per payload field its authority declares [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]: `from: 'reply'` for a presentation-owned field and `from: 'fields'` for a semantic-owned one, with `guidance`, the placeholder or guidance the clause authors for it, where it authors any.
 
 ### external-steps-4
 
-While steps are pending and no public boundary is active, `exportSnapshot` shall be at a safe capture point [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)] and shall carry them as `pendingSteps`, and `restore` shall bring them back as they were:
+While steps are pending and no public boundary is active, `exportSnapshot` shall be at a safe capture point [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)] and shall carry them as `pendingSteps` and any held group results as `heldResults`, and `restore` shall bring both back as they were:
 
-- `pendingSteps` is a nonempty list omitted when there is none, each entry holding the step's description, its call's identity and exchange count, its step-record id and its trace call and turn identity, the invocation's start checkpoint where it has one [[recovery-1](recovery.md#recovery-1)], a parallel member having none, and, for a member of a parallel group that has not yet released its results, the accepted result with its place in the group's acceptance order;
-- `restore` re-creates each entry at its working state without calling `callPlayer` or `callJudge`, saving another start or counting another exchange, so a later reply record, result record and trace finish pair with the original start, and rejects a snapshot whose entries do not match its active working states;
+- `pendingSteps` is a nonempty list omitted when there is none, each entry holding the step's description, its call's identity and exchange count, its step-record id and its trace call and turn identity, and the invocation's start checkpoint where it has one [[recovery-1](recovery.md#recovery-1)], a parallel member having none;
+- `heldResults` is a list omitted when empty, in acceptance order, of `{ stateId, result }` for every member of an unreleased parallel group whose call ended with an accepted result, by a submission or by the host's own player, the group's members being the working leaves the machine declares [[playbook-runtime-87](playbook-runtime.md#playbook-runtime-87)];
+- `restore` re-creates each pending step and held result at its working state without calling `callPlayer` or `callJudge`, saving another start or counting another exchange, so a later reply record, result record and trace finish pair with the original start, and rejects a snapshot whose entries do not account for exactly its active working states;
 - the control view carries the pending steps' descriptions as optional `pendingSteps`;
 - `adopt` rejects a snapshot that carries `pendingSteps`.
 
@@ -94,15 +95,15 @@ When an integration test runs the shipped REVIEW artifact on ports whose `callPl
 
 ### external-steps-9
 
-When an integration test submits to one pending step of a shipped artifact, it shall assert each refusal code of the check table on its own case, `guard-fault` on a fixture machine whose guard throws by design, with the snapshot exported after each refusal equal to the one before it, and then an accepted submission after those refusals [[external-steps-5](#external-steps-5)]; that a fixture step whose outcome is available only within a retry limit describes a constrained outcome while it is valid and omits the exhausted one, also after a Boss question and a restore, refusing its submission as `undeclared-outcome` [[external-steps-3](#external-steps-3)] [[external-steps-5](#external-steps-5)]; and that an artifact whose accepted outcome re-enters no invocation makes the boundary reject with a control error [[external-steps-5](#external-steps-5)].
+When an integration test submits to one pending step of a shipped artifact, it shall assert each refusal code of the check table on its own case, `guard-fault` on a fixture machine whose guard throws by design, with the snapshot exported after each refusal equal to the one before it, and then an accepted submission after those refusals [[external-steps-5](#external-steps-5)]; that a fixture step naming an outcome unavailable past a retry limit describes a constrained outcome while it is valid and omits the exhausted one, also after a Boss question and a restore, refusing its submission as `undeclared-outcome`, while the same machine without that member describes every outcome [[external-steps-3](#external-steps-3)] [[external-steps-5](#external-steps-5)]; and that an artifact whose accepted outcome re-enters no invocation makes the boundary reject with a control error [[external-steps-5](#external-steps-5)].
 
 ### external-steps-10
 
 When an integration test runs the shipped DECIDE artifact on deferring ports across restored runtime instances, it shall assert:
 
 - the proposal boundary resolves two pending steps, and the first accepted submission resolves `step` with the other alone while the machine stays in the group [[external-steps-2](#external-steps-2)] [[external-steps-5](#external-steps-5)];
-- a snapshot taken between the two submissions restores the held result, and the second submission joins the group with both, also when the steps are submitted in the reverse of their start order, every start record and start trace pairing with its own reply, result and finish across the restore [[external-steps-4](#external-steps-4)];
-- a submission whose outcome asks Boss leaves a pending question that `answerQuestion` answers without a judge call, the next prompt carrying the exchange, while a blank answer, an unknown question and a reply the machine's guard refuses are refused with the pending questions and Boss exchanges unchanged [[external-steps-6](#external-steps-6)];
+- a snapshot taken between the two submissions restores the held result, and the second submission joins the group with both, also when the steps are submitted in the reverse of their start order, every start record and start trace pairing with its own reply, result and finish across the restore, and also where one member's own player returned an accepted result before the restore while its sibling stayed pending [[external-steps-4](#external-steps-4)];
+- a submission whose outcome asks Boss leaves a pending question that `answerQuestion` answers without a judge call, the next prompt carrying the exchange, while a blank answer, an unknown question and, on a fixture machine whose reply guard rejects, a refused reply leave the pending questions and Boss exchanges unchanged [[external-steps-6](#external-steps-6)];
 - nonblank `handleBossInput` text while a step is pending is refused unchanged, and disposing the runtime finishes each pending step's trace `aborted` [[external-steps-7](#external-steps-7)].
 
 ### external-steps-11
