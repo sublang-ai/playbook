@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-05-21).
-Amended by [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-032](032-explicit-roles-session-players.md), [DR-079](079-topology-selects-question-storage.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-119](119-player-conversations-belong-to-the-root-call.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
+Amended by [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-032](032-explicit-roles-session-players.md), [DR-079](079-topology-selects-question-storage.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-119](119-player-conversations-belong-to-the-root-call.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md), [DR-129](129-a-steps-work-may-be-done-outside-the-host.md).
 
 ## Context
 
@@ -28,6 +28,7 @@ This placement clarification preserves the existing compiler/runtime boundary ra
 ### 2. Boss reply event
 
 While a question is pending, the runtime shall classify a Boss answer as `BOSS_REPLY` for one identified question and shall carry the Boss text verbatim as the answer.
+An answer the host delivers for one question by its identity needs no classification ([DR-129](129-a-steps-work-may-be-done-outside-the-host.md) §5).
 The FSM shall reenter only the originating player state with the original prompt context plus explicit question and answer blocks, marked by the lines `? ⟶` and `Boss ⟶` with no other framing words [[1]] ([DR-090](090-every-role-hears-the-boss.md)).
 An omitted question id is valid only when exactly one question is pending.
 An empty answer, an unknown question id, or a reply for a state not registered as resumable shall not resume a player.
