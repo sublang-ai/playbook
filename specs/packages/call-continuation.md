@@ -22,7 +22,7 @@ While an exchange's start is on record without its result, the runtime shall tre
 
 ### call-continuation-6
 
-When an exchange ends, the runtime shall settle it by the first row that applies, an exchange the host deferred ending only when its submitted outcome is accepted [[external-steps-5](external-steps.md#external-steps-5)]:
+When an exchange ends, the runtime shall settle it by the first row that applies, an exchange the host deferred ending when its submitted outcome is accepted [[external-steps-5](external-steps.md#external-steps-5)] or, as aborted, when its step is dropped [[external-steps-7](external-steps.md#external-steps-7)]:
 
 | The exchange | Then | Cause, where the call then parks |
 | --- | --- | --- |
@@ -139,7 +139,7 @@ Before each exchange starts, the runtime shall count it on the step's invocation
 Where a step's player calls run as one parallel group [[playbook-runtime-90](playbook-runtime.md#playbook-runtime-90)], the runtime shall treat each member as a call of its own until the group settles:
 
 - a member's later exchange runs within that member's own allowance, beside its siblings' calls as its first one does ([DR-114](../decisions/114-a-call-continues-until-its-step-has-an-outcome.md) §5);
-- a member has no checkpoint [[recovery-1](recovery.md#recovery-1)], so its call's identity and count stand in the journal alone, and the exchange that Boss's answer to its question starts is recorded under a new UUID, its count beginning again;
+- a member has no checkpoint [[recovery-1](recovery.md#recovery-1)], so its call's identity and count stand in the journal and, while its step is pending, in the snapshot's `pendingSteps` [[external-steps-4](external-steps.md#external-steps-4)], and the exchange that Boss's answer to its question starts is recorded under a new UUID, its count beginning again;
 - a member's accepted result is saved when it is accepted [[recovery-1](recovery.md#recovery-1)] and delivered only when the group releases it [[playbook-runtime-90](playbook-runtime.md#playbook-runtime-90)];
 - a member whose call stops or parks fails the group as a whole, its accepted members included;
 - the group's failure ends every member's call, so a failed group advertises no continuation.

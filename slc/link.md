@@ -1128,6 +1128,8 @@ The runtime receives Boss input as a free-form string
 While a step is pending, nonblank text maps to no event: the runtime shall
 classify nothing, trace nothing, leave the machine unchanged, and resolve the
 `step` result with `refusal: { code: 'steps-pending', detail }`.
+A turn entered with an already-aborted signal is not refused so: it settles
+`aborted` with its input traces, as at any other time (§Abort).
 An answer that names its pending question is no such text: `answerQuestion`
 delivers it with no classification (§Pending steps).
 Where the current ready, recoverable-failure (`failed`), or reconstructed
@@ -1832,7 +1834,7 @@ refuse at the first failure, its `refusal.stepId` the `stepId` submitted:
 | `stepId` names a pending step | `unknown-step` |
 | `reply` holds text after trimming | `blank-reply` |
 | `outcome` is one the step describes | `undeclared-outcome` |
-| `fields` holds exactly the outcome's fields described `from: 'fields'`, each a JSON value; omitted, it holds none | `invalid-fields` |
+| `fields`, omitted meaning none, is a plain object of own enumerable data properties a snapshot can carry as JSON, holding exactly the outcome's fields described `from: 'fields'` | `invalid-fields` |
 | The invocation's guards, evaluated as for a judged reply, select an arm marked with that outcome, or the outcome has no marked arm | `not-admitted`, or `guard-fault` where a guard throws |
 
 The guards see the complete proposed output: `{ guard: outcome }`, the
@@ -1865,8 +1867,12 @@ take as `not-admitted`.
 Steps pending meanwhile stay pending.
 
 A pending step ends by its accepted submission, by the machine leaving its
-state (§PlaybookPorts contract), or by disposal (§Session lifecycle); a later
-submission naming it is refused as `unknown-step`.
+state (§PlaybookPorts contract), or by disposal (§Session lifecycle).
+A step the machine left has its aborted exchange saved before the boundary
+that left the state resolves, and a later submission naming it is refused as
+`unknown-step`.
+A disposed runtime takes no further call, and a snapshot that holds the step
+continues it in a runtime restored from it.
 
 ## Session lifecycle
 
@@ -2191,7 +2197,11 @@ counting another exchange.
 A restored group keeps its members, so it releases as the group that was
 entered together.
 `restore` shall reject a snapshot whose `pendingSteps` and `stepGroups` do not
-account for exactly its active working states, and a failed `restore` finishes
+account for exactly its active working states, whose pending step names
+another role, other outcomes or another field ownership than its invocation
+declares, whose held result is not an outcome its invocation's guards admit,
+or whose pending step has a start record while the session has no `recordStep`
+port, and a failed `restore` finishes
 no pending step's trace and saves no result for its exchange.
 A restore failure shall leave the runtime unbound so `dispose` remains
 callable and terminal.

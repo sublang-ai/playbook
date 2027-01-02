@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createMachine } from 'xstate';
 
@@ -131,6 +132,34 @@ async function takeUp(h: Opened, from: PlaybookRuntime): Promise<PlaybookRuntime
   expect(parsed(next)).toEqual(saved);
   return next;
 }
+
+/** Restores what is refused, and holds the failed restore to calling no port. */
+async function expectRestoreRefusal(
+  h: Opened,
+  session: PlaybookSession,
+  saved: PlaybookRuntimeSnapshot,
+  message: RegExp,
+): Promise<void> {
+  const calls = [...h.calls];
+  await expect(h.create().restore!(session, saved)).rejects.toThrow(message);
+  // Nothing the failed start left running calls one later either.
+  await sleep(10);
+  expect(h.calls).toEqual(calls);
+}
+
+/** What a parallel fixture's parsed snapshot holds, open to tampering. */
+interface SavedPair {
+  machine: { children: Record<string, { snapshot: { input: { stateId: string } } }> };
+  pendingSteps: { step: { stateId: string; outcomes: {
+    outcome: string; meaning: string; fields: { name: string; from: string }[];
+  }[] } }[];
+  stepGroups: { members: string[]; held: { stateId: string; result: Record<string, string> }[] }[];
+}
+/** Has the group hold `result` for Coder in place of his pending step. */
+const holding = (result: Record<string, string>) => (saved: SavedPair): void => {
+  const [{ step }] = saved.pendingSteps.splice(0, 1) as [SavedPair['pendingSteps'][number]];
+  saved.stepGroups[0]!.held.push({ stateId: step.stateId, result });
+};
 
 /** The steps a turn ended with, its settlement being `step`. */
 function stepsOf(run: PlaybookRunResult): readonly PlaybookPendingStep[] {
@@ -287,6 +316,51 @@ describe('external-steps: a deferred step is held, described, saved and restored
     expect(parsed(again)).toEqual(saved);
     expect(h.prompts).toHaveLength(1);
     await first.dispose();
+  });
+
+  // external-steps-4: what the snapshot says of a step or a held result is
+  // what the machine's own invocation declares, so each of these is refused.
+  it.each<[string, RegExp, (saved: SavedPair) => void]>([
+    ['drops an active member with its invocation', /leaves reviewerWork active with no invocation and no pending step/u, (saved) => {
+      saved.pendingSteps.pop();
+      saved.stepGroups[0]!.members.pop();
+      const [id] = Object.entries(saved.machine.children)
+        .find(([, child]) => child.snapshot.input.stateId === 'reviewerWork')!;
+      delete saved.machine.children[id];
+    }],
+    ['adds an undeclared outcome to a step', /pending step coderWork does not describe its invocation/u, (saved) => {
+      saved.pendingSteps[0]!.step.outcomes.push({ outcome: 'invented', meaning: 'Invented.', fields: [] });
+    }],
+    ['gives a field to the other owner', /pending step coderWork does not describe its invocation/u, (saved) => {
+      const [field] = saved.pendingSteps[0]!.step.outcomes.find(({ outcome }) => outcome === 'needsBossReply')!.fields;
+      expect(field!.from).toBe('reply');
+      field!.from = 'fields';
+    }],
+    ['holds an outcome the invocation does not declare', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'invented' })],
+    ['holds an outcome without its field', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'needsBossReply' })],
+    ['holds an outcome with a field it does not declare', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'finished', extra: 'x' })],
+  ])('refuses a snapshot that %s, calling no port (external-steps-8)', async (_what, message, tamper) => {
+    const h = openPair();
+    const first = disposeLater(h.create());
+    await first.init(h.session);
+    await first.handleBossInput({ text: 'Do it.', signal: signal() });
+    const saved = parsed(first);
+    const tampered = structuredClone(saved);
+    tamper(tampered as unknown as SavedPair);
+    expect(tampered).not.toEqual(saved);
+    await expectRestoreRefusal(h, h.session, tampered, message);
+    // The snapshot as it was saved is taken up.
+    await takeUp(h, first);
+  });
+
+  it('refuses a step with a start record where the session records no step (external-steps-8)', async () => {
+    const h = openReview(async () => DEFERRED);
+    const { runtime } = await startDeferred(h, 'Review the change.');
+    const saved = parsed(runtime);
+    expect(saved.pendingSteps![0]!.stepRecord).toBeDefined();
+    const { recordStep: _recordStep, ...ports } = h.session.ports;
+    await expectRestoreRefusal(h, { ...h.session, ports }, saved, /has a start record and the session has no recordStep port/u);
+    await takeUp(h, runtime);
   });
 
   it('refuses a deferred result that states anything else', async () => {
@@ -644,6 +718,47 @@ describe('external-steps: a deferred step is submitted and the workflow goes on'
     expect(h.judged).toEqual([]);
   });
 
+  it('refuses fields that are not a plain object of stated values, running none of their code (external-steps-9)', async () => {
+    const h = openFixture();
+    const { runtime, run, step } = await startDeferred(h, 'Do it.');
+    const files = ['a.ts'];
+    const read = vi.fn(() => files);
+    const malformed: [string, unknown][] = [
+      ['again', Object.defineProperty({}, 'files', { enumerable: true, get: read })],
+      ['again', { files, [Symbol('extra')]: 1 }],
+      ['again', Object.defineProperty({ files }, 'extra', { enumerable: false, value: 1 })],
+      ['again', [files]],
+      ['again', null],
+      // An outcome that needs no field takes none of these for none.
+      ['finished', null],
+      ['finished', []],
+      ['finished', Object.defineProperty({}, 'extra', { enumerable: false, value: 1 })],
+      ['finished', { [Symbol('extra')]: 1 }],
+    ];
+    for (const [outcome, fields] of malformed) {
+      await expectRefusal(
+        h, runtime, run, { stepId: step.stepId, outcome, reply: 'Done.', fields } as Submission, 'invalid-fields',
+      );
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(await submit(runtime, { stepId: step.stepId, outcome: 'finished', reply: 'Done.' }))
+      .toMatchObject({ outcome: 'terminal' });
+  });
+
+  it('delivers a field named __proto__ as the value given (external-steps-9)', async () => {
+    const h = openFixture();
+    const { runtime, run, step } = await startDeferred(h, 'Do it.');
+    const kept = { stepId: step.stepId, outcome: 'kept', reply: 'Kept.' };
+    // A prototype set by a literal is not the field.
+    await expectRefusal(h, runtime, run, { ...kept, fields: { __proto__: { a: 1 } } as never }, 'invalid-fields');
+    const end = await submit(runtime, { ...kept, fields: { ['__proto__']: { a: 1 } } });
+    expect(end).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
+    const given = '{"guard":"kept","__proto__":{"a":1}}';
+    expect(keptOutputs.splice(0)).toEqual([given]);
+    expect(h.records.flatMap(({ step: { result } }) => result === undefined ? [] : [JSON.stringify(result)]))
+      .toEqual([given]);
+  });
+
   it('refuses as guard-fault what a guard throws on, and accepts another outcome after it (external-steps-9)', async () => {
     const h = openFixture();
     const { runtime, run, step } = await startDeferred(h, 'Do it.');
@@ -719,6 +834,26 @@ describe('external-steps: a deferred step is submitted and the workflow goes on'
     expect(await submit(runtime, right)).toMatchObject({ outcome: 'terminal' });
   });
 
+  it('takes no call once disposed, the snapshot saved before continuing the step (external-steps-10)', async () => {
+    const h = openReview(async () => DEFERRED);
+    const { runtime, step } = await startDeferred(h, 'Review the change.');
+    const saved = parsed(runtime);
+    await runtime.dispose();
+    const calls = [...h.calls];
+    const right = { stepId: step.stepId, outcome: 'noFindings', reply: 'No findings.' };
+    // external-steps-7: a disposed runtime rejects; it names no refusal.
+    await expect(submit(runtime, right)).rejects.toThrow(/^createPlaybookRuntime\.submitStep: /u);
+    await expect(runtime.answerQuestion!({ questionId: 'x', answer: 'Yes.', signal: signal() }))
+      .rejects.toThrow(/^createPlaybookRuntime\.answerQuestion: /u);
+    await expect(runtime.handleBossInput({ text: 'Go on.', signal: signal() }))
+      .rejects.toThrow(/^createPlaybookRuntime\.handleBossInput: /u);
+    const next = disposeLater(h.create());
+    await next.restore!(h.session, saved);
+    expect(h.calls).toEqual(calls);
+    expect(next.describe!().pendingSteps).toEqual([step]);
+    expect(await submit(next, right)).toMatchObject({ outcome: 'terminal', output: { verdict: 'clean' } });
+  });
+
   // The abort lands while the accepted reply is being saved or its finish
   // traced, and that port rejects with the signal's own reason.
   it.each(['recordStep', 'emitTelemetry'] as const)(
@@ -783,9 +918,13 @@ const accepts = (acceptedOutcome: string, target: string) => ({
 const states = (event: unknown, outcome: string): boolean =>
   (event as { output: { guard: string } }).output.guard === outcome;
 
+/** Each `kept` output the machine below received, as JSON. */
+const keptOutputs: string[] = [];
+
 /**
  * One working step with an outcome admitted once, one whose guard throws, one
- * that ends the run, and one whose transition enters no invocation.
+ * that ends the run, one whose transition enters no invocation, and one whose
+ * field is named as the prototype accessor is.
  */
 const passMachine = createMachine({
   id: 'passes',
@@ -812,6 +951,7 @@ const passMachine = createMachine({
             faulty: 'The work is broken.',
             noted: 'The work is noted.',
             finished: 'The work is finished.',
+            kept: 'The value is kept. Output shall include `__proto__: <the value>`.',
           },
         }),
         onDone: [
@@ -842,6 +982,11 @@ const passMachine = createMachine({
             target: 'done',
             actions: [accepts('finished', 'done')],
           },
+          {
+            guard: ({ event }) => states(event, 'kept') && Object.hasOwn(event.output as object, '__proto__'),
+            target: 'done',
+            actions: [accepts('kept', 'done'), ({ event }) => { keptOutputs.push(JSON.stringify(event.output)); }],
+          },
           { target: 'failed' },
         ],
         onError: { target: 'failed', actions: assign({ lastError: ({ event }) => event.error }) },
@@ -869,6 +1014,7 @@ const createPasses = createXStatePlaybookRuntime(passMachine, {
         faulty: { fields: {} },
         noted: { fields: {} },
         finished: { fields: {} },
+        kept: { fields: { ['__proto__']: 'semantic' } },
       },
     },
   },

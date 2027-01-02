@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createMachine } from 'xstate';
 
@@ -385,7 +386,7 @@ describe('external-steps-10: DECIDE on deferring ports, across restores', () => 
     await takeUp(h);
     const standing = h.snapshot();
     const before = [h.calls.length, h.telemetry.length, h.statuses.length, records.length];
-    // external-steps-7: nothing is classified, whatever the words say.
+    // external-steps-12: nothing is classified or traced, whatever the words say.
     for (const text of ['Start over.', `Answer: ${SYNTHESIS}`]) {
       expect(await h.say(text)).toMatchObject({
         outcome: 'step', steps: [steps[1]], refusal: { code: 'steps-pending', detail: expect.any(String) },
@@ -399,6 +400,29 @@ describe('external-steps-10: DECIDE on deferring ports, across restores', () => 
     expect(paired(h, records, CODER_PROPOSAL)[0]!.finished).toEqual(['ok']);
     expect(paired(h, records, REVIEWER_PROPOSAL)).toEqual([DROPPED]);
     expect(records).toHaveLength(before[3]!);
+  });
+
+  it('settles Boss text aborted on a signal already aborted, its steps still pending', async () => {
+    const { h, steps } = await openDeferred();
+    await takeUp(h);
+    const before = [h.calls.length, h.statuses.length, h.traces().length] as const;
+    const result = await h.say('Start over.', AbortSignal.abort(new Error('the host gave up')));
+    // external-steps-12: the turn is on record as any other, and it drops
+    // and refuses nothing.
+    expect(result).toMatchObject({ outcome: 'aborted', error: { message: 'the host gave up' } });
+    expect(result.refusal).toBeUndefined();
+    const traced = h.traces().slice(before[2]);
+    expect(traced.map(({ type }) => type)).toEqual(['boss.input.received', 'boss.input.settled']);
+    expect(traced[0]!.payload).toMatchObject({ text: 'Start over.' });
+    expect(traced[1]!.payload).toMatchObject({ outcome: 'aborted' });
+    expect([h.calls.length, h.statuses.length]).toEqual(before.slice(0, 2));
+    expect(h.runtime.describe!().pendingSteps).toEqual(steps);
+
+    expect(pending(await submit(h, steps[0]!, 'proposed', CODER))).toEqual([steps[1]]);
+    h.players.coder.push(DEFERRED);
+    expect(statesOf(pending(await submit(h, steps[1]!, 'proposed', REVIEWER)))).toEqual([SYNTHESIS]);
+    expect(h.judgePrompts).toEqual([]);
+    h.spent();
   });
 
   it('finishes each of two pending steps aborted on disposal', async () => {
@@ -433,6 +457,51 @@ describe('external-steps-10: DECIDE on deferring ports, across restores', () => 
       outcome: 'failed', refusal: { code: 'unknown-step', detail: expect.any(String) },
     });
     expect(h.snapshot()).toEqual(parked);
+    h.spent();
+  });
+
+  it.each([
+    ['the runtime that deferred it', false],
+    ['a runtime restored with it', true],
+  ] as const)('resolves only once the aborted exchange of a dropped step is saved, on %s', async (_on, restored) => {
+    const { h, records, steps } = await openDeferred();
+    await submit(h, steps[0]!, 'needsBossReply', 'Which store?');
+    await submit(h, steps[1]!, 'needsBossReply', 'Which queue?');
+    h.players.coder.push(DEFERRED);
+    pending(await answer(h, CODER_PROPOSAL, 'The file store.'));
+    if (restored) await takeUp(h);
+
+    // The host is slow to save the dropped step's record.
+    const save = h.onStep!;
+    let begin!: () => void;
+    let release!: () => void;
+    const begun = new Promise<void>((resolve) => { begin = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    onTestFinished(() => release());
+    h.onStep = async (step, at) => {
+      if (step.stateId === CODER_PROPOSAL && (step.result as { exchange?: string } | undefined)?.exchange === 'aborted') {
+        begin();
+        await held;
+      }
+      await save(step, at);
+    };
+    h.players.reviewer.push({ status: 'error', error: 'reviewer is down' });
+    let resolved = false;
+    const boundary = answer(h, REVIEWER_PROPOSAL, 'The durable queue.')
+      .finally(() => { resolved = true; });
+    await begun;
+    // external-steps-7: the machine has left the step's state, and the
+    // boundary that took it there waits for the save.
+    await sleep(100);
+    expect(h.traces('fsm.transition').at(-1)!.payload).toMatchObject({ state: { stateId: 'failed' } });
+    expect(resolved).toBe(false);
+    expect(paired(h, records, CODER_PROPOSAL)[1]!.saved).toEqual([]);
+
+    release();
+    expect(await boundary).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+    expect(paired(h, records, CODER_PROPOSAL)[1]).toEqual({
+      finished: ['aborted'], saved: [[undefined, { exchange: 'aborted' }]],
+    });
     h.spent();
   });
 });

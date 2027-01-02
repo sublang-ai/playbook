@@ -3180,6 +3180,21 @@ export function createXStatePlaybookRuntime(machine, spec) {
         // the `ok` result its exchange ends with.
         const submittedOutputs = new WeakMap();
         const pendingStepListeners = new Set();
+        // external-steps-7: each player invocation's run until its last save,
+        // and the runs of steps dropped while pending, which a boundary awaits.
+        const playerRuns = new Map();
+        const droppedRuns = new Set();
+        // external-steps-4: the invocation of each held result a restore rejoined.
+        const restoredHeldInputs = new Map();
+        /** Settlement of the machine and of every step dropped on the way. */
+        async function waitForSettlement(signal) {
+            await waitForPlaybookQuiescence(actor, {
+                ...quiescenceObservers(),
+                ...(signal === undefined ? {} : { signal }),
+            });
+            while (droppedRuns.size > 0)
+                await Promise.all([...droppedRuns]);
+        }
         function notifyPendingSteps() {
             for (const listener of [...pendingStepListeners])
                 listener();
@@ -3796,7 +3811,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 actor = buildActor(checkpoint.machine);
                 suppressInspectionEmissions = false;
                 actor.start();
-                await waitForPlaybookQuiescence(actor, quiescenceObservers());
+                await waitForSettlement();
             }
             finally {
                 acceptedStepResult = undefined;
@@ -4025,6 +4040,56 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
             }
         }
+        /**
+         * external-steps-4: what a snapshot says of its pending steps and held
+         * results is what the machine's own invocations declare: each step's
+         * role and outcomes, each held result an outcome its invocation's guards
+         * admit, and no working state left without its invocation.
+         */
+        function assertRestoredSteps(kind) {
+            const mismatch = (detail) => new TypeError(`createPlaybookRuntime.${kind}: ${label} runtime snapshot ${detail}`);
+            const current = actor.getSnapshot();
+            const describe = (input) => describeStepOutcomes(input, outcomeAuthority?.governedPlayerStates[input.stateId], extractFields);
+            for (const { entry, input } of pendingSteps.values()) {
+                const { stateId, roleId, outcomes } = entry.step;
+                if (input === undefined ||
+                    requireRoleId(input) !== roleId ||
+                    stableJson(describe(input), 'pending step outcomes') !==
+                        stableJson(outcomes, 'pending step outcomes')) {
+                    throw mismatch(`pending step ${stateId} does not describe its invocation`);
+                }
+            }
+            for (const { held } of stepGroups) {
+                for (const { stateId, result } of held) {
+                    const input = restoredHeldInputs.get(stateId);
+                    const declared = input === undefined
+                        ? undefined
+                        : describe(input).find(({ outcome }) => outcome === result.guard);
+                    let admitted = false;
+                    try {
+                        admitted =
+                            input !== undefined &&
+                                declared !== undefined &&
+                                Object.keys(result).sort().join('\0') ===
+                                    ['guard', ...declared.fields.map(({ name }) => name)].sort().join('\0') &&
+                                admitsPlayerOutcome(current, input, result);
+                    }
+                    catch {
+                        // A guard that throws admits nothing.
+                    }
+                    if (!admitted) {
+                        throw mismatch(`held result of ${stateId} is not an outcome its invocation admits`);
+                    }
+                }
+            }
+            restoredHeldInputs.clear();
+            const stranded = pendingSteps.size > 0 || stepGroups.length > 0
+                ? strandedState(current)
+                : undefined;
+            if (stranded !== undefined) {
+                throw mismatch(`leaves ${stranded} active with no invocation and no pending step`);
+            }
+        }
         function validateRecoveryCheckpoint(checkpoint) {
             if (!checkpoint)
                 return;
@@ -4122,6 +4187,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     dropped = pendingSteps.get(stateId) === step;
                     if (dropped) {
                         pendingSteps.delete(stateId);
+                        const ending = playerRuns.get(stateId);
+                        if (ending !== undefined) {
+                            droppedRuns.add(ending);
+                            void ending.then(() => droppedRuns.delete(ending));
+                        }
                         notifyPendingSteps();
                     }
                     resolve(undefined);
@@ -4760,7 +4830,18 @@ export function createXStatePlaybookRuntime(machine, spec) {
         function playerActor() {
             return createPlayerBridge({
                 run: (input, signal, execute) => {
-                    const run = (stepSignal) => runJournalledStep('player', input, stepSignal, () => execute(stepSignal));
+                    const run = (stepSignal) => {
+                        const work = runJournalledStep('player', input, stepSignal, () => execute(stepSignal));
+                        // external-steps-7: a step dropped while pending is settled
+                        // before its boundary returns.
+                        const ended = work.then(() => undefined, () => undefined);
+                        playerRuns.set(input.stateId, ended);
+                        void ended.then(() => {
+                            if (playerRuns.get(input.stateId) === ended)
+                                playerRuns.delete(input.stateId);
+                        });
+                        return work;
+                    };
                     const parallelState = parallelProfile?.parallelStateByWorkingStateId.get(input.stateId);
                     if (parallelState === undefined)
                         return run(signal);
@@ -4768,6 +4849,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     // external-steps-4: a restored member whose call had ended goes
                     // on with the result its group held, and no second record.
                     const held = group.held.find((entry) => entry.stateId === input.stateId);
+                    if (held !== undefined)
+                        restoredHeldInputs.set(input.stateId, input);
                     return runGroupMember(group, input.stateId, signal, held === undefined ? run : async () => held.result);
                 },
                 resolveRoleId: requireRoleId,
@@ -6163,6 +6246,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 throw new TypeError(`createPlaybookRuntime.adopt: ${label} runtime snapshot carries pending steps`);
             }
             validatePendingSteps(boundSnapshot);
+            if (boundSession.ports.recordStep === undefined &&
+                boundSnapshot.pendingSteps?.some(({ stepRecord }) => stepRecord !== undefined)) {
+                throw new TypeError(`createPlaybookRuntime.${kind}: ${label} runtime snapshot pending step has a start record and the session has no recordStep port`);
+            }
             if (declaredActors.has('captain') &&
                 boundSnapshot.sequences.captainCall === undefined) {
                 throw new TypeError('runtime snapshot sequences.captainCall is required for a direct-Captain artifact');
@@ -6300,6 +6387,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     [...pendingSteps.values()].some((step) => step.restored)) {
                     throw new Error(`createPlaybookRuntime.${kind}: restored pending steps do not match the machine's invocations`);
                 }
+                assertRestoredSteps(kind);
                 const restoredState = normalizePlaybookSnapshot(actor.getSnapshot(), {
                     stepsPending: pendingStepsAccount(actor.getSnapshot()),
                     ...(suspendedCall === undefined
@@ -6539,7 +6627,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             finally {
                                 admittedEntry = undefined;
                             }
-                            await waitForPlaybookQuiescence(actor, quiescenceObservers());
+                            await waitForSettlement();
                         }
                         finally {
                             answeredQuestionStateId = undefined;
@@ -6974,7 +7062,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                         heldCall = undefined;
                                     }
                                     actor.send(candidate.event);
-                                    await waitForPlaybookQuiescence(actor, quiescenceObservers());
+                                    await waitForSettlement();
                                     run = runResultFor(settledOutcome(signal));
                                 }
                                 throwControlPlaneFailure();
@@ -7086,9 +7174,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
             },
             async handleBossInput({ text, signal, onAccepted, }) {
                 assertBoundaryOpen('handleBossInput');
-                // external-steps-7: while a step is pending Boss's text classifies
-                // nothing and changes nothing.
-                if (text.trim() !== '' && pendingSteps.size > 0) {
+                // external-steps-12: while a step is pending Boss's text classifies
+                // nothing and changes nothing. A boundary entered aborted settles
+                // `aborted` as any other does (DR-036 §5).
+                if (text.trim() !== '' && pendingSteps.size > 0 && !signal.aborted) {
                     return {
                         ...runResultFor('step'),
                         refusal: {
@@ -7126,7 +7215,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         operationFailure = { error };
                     }
                     try {
-                        await waitForPlaybookQuiescence(actor, quiescenceObservers());
+                        await waitForSettlement();
                         result = runResultFor(settledOutcome(input.signal));
                     }
                     catch (error) {
@@ -7214,11 +7303,21 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 if (described === undefined) {
                     return refuse('undeclared-outcome', `${stateId} declares no outcome ${JSON.stringify(input.outcome)}; it declares ${step.entry.step.outcomes.map(({ outcome }) => outcome).join(', ')}`);
                 }
-                const stated = input.fields ?? {};
                 const owned = described.fields
                     .filter(({ from }) => from === 'fields')
                     .map(({ name }) => name);
-                if (!isPlainObject(stated) ||
+                // The whole object crosses the JSON boundary once: own enumerable
+                // data properties alone, each a value a snapshot can carry.
+                let stated;
+                try {
+                    stated = snapshotJsonValue(input.fields === undefined ? {} : input.fields, 'fields');
+                }
+                catch (error) {
+                    return refuse('invalid-fields', normalizeError(error).message);
+                }
+                if (stated === null ||
+                    typeof stated !== 'object' ||
+                    Array.isArray(stated) ||
                     Object.keys(stated).length !== owned.length ||
                     owned.some((name) => !Object.hasOwn(stated, name))) {
                     return refuse('invalid-fields', `fields must hold exactly ${owned.length === 0 ? 'no member' : owned.join(', ')} for ${stateId}.${described.outcome}`);
@@ -7227,16 +7326,14 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // the reply as every field the reply itself is.
                 const output = { guard: described.outcome };
                 for (const { name, from } of described.fields) {
-                    if (from === 'reply') {
-                        output[name] = reply;
-                        continue;
-                    }
-                    try {
-                        output[name] = snapshotJsonValue(stated[name], `fields.${name}`);
-                    }
-                    catch (error) {
-                        return refuse('invalid-fields', normalizeError(error).message);
-                    }
+                    Object.defineProperty(output, name, {
+                        value: from === 'reply'
+                            ? reply
+                            : Object.getOwnPropertyDescriptor(stated, name).value,
+                        enumerable: true,
+                        writable: true,
+                        configurable: true,
+                    });
                 }
                 let admitted;
                 try {
@@ -7269,10 +7366,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         pendingSteps.delete(stateId);
                         // The reply is saved as given; only its fields take it trimmed.
                         step.submit({ reply: input.reply, output: output });
-                        await waitForPlaybookQuiescence(actor, {
-                            ...quiescenceObservers(),
-                            signal: stranded.signal,
-                        });
+                        await waitForSettlement(stranded.signal);
                         throwControlPlaneFailure();
                         result = runResultFor(settledOutcome(signal));
                     }

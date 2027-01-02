@@ -291,12 +291,18 @@ agent that called your program or a person. The turn then ends with the outcome
 another process deliver what came back. The playbook's own rules decide what
 follows, as for a player of yours, and no playbook needs recompiling.
 
-The first process starts the run and saves it. `ports` and `roleBindings` are
-those of the [example above](#constructing-a-runtime-against-your-own-ports):
+Every process builds the session the same way and ends its turn the same way:
+it saves the new position first and only then hands out the work that
+position holds. `ports` and `roleBindings` are those of the
+[example above](#constructing-a-runtime-against-your-own-ports):
 
 ```ts
 import createPlaybookRuntime from '@sublang/playbook/review/playbook';
-import type { PlaybookSession } from '@sublang/playbook/runtime';
+import type {
+  PlaybookRunResult,
+  PlaybookRuntime,
+  PlaybookSession,
+} from '@sublang/playbook/runtime';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 
@@ -310,6 +316,37 @@ const openSession = (sessionId: string): PlaybookSession => ({
   ports: { ...ports, callPlayer: async () => ({ status: 'deferred' }) },
 });
 
+async function handOver(
+  runtime: PlaybookRuntime,
+  sessionId: string,
+  run: PlaybookRunResult,
+): Promise<void> {
+  if (run.refusal !== undefined) {
+    // Nothing changed: correct what you sent and send it again.
+    console.error(run.refusal.code, run.refusal.detail);
+    return;
+  }
+  if (run.outcome === 'terminal') {
+    console.log(run.stateDescription, run.output);
+    await rm('run.json', { force: true });
+    return;
+  }
+  // Save the position before anyone can act on what it holds.
+  const snapshot = runtime.exportSnapshot!();
+  await writeFile('run.json', JSON.stringify({ sessionId, snapshot }));
+  if (run.outcome === 'step') {
+    // Give the worker each step's prompt, and its outcomes to choose from.
+    for (const { stepId, prompt, outcomes } of run.steps) {
+      console.log(stepId, prompt, outcomes);
+    }
+  }
+  // A question the run now waits on, to answer by its id.
+  for (const { questionId, question } of runtime.describe!().pendingQuestions) {
+    console.log(questionId, question);
+  }
+  if (run.outcome === 'failed') console.error(run.error);
+}
+
 export async function start(text: string): Promise<void> {
   const sessionId = randomUUID();
   const runtime = createPlaybookRuntime({});
@@ -318,14 +355,7 @@ export async function start(text: string): Promise<void> {
     text,
     signal: new AbortController().signal,
   });
-  if (run.outcome === 'step') {
-    // Give the worker each step's prompt, and its outcomes to choose from.
-    for (const { stepId, prompt, outcomes } of run.steps) {
-      console.log(stepId, prompt, outcomes);
-    }
-  }
-  const snapshot = runtime.exportSnapshot!();
-  await writeFile('run.json', JSON.stringify({ sessionId, snapshot }));
+  await handOver(runtime, sessionId, run);
 }
 ```
 
@@ -335,17 +365,23 @@ not pass it. Pass a value for each field with `from: 'fields'`, and only for
 those.
 
 A later process restores the run, in place of `init`, under the same session
-id, options and working directory. It then submits what the worker returned:
+id, options and working directory. It then submits what the worker returned,
+or answers a question, and hands over whatever comes next:
 
 ```ts
+async function resume(): Promise<{ runtime: PlaybookRuntime; sessionId: string }> {
+  const { sessionId, snapshot } = JSON.parse(await readFile('run.json', 'utf8'));
+  const runtime = createPlaybookRuntime({});
+  await runtime.restore!(openSession(sessionId), snapshot);
+  return { runtime, sessionId };
+}
+
 export async function submit(
   stepId: string,
   outcome: string,
   reply: string,
 ): Promise<void> {
-  const { sessionId, snapshot } = JSON.parse(await readFile('run.json', 'utf8'));
-  const runtime = createPlaybookRuntime({});
-  await runtime.restore!(openSession(sessionId), snapshot);
+  const { runtime, sessionId } = await resume();
   const run = await runtime.submitStep!({
     stepId,
     outcome,
@@ -353,26 +389,26 @@ export async function submit(
     // fields: { … } where the outcome asks for any
     signal: new AbortController().signal,
   });
-  if (run.refusal !== undefined) {
-    // Nothing changed: correct the submission and send it again.
-    console.error(run.refusal.code, run.refusal.detail);
-    return;
-  }
-  if (run.outcome === 'terminal') {
-    console.log(run.stateDescription, run.output);
-    await rm('run.json');
-    return;
-  }
-  // The next step, a question or a failure: save the new position first.
-  const next = runtime.exportSnapshot!();
-  await writeFile('run.json', JSON.stringify({ sessionId, snapshot: next }));
+  await handOver(runtime, sessionId, run);
+}
+
+export async function answer(questionId: string, text: string): Promise<void> {
+  const { runtime, sessionId } = await resume();
+  const run = await runtime.answerQuestion!({
+    questionId,
+    answer: text,
+    signal: new AbortController().signal,
+  });
+  await handOver(runtime, sessionId, run);
 }
 ```
 
 An accepted submission runs the playbook on to its next stop, its script steps
 included. Replace the saved snapshot every time, and delete it when the run
-finishes. An old one still holds the
-step you submitted, and submitting to it repeats the work that followed.
+finishes. An old one still holds the step you submitted, and submitting to it
+repeats the work that followed. A run that ends `failed` is saved too: restore
+it and pass one of `runtime.describe!().actions` to `apply`, whose receipt
+holds the next result as `run`.
 
 **Refusals.** Any result can carry `refusal`, whose `code` says what was wrong
 and whose `detail` is text you can show the worker. The workflow may not admit
@@ -381,31 +417,24 @@ an outcome at that moment although the step lists it: that is `not-admitted`.
 **Steps that run together.** A playbook such as DECIDE starts two steps at
 once, and `steps` lists both. Submit them in any order. The first accepted
 submission returns `step` again with the one still waiting, and the run goes
-on when both are in. You can defer one and serve the other yourself.
+on when both are in; a question one of them asks appears only then. You can
+defer one and serve the other yourself.
 
 **Questions.** When the worker needs an answer, it states the step's question
-outcome, and the run stops with a pending question. Read it from
-`runtime.describe!().pendingQuestions` and answer by its id:
+outcome, and the run stops with a pending question, which
+`runtime.describe!().pendingQuestions` lists. Answer it by its id with
+`answerQuestion`, as `answer` does above. The answer reaches the workflow word
+for word, without a judge call, and the next prompt includes it.
+`handleBossInput` also takes an answer, but has the judge read it, and while a
+step is waiting it refuses any nonblank text with `steps-pending`.
 
-```ts
-await runtime.answerQuestion!({
-  questionId,
-  answer: 'Merge it after the release.',
-  signal: new AbortController().signal,
-});
-```
-
-The answer reaches the workflow word for word, without a judge call, and the
-next prompt includes it. `handleBossInput` also takes an answer, but has the
-judge read it, and while a step is waiting it refuses any text with
-`steps-pending`.
-
-**How a waiting step ends.** It waits for as long as you keep the snapshot. It
-ends when its submission is accepted, when a step running beside it fails, or
-when you `dispose()` the runtime. Submitting to it later returns
-`unknown-step`. Disposing reports the step as aborted on the trace but leaves
-your saved snapshot good, so a process that hands the run over can exit
-without it. To drop a run, delete the snapshot.
+**How a waiting step ends.** It waits for as long as you keep the snapshot. In
+a running runtime it ends when its submission is accepted or when a step
+running beside it fails; submitting to it after that returns `unknown-step`.
+`dispose()` ends the runtime, which then takes no more calls, and reports the
+step as aborted on the trace. Your saved snapshot stays good and still holds
+the step, so a process that hands the run over can exit without disposing. To
+drop a run, delete the snapshot.
 
 **Nested playbooks.** When a child's turn ends with `step`, return
 `{ state: 'suspended', childSessionId }` from `callPlaybook`, and give the

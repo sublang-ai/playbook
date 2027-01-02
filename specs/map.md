@@ -138,7 +138,7 @@ meta.md       The spec of specs
 | File | Summary |
 | --- | --- |
 | [compiler-verification.md](packages/compiler-verification.md) | Compiler-owned checking and public-entry coverage witnesses in published phase definitions |
-| [external-steps.md](packages/external-steps.md) | Player steps deferred by the host: pending-step settlement and description, snapshot and restore, submission with guard admission and typed refusal, judge-free question answers, and what ends a pending step |
+| [external-steps.md](packages/external-steps.md) | Player steps deferred by the host: pending-step settlement and description, snapshot and restore, submission with guard admission and typed refusal, judge-free question answers, what ends a pending step, and Boss text refused while one is pending |
 | [call-continuation.md](packages/call-continuation.md) | A player step's call across exchanges: its identity and count on record before each exchange, the settlement of an exchange, the reading and the authored follow-up, the allowance, a call parked open, retry as its continuation, members of a parallel group |
 | [troubleshooting.md](packages/troubleshooting.md) | The run's record and its scoping, the outline in every decision, the read-only investigation Boss asks for, the diagnosis and what it may quote, and the order of a turn that stops a run |
 | [delivered-runs.md](packages/delivered-runs.md) | Run-scoped delivery proof, reporting on success and at stops, and host-selected successful closure |

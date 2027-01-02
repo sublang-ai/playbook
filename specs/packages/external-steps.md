@@ -46,7 +46,7 @@ While steps are pending and no public boundary is active, `exportSnapshot` shall
 - the invocation's start checkpoint, where the step has one [[recovery-1](recovery.md#recovery-1)], a parallel member having none, stays the snapshot's `recoveryCheckpoint`;
 - `stepGroups` is a list omitted when empty, one entry per unreleased group of a parallel state [[playbook-runtime-90](playbook-runtime.md#playbook-runtime-90)] in the order entered: `members`, the working states that were entered together, so a region that resumed alone is a group of one whatever else is pending, and `held`, in acceptance order, the `{ stateId, result }` of each member whose call ended with an accepted result, by a submission or by the host's own player;
 - `restore` re-creates each pending step and held result at its working state without calling `callPlayer` or `callJudge`, saving another start or counting another exchange, so a later reply record, result record and trace finish pair with the original start, and each restored group releases its results as the group that was entered does;
-- `restore` rejects a snapshot whose entries do not account for exactly its active working states, or whose parallel member is in no group or in more than one;
+- `restore` rejects a snapshot whose entries do not account for exactly its active working states, whose parallel member is in no group or in more than one, whose pending step names another role or other outcomes and field ownership than its invocation declares, whose held result is not an outcome its invocation's guards admit, or whose pending step has a start record while the session has no `recordStep` port;
 - the control view carries the pending steps' descriptions as optional `pendingSteps`;
 - `adopt` rejects a snapshot that carries `pendingSteps`.
 
@@ -59,7 +59,7 @@ When `submitStep({ stepId, outcome, reply, fields?, signal })` is called, the ru
 | `stepId` names a pending step | `unknown-step` |
 | `reply` holds text after trimming | `blank-reply` |
 | `outcome` is one of the step's described outcomes | `undeclared-outcome` |
-| `fields` holds exactly the outcome's semantic-owned fields, each a JSON value a snapshot can carry | `invalid-fields` |
+| `fields`, omitted meaning none, is a plain object of own enumerable data properties a snapshot can carry as JSON, holding exactly the outcome's semantic-owned fields | `invalid-fields` |
 | The invocation's guards, evaluated alone over the complete proposed output as for a judged reply [[playbook-runtime-77](playbook-runtime.md#playbook-runtime-77)], select an arm marked with that outcome, or the outcome has no marked arm | `not-admitted`, or `guard-fault` where a guard throws |
 
 - The proposed output is `{ guard: outcome }` with the submitted fields unchanged and every presentation-owned field taken from the trimmed `reply`; field ownership is checked as for a judged reply, while the value shapes recorded for the judge's contract are not applied, the guards alone judging the values.
@@ -82,9 +82,14 @@ When `answerQuestion({ questionId, answer, signal })` is called, the runtime sha
 
 While a step is pending, the runtime shall keep it until its submission is accepted, and shall end it otherwise only as follows:
 
-- `handleBossInput` with nonblank text classifies nothing, changes nothing and resolves the `step` result carrying `refusal: { code: 'steps-pending', detail }`;
-- when the machine leaves the step's working state without its accepted result, as when a sibling of its parallel group fails, or the runtime is disposed, the step is dropped, its trace finishing `aborted`, and a later submission naming it is refused as `unknown-step`;
-- a step the machine leaves has its exchange saved as aborted [[call-continuation-6](call-continuation.md#call-continuation-6)], while disposal and a failed `restore` save nothing for it, a failed `restore` finishing no trace either, so a snapshot that holds the step continues it.
+- when the machine leaves the step's working state without its accepted result, as when a sibling of its parallel group fails, the step is dropped, its trace finishing `aborted` and its exchange saved as aborted [[call-continuation-6](call-continuation.md#call-continuation-6)] before the boundary that left the state resolves, and a later submission naming it is refused as `unknown-step`;
+- when the runtime is disposed, the step is dropped, its trace finishing `aborted` and nothing saved for it, the disposed runtime taking no further call;
+- a failed `restore` finishes no trace and saves nothing for the step;
+- a snapshot that holds a step that disposal or a failed `restore` dropped continues it in a runtime restored from it.
+
+### external-steps-12
+
+While a step is pending, when `handleBossInput` is called with nonblank text and a signal not already aborted, the runtime shall classify nothing, emit no trace, change nothing and resolve the `step` result carrying `refusal: { code: 'steps-pending', detail }`, a signal already aborted settling the turn `aborted` with its input traces as at any other time ([DR-036](../decisions/036-coherent-abort-settlement.md) §5).
 
 ## Verification
 
@@ -93,12 +98,12 @@ While a step is pending, the runtime shall keep it until its submission is accep
 When an integration test runs the shipped REVIEW artifact on ports whose `callPlayer` always defers, exporting the snapshot after each boundary, parsing it from JSON and restoring it into a new runtime instance before the next, it shall assert:
 
 - the first boundary resolves `step` with one step whose prompt and outcomes equal those an in-process run of the same artifact gives its player and its judge, each outcome's meaning and field guidance equal to the artifact's authored description, and no guard evaluated to describe it [[external-steps-1](#external-steps-1)] [[external-steps-2](#external-steps-2)] [[external-steps-3](#external-steps-3)];
-- each restore calls no port, and the restored control view lists the same step [[external-steps-4](#external-steps-4)];
+- each restore calls no port, and the restored control view lists the same step, while a snapshot that drops an active member with its invocation, names an undeclared outcome or another field ownership, holds a result its invocation does not admit, or keeps a start record for a session without `recordStep` is rejected with no port called [[external-steps-4](#external-steps-4)];
 - submissions reach the same states, accepted-outcome records and terminal result as the in-process run given the same outcomes, with `callJudge` never called [[external-steps-5](#external-steps-5)].
 
 ### external-steps-9
 
-When an integration test submits to one pending step of a shipped artifact, it shall assert each refusal code of the check table on its own case, `guard-fault` on a fixture machine whose guard throws by design, with the snapshot exported after each refusal equal to the one before it, and then an accepted submission after those refusals [[external-steps-5](#external-steps-5)]; that a step whose guards admit an outcome only within a limit still describes that outcome past the limit and refuses its submission as `not-admitted`, the step staying pending [[external-steps-3](#external-steps-3)] [[external-steps-5](#external-steps-5)]; and that an artifact whose accepted outcome re-enters no invocation makes the boundary reject with a control error [[external-steps-5](#external-steps-5)].
+When an integration test submits to one pending step of a shipped artifact, it shall assert each refusal code of the check table on its own case, `invalid-fields` also for an accessor, a symbol-keyed or non-enumerable member and a non-object, a field named `__proto__` kept as given, `guard-fault` on a fixture machine whose guard throws by design, with the snapshot exported after each refusal equal to the one before it, and then an accepted submission after those refusals [[external-steps-5](#external-steps-5)]; that a step whose guards admit an outcome only within a limit still describes that outcome past the limit and refuses its submission as `not-admitted`, the step staying pending [[external-steps-3](#external-steps-3)] [[external-steps-5](#external-steps-5)]; and that an artifact whose accepted outcome re-enters no invocation makes the boundary reject with a control error [[external-steps-5](#external-steps-5)].
 
 ### external-steps-10
 
@@ -107,7 +112,8 @@ When an integration test runs the shipped DECIDE artifact on deferring ports acr
 - the proposal boundary resolves two pending steps in one group, and the first accepted submission resolves `step` with the other alone while the machine stays in the group [[external-steps-2](#external-steps-2)] [[external-steps-5](#external-steps-5)];
 - a snapshot taken between the two submissions restores the held result, and the second submission joins the group with both, also when the steps are submitted in the reverse of their start order, every start record and start trace pairing with its own reply, result and finish across the restore, and also where one member's own player returned an accepted result before the restore while its sibling stayed pending, and where two regions that resumed one after the other, each after its own Boss reply, are restored as two groups of one [[external-steps-4](#external-steps-4)];
 - a submission whose outcome asks Boss leaves a pending question that `answerQuestion` answers without a judge call, the next prompt carrying the exchange, while a blank answer, an unknown question and, on a fixture machine whose reply guard rejects, a refused reply leave the pending questions and Boss exchanges unchanged [[external-steps-6](#external-steps-6)];
-- nonblank `handleBossInput` text while a step is pending is refused unchanged, and disposing the runtime finishes each pending step's trace `aborted` [[external-steps-7](#external-steps-7)].
+- nonblank `handleBossInput` text while a step is pending is refused unchanged with no trace, and settles `aborted` with its input traces where its signal is already aborted [[external-steps-12](#external-steps-12)];
+- a step dropped by its sibling's failure has its aborted exchange saved before the boundary resolves, also on a restored runtime and while that save is delayed, and disposing the runtime finishes each pending step's trace `aborted`, saves nothing and refuses every later call [[external-steps-7](#external-steps-7)].
 
 ### external-steps-11
 
