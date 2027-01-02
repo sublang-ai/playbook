@@ -97,6 +97,11 @@ export interface RuntimeBoundaryCalls {
          * prompt again whichever session it runs on.
          */
         readonly replyLost?: boolean;
+        /**
+         * external-steps-1: the invocation's own signal, without the boundary
+         * that started it, which a step held pending follows alone.
+         */
+        readonly stepSignal?: AbortSignal;
     }): Promise<PlayerResult>;
     /**
      * call-continuation-5: judge the reply the call's last exchange returned:

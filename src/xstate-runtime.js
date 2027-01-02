@@ -616,7 +616,8 @@ export function normalizePlaybookSnapshot(snapshot, options = {}) {
     const busy = tags.includes(BUSY_TAG);
     const suspended = tags.includes(SUSPENDED_TAG);
     const quiescent = machineSnapshot.status !== 'active' ||
-        (!busy && (!suspended || options.pendingCall !== undefined));
+        ((!busy || options.stepsPending === true) &&
+            (!suspended || options.pendingCall !== undefined));
     return {
         value: normalizeStateValue(machineSnapshot.value),
         activeStateIds,
@@ -971,6 +972,8 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         'recoveryCheckpoint',
         'suspendedCall',
         'bossExchanges',
+        'pendingSteps',
+        'stepGroups',
     ], 'runtime snapshot');
     let suspendedCall;
     if (own(snapshot, 'suspendedCall')) {
@@ -1081,7 +1084,8 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
     let recoveryCheckpoint;
     if (own(snapshot, 'recoveryCheckpoint')) {
         const checkpoint = snapshot.recoveryCheckpoint;
-        if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0) || !isRecord(checkpoint)) {
+        // external-steps-4: a pending step keeps its invocation's checkpoint.
+        if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0 && !own(snapshot, 'pendingSteps')) || !isRecord(checkpoint)) {
             throw new TypeError('runtime recoveryCheckpoint requires an interrupted state and an object');
         }
         rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'result', 'reply', 'backgroundTasks', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
@@ -1157,6 +1161,13 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
             return Object.freeze(question === undefined ? { reply } : { question, reply });
         }));
     }
+    const { pendingSteps, stepGroups } = snapshotPendingSteps(snapshot, state, sequences.turn);
+    if (pendingSteps === undefined &&
+        state.status === 'active' &&
+        state.quiescent &&
+        state.tags.includes(BUSY_TAG)) {
+        throw new TypeError(`runtime snapshot quiescent state tagged ${BUSY_TAG} requires pendingSteps`);
+    }
     const fields = {
         playbookId,
         machine,
@@ -1172,7 +1183,183 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         ...fields,
         ...(suspendedCall === undefined ? {} : { suspendedCall }),
         ...(bossExchanges === undefined ? {} : { bossExchanges }),
+        ...(pendingSteps === undefined ? {} : { pendingSteps }),
+        ...(stepGroups === undefined ? {} : { stepGroups }),
     });
+}
+/**
+ * external-steps-4: the steps a snapshot holds open and the unreleased
+ * parallel groups they belong to. Whether they account for the machine's
+ * active working states is the engine's to check, which holds the machine.
+ */
+function snapshotPendingSteps(snapshot, state, turn) {
+    if (!own(snapshot, 'pendingSteps')) {
+        if (own(snapshot, 'stepGroups')) {
+            throw new TypeError('runtime snapshot stepGroups requires pendingSteps');
+        }
+        return {};
+    }
+    const list = snapshot.pendingSteps;
+    if (!Array.isArray(list) || list.length === 0) {
+        throw new TypeError('runtime snapshot pendingSteps must be a nonempty list');
+    }
+    if (state.status !== 'active' || !state.quiescent) {
+        throw new TypeError('runtime snapshot pendingSteps requires an active quiescent state');
+    }
+    const stepIds = new Set();
+    const pendingStateIds = new Set();
+    const activeState = (value, path) => {
+        const stateId = requireNonEmptyString(value, path);
+        if (!state.activeStateIds.includes(stateId)) {
+            throw new TypeError(`${path} must be active in snapshot state`);
+        }
+        return stateId;
+    };
+    const pendingSteps = Object.freeze(list.map((entry, index) => {
+        const path = `runtime snapshot pendingSteps[${index}]`;
+        if (!isRecord(entry))
+            throw new TypeError(`${path} must be an object`);
+        rejectUnknownKeys(entry, ['step', 'call', 'stepRecord', 'trace'], path);
+        const { step, call, trace } = entry;
+        if (!isRecord(step))
+            throw new TypeError(`${path}.step must be an object`);
+        rejectUnknownKeys(step, ['stepId', 'stateId', 'roleId', 'prompt', 'outcomes'], `${path}.step`);
+        const stepId = requireUuid(step.stepId, `${path}.step.stepId`);
+        const stateId = activeState(step.stateId, `${path}.step.stateId`);
+        if (stepIds.has(stepId) || pendingStateIds.has(stateId)) {
+            throw new TypeError(`${path}.step repeats a pending step`);
+        }
+        stepIds.add(stepId);
+        pendingStateIds.add(stateId);
+        if (!Array.isArray(step.outcomes) || step.outcomes.length === 0) {
+            throw new TypeError(`${path}.step.outcomes must be a nonempty list`);
+        }
+        const outcomes = step.outcomes.map((outcome, at) => {
+            const outcomePath = `${path}.step.outcomes[${at}]`;
+            if (!isRecord(outcome))
+                throw new TypeError(`${outcomePath} must be an object`);
+            rejectUnknownKeys(outcome, ['outcome', 'meaning', 'fields'], outcomePath);
+            if (typeof outcome.meaning !== 'string' || !Array.isArray(outcome.fields)) {
+                throw new TypeError(`${outcomePath} must carry a meaning and its fields`);
+            }
+            const fields = outcome.fields.map((field, fieldAt) => {
+                const fieldPath = `${outcomePath}.fields[${fieldAt}]`;
+                if (!isRecord(field))
+                    throw new TypeError(`${fieldPath} must be an object`);
+                rejectUnknownKeys(field, ['name', 'from', 'guidance'], fieldPath);
+                if (field.from !== 'reply' && field.from !== 'fields') {
+                    throw new TypeError(`${fieldPath}.from must be "reply" or "fields"`);
+                }
+                return Object.freeze({
+                    name: requireNonEmptyString(field.name, `${fieldPath}.name`),
+                    from: field.from,
+                    ...(own(field, 'guidance')
+                        ? { guidance: requireNonEmptyString(field.guidance, `${fieldPath}.guidance`) }
+                        : {}),
+                });
+            });
+            return Object.freeze({
+                outcome: requireNonEmptyString(outcome.outcome, `${outcomePath}.outcome`),
+                meaning: outcome.meaning,
+                fields: Object.freeze(fields),
+            });
+        });
+        if (!isRecord(call))
+            throw new TypeError(`${path}.call must be an object`);
+        rejectUnknownKeys(call, ['operationId', 'exchanges'], `${path}.call`);
+        const exchanges = call.exchanges;
+        if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 1) {
+            throw new TypeError(`${path}.call.exchanges must be a positive integer`);
+        }
+        let stepRecord;
+        if (own(entry, 'stepRecord')) {
+            const record = entry.stepRecord;
+            if (!isRecord(record))
+                throw new TypeError(`${path}.stepRecord must be an object`);
+            rejectUnknownKeys(record, ['id', 'allowance'], `${path}.stepRecord`);
+            if (typeof record.allowance !== 'boolean') {
+                throw new TypeError(`${path}.stepRecord.allowance must be boolean`);
+            }
+            stepRecord = Object.freeze({
+                id: requireUuid(record.id, `${path}.stepRecord.id`),
+                allowance: record.allowance,
+            });
+        }
+        if (!isRecord(trace))
+            throw new TypeError(`${path}.trace must be an object`);
+        rejectUnknownKeys(trace, ['callId', 'turnId'], `${path}.trace`);
+        const turnId = trace.turnId;
+        if (turnId !== undefined &&
+            (typeof turnId !== 'number' || !Number.isSafeInteger(turnId) || turnId < 1 || turnId > turn)) {
+            throw new TypeError(`${path}.trace.turnId must be a turn the snapshot has counted`);
+        }
+        return Object.freeze({
+            step: Object.freeze({
+                stepId,
+                stateId,
+                roleId: requireNonEmptyString(step.roleId, `${path}.step.roleId`),
+                prompt: requireNonEmptyString(step.prompt, `${path}.step.prompt`),
+                outcomes: Object.freeze(outcomes),
+            }),
+            call: Object.freeze({
+                operationId: requireUuid(call.operationId, `${path}.call.operationId`),
+                exchanges,
+            }),
+            ...(stepRecord === undefined ? {} : { stepRecord }),
+            trace: Object.freeze({
+                callId: requireNonEmptyString(trace.callId, `${path}.trace.callId`),
+                ...(turnId === undefined ? {} : { turnId }),
+            }),
+        });
+    }));
+    if (!own(snapshot, 'stepGroups'))
+        return { pendingSteps };
+    const groups = snapshot.stepGroups;
+    if (!Array.isArray(groups) || groups.length === 0) {
+        throw new TypeError('runtime snapshot stepGroups must be a nonempty list');
+    }
+    const grouped = new Set();
+    const stepGroups = Object.freeze(groups.map((group, index) => {
+        const path = `runtime snapshot stepGroups[${index}]`;
+        if (!isRecord(group))
+            throw new TypeError(`${path} must be an object`);
+        rejectUnknownKeys(group, ['members', 'held'], path);
+        if (!Array.isArray(group.members) || !Array.isArray(group.held)) {
+            throw new TypeError(`${path} must list its members and held results`);
+        }
+        const members = group.members.map((member, at) => {
+            const stateId = activeState(member, `${path}.members[${at}]`);
+            if (grouped.has(stateId)) {
+                throw new TypeError(`${path}.members[${at}] belongs to another group`);
+            }
+            grouped.add(stateId);
+            return stateId;
+        });
+        const heldStateIds = new Set();
+        const held = group.held.map((entry, at) => {
+            const heldPath = `${path}.held[${at}]`;
+            if (!isRecord(entry))
+                throw new TypeError(`${heldPath} must be an object`);
+            rejectUnknownKeys(entry, ['stateId', 'result'], heldPath);
+            const stateId = requireNonEmptyString(entry.stateId, `${heldPath}.stateId`);
+            if (!members.includes(stateId) || pendingStateIds.has(stateId) || heldStateIds.has(stateId)) {
+                throw new TypeError(`${heldPath}.stateId must name one member that is not pending`);
+            }
+            heldStateIds.add(stateId);
+            if (!isRecord(entry.result) || typeof entry.result.guard !== 'string') {
+                throw new TypeError(`${heldPath}.result must be an accepted step result`);
+            }
+            return Object.freeze({ stateId, result: snapshotJsonValue(entry.result) });
+        });
+        // A group is unreleased only while a member is still pending, and every
+        // other member's call has ended with the result the group holds.
+        if (!members.some((member) => pendingStateIds.has(member)) ||
+            members.some((member) => !pendingStateIds.has(member) && !heldStateIds.has(member))) {
+            throw new TypeError(`${path} must hold a pending step and account for every member`);
+        }
+        return Object.freeze({ members: Object.freeze(members), held: Object.freeze(held) });
+    }));
+    return { pendingSteps, stepGroups };
 }
 export class NestedPlaybookCallError extends Error {
     result;
@@ -1276,6 +1463,11 @@ export function validatePlayerResult(value, path = 'player result') {
     const result = snapshotJsonValue(value, path);
     if (!isRecord(result)) {
         throw new TypeError(`${path} must be an object`);
+    }
+    // DR-129 §1: a deferred step is stated alone.
+    if (result.status === 'deferred') {
+        rejectUnknownKeys(result, ['status'], path);
+        return result;
     }
     rejectUnknownKeys(result, ['status', 'resumeToken', 'finalText', 'error', 'backgroundTasks'], path);
     validateRunStatus(result.status, `${path}.status`);
@@ -2217,18 +2409,18 @@ export function createNestedPlaybookBridge(options) {
  * entered before its host returned the child session id.
  */
 export async function waitForPlaybookQuiescence(actor, options = {}) {
-    const current = actor.getSnapshot();
-    const normalized = normalizePlaybookSnapshot(current, {
+    const quiescent = (snapshot) => normalizePlaybookSnapshot(snapshot, {
         pendingCall: options.pendingCalls?.getPendingCall(),
-    });
-    if (normalized.quiescent)
+        stepsPending: options.pendingSteps?.account(snapshot) ?? false,
+    }).quiescent;
+    const current = actor.getSnapshot();
+    if (quiescent(current))
         return current;
     const waitOptions = {
         ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
     };
-    const waitController = options.pendingCalls
-        ? new AbortController()
-        : undefined;
+    const observed = options.pendingCalls ?? options.pendingSteps;
+    const waitController = observed ? new AbortController() : undefined;
     const forwardAbort = () => waitController?.abort(options.signal?.reason);
     if (waitController && options.signal) {
         if (options.signal.aborted)
@@ -2236,9 +2428,7 @@ export async function waitForPlaybookQuiescence(actor, options = {}) {
         else
             options.signal.addEventListener('abort', forwardAbort, { once: true });
     }
-    const snapshotWait = waitFor(actor, (snapshot) => normalizePlaybookSnapshot(snapshot, {
-        pendingCall: options.pendingCalls?.getPendingCall(),
-    }).quiescent, {
+    const snapshotWait = waitFor(actor, quiescent, {
         ...waitOptions,
         ...(waitController
             ? { signal: waitController.signal }
@@ -2246,25 +2436,28 @@ export async function waitForPlaybookQuiescence(actor, options = {}) {
                 ? { signal: options.signal }
                 : {}),
     });
-    if (!options.pendingCalls)
+    if (!observed)
         return snapshotWait;
-    let unsubscribe = () => undefined;
+    const unsubscribes = [];
     const pendingWait = new Promise((resolve) => {
-        unsubscribe =
-            options.pendingCalls?.subscribePendingCall(() => {
-                const snapshot = actor.getSnapshot();
-                if (normalizePlaybookSnapshot(snapshot, {
-                    pendingCall: options.pendingCalls?.getPendingCall(),
-                }).quiescent) {
-                    resolve(snapshot);
-                }
-            }) ?? unsubscribe;
+        const listener = () => {
+            const snapshot = actor.getSnapshot();
+            if (quiescent(snapshot))
+                resolve(snapshot);
+        };
+        if (options.pendingCalls) {
+            unsubscribes.push(options.pendingCalls.subscribePendingCall(listener));
+        }
+        if (options.pendingSteps) {
+            unsubscribes.push(options.pendingSteps.subscribe(listener));
+        }
     });
     try {
         return await Promise.race([snapshotWait, pendingWait]);
     }
     finally {
-        unsubscribe();
+        for (const unsubscribe of unsubscribes)
+            unsubscribe();
         waitController?.abort(new Error('Playbook quiescence already settled'));
         options.signal?.removeEventListener('abort', forwardAbort);
     }

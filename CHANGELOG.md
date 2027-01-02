@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A step's work can be done outside your program.** A host's `callPlayer` can now return `{ status: 'deferred' }`. The turn then ends with the new `PlaybookRunResult` outcome `step`, whose `steps` give each waiting step's complete prompt and the outcomes a worker can state. Save the run with `exportSnapshot`, exit, and `restore` it in another process without calling the player again: the snapshot carries the waiting steps as `pendingSteps` and `stepGroups`. Deliver the worker's outcome with `PlaybookRuntime.submitStep`, and answer a pending question by its id, without a judge call, with `PlaybookRuntime.answerQuestion`. The workflow's own rules accept the outcome, or the result carries a `refusal` with the reason and nothing changes. Compiled playbooks need no recompiling, and the artifact schema is unchanged. Code that handles every `PlayerResult` status or `PlaybookRunResult` outcome by name must take in the new one. [Embedding guide](docs/embedding.md#doing-a-steps-work-outside-your-program)
+
 ## [23.0.1] - 2026-12-29
 
 ### Fixed

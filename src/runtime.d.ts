@@ -9,7 +9,11 @@ export interface PlayerBackgroundTask {
     readonly subagentType?: string;
 }
 export interface PlayerResult {
-    status: 'ok' | 'aborted' | 'error';
+    /**
+     * `deferred`, with no other member, asks the runtime to hold the step
+     * pending for work done outside the host (DR-129 §1).
+     */
+    status: 'ok' | 'aborted' | 'error' | 'deferred';
     resumeToken?: string;
     finalText?: string;
     error?: string;
@@ -157,7 +161,7 @@ export type PlaybookCallStart = {
     state: 'suspended';
     childSessionId: string;
 };
-export type PlaybookRunResult = {
+export type PlaybookRunResult = ({
     outcome: 'quiescent' | 'no-action';
     state: PlaybookState;
 } | {
@@ -174,7 +178,73 @@ export type PlaybookRunResult = {
     outcome: 'suspended';
     state: PlaybookState;
     pendingCall: PlaybookPendingCall;
+} | {
+    outcome: 'step';
+    state: PlaybookState;
+    steps: readonly PlaybookPendingStep[];
+}) & {
+    refusal?: PlaybookStepRefusal;
 };
+/**
+ * Why a submission, an answer or Boss text changed nothing (DR-129 §3): the
+ * result beside it is what the unchanged machine settles as.
+ */
+export interface PlaybookStepRefusal {
+    readonly code: 'unknown-step' | 'blank-reply' | 'undeclared-outcome' | 'invalid-fields' | 'not-admitted' | 'guard-fault' | 'blank-answer' | 'unknown-question' | 'steps-pending';
+    readonly detail: string;
+    /** The pending step a refused submission named. */
+    readonly stepId?: string;
+}
+/** One field of a pending step's outcome and where its value comes from (DR-129 §2). */
+export interface PlaybookPendingStepField {
+    readonly name: string;
+    /** `reply`: the worker's reply text itself; `fields`: stated beside it. */
+    readonly from: 'reply' | 'fields';
+    /** The placeholder or guidance the outcome's description authors for it. */
+    readonly guidance?: string;
+}
+/** One outcome a pending step declares, as the host's judge is offered it. */
+export interface PlaybookPendingStepOutcome {
+    readonly outcome: string;
+    readonly meaning: string;
+    readonly fields: readonly PlaybookPendingStepField[];
+}
+/** A player step the host deferred, held open for outside work (DR-129). */
+export interface PlaybookPendingStep {
+    readonly stepId: string;
+    readonly stateId: string;
+    readonly roleId: string;
+    /** Complete for a conversation that holds nothing earlier. */
+    readonly prompt: string;
+    readonly outcomes: readonly PlaybookPendingStepOutcome[];
+}
+/** A pending step as a snapshot carries it, with what its later records pair with. */
+export interface PlaybookPendingStepEntry {
+    readonly step: PlaybookPendingStep;
+    readonly call: {
+        readonly operationId: string;
+        readonly exchanges: number;
+    };
+    /** The exchange's start record; absent where the host records no steps. */
+    readonly stepRecord?: {
+        readonly id: string;
+        readonly allowance: boolean;
+    };
+    readonly trace: {
+        readonly callId: string;
+        readonly turnId?: number;
+    };
+}
+/** One unreleased group of a parallel state's working leaves (DR-067 §1). */
+export interface PlaybookStepGroup {
+    /** The working states entered together, in entry order. */
+    readonly members: readonly string[];
+    /** Accepted results the group still holds, in acceptance order. */
+    readonly held: readonly {
+        readonly stateId: string;
+        readonly result: JsonValue;
+    }[];
+}
 export interface PlaybookPorts {
     /**
      * Acknowledge the durable start, and the position it starts from, before
@@ -290,6 +360,10 @@ export interface PlaybookRuntimeSnapshot {
     suspendedCall?: PlaybookSuspendedCall;
     /** The run's Boss exchanges so far, in order; absent when there are none (DR-090 §1). */
     bossExchanges?: readonly PlaybookBossExchange[];
+    /** Steps held open for outside work, in the order deferred; absent when there are none (DR-129 §4). */
+    pendingSteps?: readonly PlaybookPendingStepEntry[];
+    /** The unreleased parallel groups, in the order entered; absent when there are none. */
+    stepGroups?: readonly PlaybookStepGroup[];
 }
 export interface PlaybookRecoveryCheckpoint {
     readonly id?: string;
@@ -360,6 +434,8 @@ export interface PlaybookControlView {
     stateDescription?: string;
     context?: JsonValue;
     pendingQuestions: readonly PlaybookPendingBossQuestion[];
+    /** Steps held open for outside work; absent when there are none (DR-129 §4). */
+    pendingSteps?: readonly PlaybookPendingStep[];
     lastError?: NormalizedError;
     actions: readonly PlaybookControlAction[];
     readonly delivery?: PlaybookDeliveryView;
@@ -411,6 +487,23 @@ export interface PlaybookRuntime {
     resumePlaybookCall(input: {
         callId: string;
         result: PlaybookCallResult;
+        signal: AbortSignal;
+    }): Promise<PlaybookRunResult>;
+    /**
+     * DR-129 §3: deliver the outcome of a pending step done outside the host.
+     * The machine's guards admit it or the result carries a `refusal`.
+     */
+    submitStep?(input: {
+        stepId: string;
+        outcome: string;
+        reply: string;
+        fields?: Record<string, JsonValue>;
+        signal: AbortSignal;
+    }): Promise<PlaybookRunResult>;
+    /** DR-129 §5: answer an identified pending Boss question without a judge. */
+    answerQuestion?(input: {
+        questionId: string;
+        answer: string;
         signal: AbortSignal;
     }): Promise<PlaybookRunResult>;
     dispose(): Promise<void>;

@@ -67,7 +67,7 @@ function interfaceProperties(src: string, name: string): string[] {
 }
 
 function normalizeType(type: string): string {
-  return type.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, '').replace(/;}/g, '}').replace(/^\|/, '');
+  return type.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, '').replace(/;}/g, '}').replace(/(^|[(:])\|/g, '$1');
 }
 
 function unionMembers(src: string, name: string): string[] {
@@ -206,10 +206,25 @@ function applyMemberSignature(src: string): {
 describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
   // PBRT-35: consistency with the complete link contract.
   it('matches the full link contract on result, resume, session, trace, and runtime shapes', () => {
-    for (const name of ['PlaybookRecoveryCheckpoint', 'PlaybookRecoveryOffer', 'PlaybookStepRecord']) {
+    for (const name of [
+      'PlaybookPendingStep',
+      'PlaybookPendingStepEntry',
+      'PlaybookPendingStepField',
+      'PlaybookPendingStepOutcome',
+      'PlaybookRecoveryCheckpoint',
+      'PlaybookRecoveryOffer',
+      'PlaybookStepGroup',
+      'PlaybookStepRecord',
+      'PlaybookStepRefusal',
+    ]) {
       expect(normalizeType(interfaceBody(runtimeDts, name).replace(/\/\*[\s\S]*?\*\//g, ''))).toEqual(normalizeType(interfaceBody(linkSpec, name).replace(/\/\*[\s\S]*?\*\//g, '')));
     }
-    expect(statusMembers(runtimeDts)).toEqual(['aborted', 'error', 'ok']);
+    expect(statusMembers(runtimeDts)).toEqual([
+      'aborted',
+      'deferred',
+      'error',
+      'ok',
+    ]);
     expect(statusMembers(runtimeDts, 'CaptainResult')).toEqual([
       'aborted',
       'error',
@@ -462,6 +477,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       'delivery?:PlaybookDeliveryView',
       'lastError?:NormalizedError',
       'pendingQuestions:readonlyPlaybookPendingBossQuestion[]',
+      'pendingSteps?:readonlyPlaybookPendingStep[]',
       'recovery?:PlaybookRecoveryOffer',
       'state:PlaybookState',
       'stateDescription?:string',
@@ -528,6 +544,16 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     ).toEqual(
       methodSignature(linkSpec, 'PlaybookRuntime', 'resumePlaybookCall'),
     );
+    // playbook-runtime-34: the optional pair for steps done outside the host.
+    for (const [method, parameters] of [
+      ['submitStep', 'input:{stepId:string;outcome:string;reply:string;fields?:Record<string,JsonValue>;signal:AbortSignal}'],
+      ['answerQuestion', 'input:{questionId:string;answer:string;signal:AbortSignal}'],
+    ]) {
+      for (const source of [runtimeDts, linkSpec]) {
+        expect(methodSignature(source, 'PlaybookRuntime', `${method}\\?`))
+          .toEqual({ parameters, result: 'PlaybookRunResult' });
+      }
+    }
   });
 
   it('keeps the optional delivery surface and readonly evidence in parity', () => {
@@ -718,6 +744,12 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       'PlaybookPendingCall',
       'PlaybookChildDelivery',
       'PlaybookSuspendedCall',
+      'PlaybookPendingStep',
+      'PlaybookPendingStepEntry',
+      'PlaybookPendingStepField',
+      'PlaybookPendingStepOutcome',
+      'PlaybookStepGroup',
+      'PlaybookStepRefusal',
       'PlaybookCallRequest',
       'PlaybookControlAction',
       'PlaybookControlView',

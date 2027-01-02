@@ -7,7 +7,7 @@
 
 Accepted (2026-12-05); revised (2026-12-25).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-063](063-failures-explain-themselves.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md).
-Amended by [DR-123](123-check-the-outcome-before-delivery.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
+Amended by [DR-123](123-check-the-outcome-before-delivery.md), [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md), [DR-129](129-a-steps-work-may-be-done-outside-the-host.md).
 
 ## Context
 
@@ -36,7 +36,7 @@ Amended by [DR-123](123-check-the-outcome-before-delivery.md), [DR-128](128-git-
   - an unbounded exchange: a player that repeats itself is not moved by more of the same words;
   - standing instructions that Boss writes ahead in configuration: his word in the conversation covers the case until a need shows;
   - a new session opened on the Captain's judgment that the old one's content is at fault: the accepted records permit a fresh attempt only on a definite rejection ([DR-049](049-portable-session-contract.md)), a reading without tools cannot establish that fault, and a session that keeps failing stays Boss's to end;
-  - parking a call with the machine still at its working step, or one region of a group alone: every rule that settles a turn or saves a position reads a machine that has left its working states, and a group has no checkpoint to return to.
+  - parking a stopped call with the machine still at its working step, or one region of a group alone, a step the host deferred being the one call that waits there ([DR-129](129-a-steps-work-may-be-done-outside-the-host.md) §1): every rule that settles a turn or saves a position reads a machine that has left its working states, and a group has no checkpoint to return to.
 
 ## Decision
 

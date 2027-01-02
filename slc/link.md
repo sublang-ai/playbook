@@ -213,6 +213,23 @@ interface PlaybookRuntime {
     result: PlaybookCallResult;
     signal: AbortSignal;
   }): Promise<PlaybookRunResult>;
+  /**
+   * DR-129 §3: deliver the outcome of a pending step done outside the host.
+   * The machine's guards admit it or the result carries a `refusal`.
+   */
+  submitStep?(input: {
+    stepId: string;
+    outcome: string;
+    reply: string;
+    fields?: Record<string, JsonValue>;
+    signal: AbortSignal;
+  }): Promise<PlaybookRunResult>;
+  /** DR-129 §5: answer an identified pending Boss question without a judge. */
+  answerQuestion?(input: {
+    questionId: string;
+    answer: string;
+    signal: AbortSignal;
+  }): Promise<PlaybookRunResult>;
   describeDelivery?(): PlaybookDeliveryView;
   acceptChildDelivery?(input: PlaybookChildDelivery): void;
   dispose(): Promise<void>;
@@ -352,6 +369,61 @@ interface PlaybookStepRecord {
   };
 }
 
+/** One field of a pending step's outcome and where its value comes from (DR-129 §2). */
+interface PlaybookPendingStepField {
+  readonly name: string;
+  /** `reply`: the worker's reply text itself; `fields`: stated beside it. */
+  readonly from: 'reply' | 'fields';
+  /** The placeholder or guidance the outcome's description authors for it. */
+  readonly guidance?: string;
+}
+
+/** One outcome a pending step declares, as the host's judge is offered it. */
+interface PlaybookPendingStepOutcome {
+  readonly outcome: string;
+  readonly meaning: string;
+  readonly fields: readonly PlaybookPendingStepField[];
+}
+
+/** A player step the host deferred, held open for outside work (DR-129). */
+interface PlaybookPendingStep {
+  readonly stepId: string;
+  readonly stateId: string;
+  readonly roleId: string;
+  /** Complete for a conversation that holds nothing earlier. */
+  readonly prompt: string;
+  readonly outcomes: readonly PlaybookPendingStepOutcome[];
+}
+
+/** A pending step as a snapshot carries it, with what its later records pair with. */
+interface PlaybookPendingStepEntry {
+  readonly step: PlaybookPendingStep;
+  readonly call: {
+    readonly operationId: string;
+    readonly exchanges: number;
+  };
+  /** The exchange's start record; absent where the host records no steps. */
+  readonly stepRecord?: {
+    readonly id: string;
+    readonly allowance: boolean;
+  };
+  readonly trace: {
+    readonly callId: string;
+    readonly turnId?: number;
+  };
+}
+
+/** One unreleased group of a parallel state's working leaves (DR-067 §1). */
+interface PlaybookStepGroup {
+  /** The working states entered together, in entry order. */
+  readonly members: readonly string[];
+  /** Accepted results the group still holds, in acceptance order. */
+  readonly held: readonly {
+    readonly stateId: string;
+    readonly result: JsonValue;
+  }[];
+}
+
 interface PlaybookDeliveryIdentifier {
   readonly name: string;
   readonly value: string;
@@ -395,6 +467,10 @@ interface PlaybookRuntimeSnapshot {
   suspendedCall?: PlaybookSuspendedCall;
   /** The run's Boss exchanges so far, in order (DR-090). */
   bossExchanges?: readonly PlaybookBossExchange[];
+  /** Steps held open for outside work, in the order deferred; absent when there are none (DR-129 §4). */
+  pendingSteps?: readonly PlaybookPendingStepEntry[];
+  /** The unreleased parallel groups, in the order entered; absent when there are none. */
+  stepGroups?: readonly PlaybookStepGroup[];
 }
 
 interface PlaybookBossExchange {
@@ -402,7 +478,7 @@ interface PlaybookBossExchange {
   readonly reply: string;
 }
 
-type PlaybookRunResult =
+type PlaybookRunResult = (
   | { outcome: 'quiescent' | 'no-action'; state: PlaybookState }
   | {
       outcome: 'failed' | 'aborted';
@@ -420,7 +496,33 @@ type PlaybookRunResult =
       outcome: 'suspended';
       state: PlaybookState;
       pendingCall: PlaybookPendingCall;
-    };
+    }
+  | {
+      outcome: 'step';
+      state: PlaybookState;
+      steps: readonly PlaybookPendingStep[];
+    }
+) & { refusal?: PlaybookStepRefusal };
+
+/**
+ * Why a submission, an answer or Boss text changed nothing (DR-129 §3): the
+ * result beside it is what the unchanged machine settles as.
+ */
+interface PlaybookStepRefusal {
+  readonly code:
+    | 'unknown-step'
+    | 'blank-reply'
+    | 'undeclared-outcome'
+    | 'invalid-fields'
+    | 'not-admitted'
+    | 'guard-fault'
+    | 'blank-answer'
+    | 'unknown-question'
+    | 'steps-pending';
+  readonly detail: string;
+  /** The pending step a refused submission named. */
+  readonly stepId?: string;
+}
 
 type PlaybookRuntimeFactory<Options = unknown> = (
   options: Options,
@@ -484,6 +586,8 @@ a recoverable failure state; `terminal` means top-level final with optional
 JSON output and the exact authored `stateDescription` of the reached final
 state when one is declared; `aborted` means the turn signal ended work; and `suspended` means
 exactly one `pendingCall` is active.
+`step` means one or more player steps are held pending for work outside the host ([DR-129](../specs/decisions/129-a-steps-work-may-be-done-outside-the-host.md)); `steps` lists every one in the order deferred.
+Any outcome may also carry `refusal`, exactly when a submission, an answer, or Boss text was refused and changed nothing (§Pending steps).
 Only the terminal variant may carry `stateDescription`; the runtime shall omit it when the final state declares none and shall never substitute a state id or derive it from opaque output ([DR-037](../specs/decisions/037-terminal-result-meaning.md)).
 Control-plane exceptions reject the runtime method rather than masquerade as a
 recoverable workflow `failed` result.
@@ -563,7 +667,11 @@ interface PlayerBackgroundTask {
 }
 
 interface PlayerResult {
-  status: 'ok' | 'aborted' | 'error';
+  /**
+   * `deferred`, with no other member, asks the runtime to hold the step
+   * pending for work done outside the host (DR-129 §1).
+   */
+  status: 'ok' | 'aborted' | 'error' | 'deferred';
   resumeToken?: string;
   finalText?: string;
   error?: string;
@@ -618,7 +726,13 @@ type PlaybookCallStart =
 ```
 
 `PlayerResult` mirrors the status, resume token, final text, and error fields of cligent's `PlayerRunResult` ([TMUX-033](https://github.com/sublang-ai/cligent/blob/main/specs/user/tmux-play.md#tmux-033)).
-The runtime treats `status !== 'ok'` as a player failure and routes it through the FSM's error path (§Abort).
+The runtime treats `aborted` and `error` as a player failure and routes it through the FSM's error path (§Abort).
+`deferred` is not a failure: the host leaves the step's work to be done outside it.
+The runtime then holds the exchange open as a pending step at its working state: it reads no reply, calls no judge, starts no further exchange, and takes no error path.
+The pending step stops following the signal of the boundary that started it.
+When its invocation ends with no accepted result, as when a sibling of its parallel group fails, the runtime drops the step and finishes its trace `aborted`.
+The exchange of a step the machine so leaves is saved as aborted, like any exchange the abort ends.
+§Pending steps states how a step's outcome is submitted.
 An `ok` player result whose `finalText` is missing, empty, or whitespace-only
 earns exactly one fixed request to go on, as the call's next exchange in the
 conversation its resume token names, traced as its own player-call pair, before
@@ -668,8 +782,10 @@ shape is exact: only the declared status and optional string fields are
 allowed, JSON-unsafe members reject, and caller mutation after resolution
 cannot change trace evidence or player continuity. Validation happens before
 adopting a resume token or reading final text.
+`{ status: 'deferred' }` admits no other member, and any other member beside it rejects as a malformed host result.
 The first call to each private continuation key in a standalone playbook session shall pass `{ resume: false }`; later calls shall pass the exact stored token, so two sequential roles explicitly bound to one player id share one token even without a supplied `PlayerSessionStore`.
 After a validated resolved call, the runtime shall replace the token when the result carries one, clear it only for an `ok` result that omits one, and preserve it for an `aborted` or `error` result that omits one; a rejected call with no result likewise leaves the prior token unchanged.
+A `deferred` result leaves the prior token unchanged as well; an accepted submission for its step later clears it, as an `ok` result without a token does.
 After awaiting a host Captain or player promise, the runtime shall re-check the
 combined invocation/public-boundary signal before validating the result,
 adopting a resume token, or emitting a successful finish. A host promise that
@@ -680,6 +796,7 @@ The runtime shall keep an in-flight set keyed by resolved player id when the
 host supplies binding metadata, otherwise by local role id, and reject a
 second concurrent call to the same key before crossing the host port.
 Calls to distinct keys may overlap.
+A pending step keeps its key in flight until the step ends.
 
 `callJudge` returns free-form text.
 The runtime parses an adjudicator's reply as §Captain adjudication states.
@@ -832,6 +949,9 @@ The pair obligation also applies when a port promise rejects or throws: the
 linked runtime shall emit and drain one normalized finish boundary before it
 propagates the failure. No started call boundary may be left without its
 matching finished boundary.
+A pending step's `player.call.started` stays unpaired until the step ends, in
+the process that restored it where the snapshot moved; its finish carries the
+call and turn identity of that start.
 If a started-boundary sink records the event and then rejects, the runtime
 shall make one best-effort normalized error-finish attempt with the same call
 id and then reject the original start error. It shall not retry either event or
@@ -855,7 +975,7 @@ them.
 A `boss.input.settled` payload shall project the complete structured run
 result: its outcome must be one of the `PlaybookRunResult` discriminants (never
 an invented `error` outcome), and it shall include `state`, singular
-`stateId`, `pendingCall`, `output`, and normalized `error` whenever the matching
+`stateId`, `pendingCall`, `steps`, `output`, and normalized `error` whenever the matching
 result arm carries them.
 One runtime-owned concurrency-one emission queue shall serialize every trace,
 human status, and state telemetry call. Sequence allocation and enqueueing
@@ -1005,6 +1125,13 @@ nonconformant.
 The FSM's `events` union enumerates every Boss-originated event.
 The runtime receives Boss input as a free-form string
 (`handleBossInput.text`).
+While a step is pending, nonblank text maps to no event: the runtime shall
+classify nothing, trace nothing, leave the machine unchanged, and resolve the
+`step` result with `refusal: { code: 'steps-pending', detail }`.
+A turn entered with an already-aborted signal is not refused so: it settles
+`aborted` with its input traces, as at any other time (§Abort).
+An answer that names its pending question is no such text: `answerQuestion`
+delivers it with no classification (§Pending steps).
 Where the current ready, recoverable-failure (`failed`), or reconstructed
 terminal machine accepts exactly one
 ordinary textual entry event, no Boss question is pending, and no call is
@@ -1564,6 +1691,10 @@ If the port returns `state: 'suspended'`, the bridge records one pending call
 and awaits a runtime-owned deferred result.
 Only after that pending record exists may the drive boundary treat the call
 state's `playbook.suspended` tag as quiescent.
+A child whose own boundary settles `step` waits like any other: the host
+returns `{ state: 'suspended', childSessionId }` for it, so the parent settles
+`suspended`, and the child's later terminal result resumes the parent through
+`resumePlaybookCall`.
 One runtime supports at most one pending child call; a second shall reject.
 The pending record shall also retain the call-start `turnId`. A resumed finish
 and every parent transition, Captain reassessment, and status caused by that
@@ -1612,7 +1743,7 @@ promise actor.
 playbook id, and child session id; bind its new turn signal for work resumed in
 the parent; emit and drain the call-finish trace; settle the bridge deferred;
 and use XState `waitFor` to drive the parent to its next
-quiescent, suspended, failed, aborted, or terminal result.
+quiescent, suspended, step, failed, aborted, or terminal result.
 An `ok` result whose `terminal.kind` is `success`, and an `ok` result carrying
 no `terminal` record at all, resolve the actor and reach `invoke.onDone`;
 `aborted` and `error` results, and an `ok` result whose `terminal.kind` is
@@ -1682,13 +1813,75 @@ on the same call replaces its evidence even when its new record is empty.
 Call and run results carry their ordinary output and errors independently of
 the handoff. A later routing failure preserves previously accepted evidence.
 
+## Pending steps
+
+A linked runtime shall implement `submitStep` and `answerQuestion` both or
+neither; every runtime the shared `createXStatePlaybookRuntime` factory
+constructs implements both
+([DR-129](../specs/decisions/129-a-steps-work-may-be-done-outside-the-host.md)).
+Either one entered with an already-aborted signal changes nothing and resolves
+`aborted`.
+A refusal calls no judge, asks for no correction, changes and saves nothing,
+and resolves the result the unchanged machine settles as, with `refusal`
+beside it.
+
+`submitStep` delivers the outcome of one pending step.
+Before any save or effect it shall check the submission in this order and
+refuse at the first failure, its `refusal.stepId` the `stepId` submitted:
+
+| Check | Refusal code |
+| --- | --- |
+| `stepId` names a pending step | `unknown-step` |
+| `reply` holds text after trimming | `blank-reply` |
+| `outcome` is one the step describes | `undeclared-outcome` |
+| `fields`, omitted meaning none, is a plain object of own enumerable data properties a snapshot can carry as JSON, holding exactly the outcome's fields described `from: 'fields'` | `invalid-fields` |
+| The invocation's guards, evaluated as for a judged reply, select an arm marked with that outcome, or the outcome has no marked arm | `not-admitted`, or `guard-fault` where a guard throws |
+
+The guards see the complete proposed output: `{ guard: outcome }`, the
+submitted fields unchanged, and every field described `from: 'reply'` set to
+the trimmed reply.
+The value shapes of the judge's contract are not applied: the guards alone
+judge the values.
+
+An accepted submission ends the open exchange as an `ok` exchange does: the
+runtime saves the reply and then the result, finishes the step's
+`player.call.finished` trace `ok` on the turn that started the exchange, and
+returns the output to the invocation with no judge call.
+A parallel group releases it once every member's call has ended.
+The boundary then drives the machine to its next settlement under `signal` and
+resolves that `PlaybookRunResult`.
+It is not a Boss-input turn and emits neither `boss.input.received` nor
+`boss.input.settled`.
+Where the accepted result leaves its working state active with no running
+invocation and no pending step, the boundary shall reject with a control error
+naming that state rather than wait.
+
+`answerQuestion` shall send the `BOSS_REPLY` of the pending question that
+`questionId` names, with `answer` verbatim and no judge call, as its own Boss
+turn: the exchange is recorded, and the `boss.input.received` and
+`boss.input.settled` traces are emitted, as for a classified reply.
+It shall refuse, leaving every question standing and recording nothing, an
+`answer` that is blank after trimming as `blank-answer`, a `questionId` no
+pending question carries as `unknown-question`, and a reply the machine cannot
+take as `not-admitted`.
+Steps pending meanwhile stay pending unless the machine then leaves their
+state.
+
+A pending step ends by its accepted submission, by the machine leaving its
+state (§PlaybookPorts contract), or by disposal (§Session lifecycle).
+A step the machine left has its aborted exchange saved before the boundary
+that left the state resolves, and a later submission naming it is refused as
+`unknown-step`.
+A disposed runtime takes no further call, and a snapshot that holds the step
+continues it in a runtime restored from it.
+
 ## Session lifecycle
 
 The `PlaybookRuntime` shall:
 
 - Reject use before `init`, a second active turn or resume, and re-initializing
-  a live session. `handleBossInput` and `resumePlaybookCall` share one active
-  turn sentinel; neither may overlap the other, and disposal shall not race a
+  a live session. `handleBossInput`, `resumePlaybookCall`, `submitStep`, and
+  `answerQuestion` share one active turn sentinel; none may overlap another, and disposal shall not race a
   live boundary. A dispose request made during an active public boundary shall
   reject without beginning teardown. Idle concurrent dispose requests shall
   share one disposal promise; later calls after disposal shall return that
@@ -1804,7 +1997,12 @@ The `PlaybookRuntime` shall:
      XState `waitFor` over public tags/status until no `playbook.busy` state is
      active, a registered child call is suspended, or the actor is
      terminal/error. Pass `pendingCalls: nestedBridge` so a suspended tag is
-     quiescent only after its child identity exists. Under natural rejection,
+     quiescent only after its child identity exists.
+     The machine also counts as quiescent when every active invocation is a
+     pending step or has ended with a result its parallel group still holds
+     (§Output), at least one being a pending step. A step that becomes pending
+     and a result that becomes held change no actor snapshot, so each shall
+     wake the wait by its own notification. Under natural rejection,
      do not pass the already-aborted public turn signal as wait cancellation:
      it has already been combined into the invoked boundary, and the runtime
      must now wait for XState's `onError` transition and quiescence.
@@ -1837,7 +2035,10 @@ The `PlaybookRuntime` shall:
   control error only after all ordered emissions have drained.
 - In `dispose`, capture the final public state and stop the root actor before
   settling or aborting a suspended nested bridge, so the bridge rejection
-  cannot reenter the FSM and start new actor work during disposal. Then drain
+  cannot reenter the FSM and start new actor work during disposal. Drop every
+  pending step, its `player.call.finished` trace finishing `aborted` ahead of
+  `session.disposed`, and save no result for its exchange, so a snapshot that
+  holds the step continues it. Then drain
   pending port emissions and every in-flight Captain/player/judge/child opening, emit
   `session.disposed` with the final descriptor, and discard player resume
   tokens. Host child abort cleanup and child `session.disposed` shall drain
@@ -1901,8 +2102,9 @@ durability, the pair shall behave as follows.
 A shared runtime may also receive the internal step-start snapshot for its current invocation or `exportSnapshot({child})` for a bridge-owned child during startup; these capture stopped positions without execution.
 Ordinary `exportSnapshot()` shall return `undefined` unless the runtime is at a safe
 capture point: initialized, not disposing or disposed, no active
-`handleBossInput`/`resumePlaybookCall` boundary, and the root actor at a
+`handleBossInput`/`resumePlaybookCall`/`submitStep`/`answerQuestion` boundary, and the root actor at a
 quiescent state with actor status `active`.
+Pending steps with no boundary active leave the runtime at such a point.
 At a safe capture point it shall return a JSON-safe
 `PlaybookRuntimeSnapshot` carrying:
 
@@ -1934,6 +2136,20 @@ At a safe capture point it shall return a JSON-safe
   shared nested bridge's complete `callId`, source `stateId`, target
   `playbookId`, exact handed-off `text`, and `childSessionId`, enriched with
   the call-to-turn map's optional `turnId`.
+- `pendingSteps`: omitted when no step is pending; otherwise a nonempty list,
+  in the order deferred. Each entry holds the step's description as `step`,
+  its call's identity and exchange count as `call`, the exchange's start
+  record id and allowance as `stepRecord` where the host records steps, and
+  its trace call and turn identity as `trace`. A flat pending step's
+  invocation checkpoint stays the snapshot's `recoveryCheckpoint`; a parallel
+  member has none.
+- `stepGroups`: omitted when empty; otherwise one entry per unreleased
+  parallel group (§Output), in the order entered. `members` lists the working
+  states entered together, in entry order, and `held` lists, in acceptance
+  order, the `{ stateId, result }` of each member whose call ended with an
+  accepted result. Every other member is a pending step.
+
+A quiescent active state tagged `playbook.busy` requires `pendingSteps`.
 
 A pending nested call is exportable only when the bridge's pending identity
 and complete descriptor agree and the call-to-turn map owns that exact call
@@ -1976,6 +2192,19 @@ mismatched reconstructed invocation, an actual/persisted state mismatch, or
 any other failed validation shall fail `restore` through the same
 failed-start cleanup path as `init`, rolling back provisional bridge and turn
 ownership without a child-host call or duplicate start/finish boundary.
+`restore` shall re-create each pending step and held result at its working
+state, its invocation keeping the input it was entered with whatever event
+entered it, without calling `callPlayer` or `callJudge`, saving another start, or
+counting another exchange.
+A restored group keeps its members, so it releases as the group that was
+entered together.
+`restore` shall reject a snapshot whose `pendingSteps` and `stepGroups` do not
+account for exactly its active working states, whose pending step names
+another role, other outcomes or another field ownership than its invocation
+declares, whose held result is not an outcome its invocation's guards admit,
+or whose pending step has a start record while the session has no `recordStep`
+port, and a failed `restore` finishes
+no pending step's trace and saves no result for its exchange.
 A restore failure shall leave the runtime unbound so `dispose` remains
 callable and terminal.
 
@@ -2015,6 +2244,8 @@ owns the working-directory and complete catalog-entry comparison — registry
 module identity, manifest command, options, and role set — plus every retained
 frame's artifact-schema comparison, and shall perform them before calling the
 runtime capability (DR-038 §3).
+That preflight shall reject a snapshot that carries `pendingSteps`: a fresh
+session cannot take over steps whose work is already outside the host.
 
 Adoption shall not restore any source counter. The fresh target trace, turn,
 judge-call, player-call, supported direct-Captain-call, playbook-call, and
@@ -2117,6 +2348,8 @@ interface PlaybookControlView {
   stateDescription?: string;  // runtime-published meaning of the current state
   context?: JsonValue;   // the runtime's authored projection, sanitized
   pendingQuestions: readonly PlaybookPendingBossQuestion[];
+  /** Steps held open for outside work; absent when there are none (DR-129 §4). */
+  pendingSteps?: readonly PlaybookPendingStep[];
   lastError?: NormalizedError;
   actions: readonly PlaybookControlAction[];
   readonly delivery?: PlaybookDeliveryView;
@@ -2135,12 +2368,14 @@ apply?(input: { actionId: string; key: string; signal: AbortSignal; followUp?: s
 
 `describe()` shall be side-effect free — it emits no trace, status, or
 telemetry and moves no machine state — and is valid at parked quiescence
-outside an active `handleBossInput`/`resumePlaybookCall`/`apply` boundary;
+outside an active
+`handleBossInput`/`resumePlaybookCall`/`submitStep`/`answerQuestion`/`apply` boundary;
 during an active boundary, before `init`, or after disposal begins it shall
 throw. The view carries the current normalized state descriptor, the state
 description defined below, the authored context projection defined below, the
 pending Boss questions with their stable ids, the last recorded error in
 normalized form, and the currently valid actions.
+It carries the description of every pending step as `pendingSteps`, omitted when there is none, and advertises no action while a step is pending.
 The shared runtime owns the optional recovery context and invocation checkpoint; linked artifacts need no recovery-specific source, event, or actor.
 
 The host-only `describeDelivery()` capability exposes the last committed
@@ -2235,8 +2470,8 @@ post-acceptance control-plane error lands (effects may exist). `signal`
 follows §Abort exactly as a Boss-turn signal does; an abort after acceptance
 settles the `failed` receipt rather than rejecting. The boundary traces as
 the paired `apply.started` / `apply.finished` events of §Playbook trace, and
-`apply` shares the single active-boundary sentinel with `handleBossInput`
-and `resumePlaybookCall`.
+`apply` shares the single active-boundary sentinel with `handleBossInput`,
+`resumePlaybookCall`, `submitStep`, and `answerQuestion`.
 
 Acceptance is also the line past which `apply` does not throw, and
 publication — the `apply.finished` emission — is the line past which its
@@ -2280,7 +2515,8 @@ The runtime shall honor it at every `callPlayer`/`callCaptain`/`callJudge` and
 at every poll between transitions.
 Each provided Captain, player, judge, or nested-playbook boundary shall receive
 a signal combined from its XState invocation-lifetime signal and the currently
-active `handleBossInput` or `resumePlaybookCall` signal (for example with
+active `handleBossInput`, `resumePlaybookCall`, `submitStep`, or
+`answerQuestion` signal (for example with
 the shared `combineAbortSignals`). Classify a rejection as cancellation by its
 causal identity with the applicable signal reason, not by an `AbortError` name
 or by observing only that the signal is also aborted. Signals may carry an
@@ -2297,7 +2533,7 @@ A failure already latched as distinct retains that ownership; a later drain
 shall not reinterpret it against another boundary whose abort signal happens
 to use the same object as its reason.
 A public boundary settles on the machine's state at its quiescence point,
-in this precedence: a suspended pending call, then a distinct actor error,
+in this precedence: a suspended pending call or pending steps, then a distinct actor error,
 then terminal completion, then a coincident abort, then the
 recoverable failure state — a completed machine settles `terminal` even when the signal
 also aborted, because an `aborted` settlement over a terminal machine hides
@@ -2421,6 +2657,10 @@ profile under [DR-067](../specs/decisions/067-parallel-proposals-through-the-sha
 group of working leaves from the FSM alone,
 so the emitted module declares nothing further for it; bespoke linked
 machinery is no longer the prescribed output for any such FSM.
+The profile runs the working leaves entered together as one group: it holds each member's accepted result until every member's call has ended, and then releases them in the order they ended.
+Members join a group only within the synchronous pass that enters them.
+A region that resumes after its Boss reply while an earlier group still holds a pending step is therefore a group of its own.
+A member held as a pending step is neither judged nor failed, and its group stays unreleased.
 Linked machinery of an artifact's own that satisfies this document's runtime
 contract remains a valid implementation for an artifact outside this package
 and declares the `bespoke` registry profile below, so hosts keep accepting it.

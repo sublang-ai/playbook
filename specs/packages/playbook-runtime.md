@@ -18,7 +18,7 @@ The runtime shall make no judge call for that entry and shall treat slash-prefix
 
 #### playbook-runtime-2
 
-Where a nonempty Boss turn reaches a runtime with one or more pending Boss questions or a call parked open, the runtime shall ask the judge to select `BOSS_REPLY` for one identified question, the continuation of the call parked open [[call-continuation-11](call-continuation.md#call-continuation-11)], an artifact-declared interrupt for a fresh directive, or no action, while the runtime itself supplies the Boss text verbatim as the answer or replacement intent.
+Where a nonempty Boss turn reaches a runtime with one or more pending Boss questions or a call parked open, and no pending step [[external-steps-12](external-steps.md#external-steps-12)], the runtime shall ask the judge to select `BOSS_REPLY` for one identified question, the continuation of the call parked open [[call-continuation-11](call-continuation.md#call-continuation-11)], an artifact-declared interrupt for a fresh directive, or no action, while the runtime itself supplies the Boss text verbatim as the answer or replacement intent.
 When the text is empty or whitespace-only, the runtime shall take no FSM action and make no judge call.
 When the judge returns no valid event and payload, the runtime shall report the reason and take no FSM action.
 A selected `BOSS_REPLY` with a blank answer, a question id that names no pending question, or a guard that refuses it shall leave every question standing and start no player call, while any other selected event goes to the machine as it is.
@@ -78,19 +78,19 @@ runtime contract types `PlaybookFailureCode`, `PlaybookFailureCause`,
 `PlaybookRunResult`, `PlaybookPendingBossQuestion`, `PlaybookControlAction`, `PlaybookControlView`,
 `PlaybookControlReceipt`, `PlaybookRetainedGenerationMetadata`, `PlaybookAdoptionContext`, `PlaybookPorts`, `PlaybookSession`,
 `PlaybookTraceType`, `PlaybookTraceEvent`,
-`PlaybookRuntime`, `PlaybookStepRecord`, and `PlaybookRuntimeFactory<Options = unknown>`, as
+`PlaybookRuntime`, `PlaybookStepRecord`, `PlaybookPendingStep`, `PlaybookPendingStepOutcome`, `PlaybookPendingStepField`, `PlaybookPendingStepEntry`, `PlaybookStepGroup`, `PlaybookStepRefusal`, and `PlaybookRuntimeFactory<Options = unknown>`, as
 the TypeScript projection of
 [slc/link.md](../../slc/link.md#playbookruntime-contract).
 The executable `@sublang/playbook/xstate-runtime` module shall export `PlaybookSemanticFieldAuthority`, `PlaybookSemanticOutcomeSpec`, `PlaybookSemanticEvidenceInput`, `PlaybookReconciledSemanticOutput`, `PlaybookSemanticReconciliation`, `PlaybookSemanticCandidateStructureError`, and `reconcilePlaybookSemanticEvidence` as the centralized semantic-reconciliation surface of [[playbook-runtime-77](#playbook-runtime-77)].
 That module shall also export `renderGovernedOutcomeContract`, the judge-facing reply-contract rendering of [[playbook-runtime-10](#playbook-runtime-10)], so linked machinery an artifact supplies of its own under [[playbook-runtime-5](#playbook-runtime-5)] renders the identical contract rather than restating it.
 It shall further export `PlaybookSemanticValueShape`, `PlaybookSemanticValueShapes`, `describePlaybookSemanticValueShape`, and `inferSemanticValueShapes`, the machine-admitted semantic shape contract of [[playbook-runtime-48](#playbook-runtime-48)], so that machinery reads, renders, and enforces the same shapes.
 `PlaybookPendingBossQuestion` shall carry `questionId`, exact `question`, optional `sourceItem`, and an `asker` discriminated as `{ kind: 'captain' }` or `{ kind: 'role', roleId: string }`; it shall expose no overloaded player field.
-`PlayerResult.status` shall be the union `'ok' | 'aborted' | 'error'`,
+`PlayerResult.status` shall be the union `'ok' | 'aborted' | 'error' | 'deferred'`, `deferred` asking the runtime to hold the step pending [[external-steps-1](external-steps.md#external-steps-1)],
 `PlayerResult` shall expose optional `resumeToken`, and `PlayerCallOptions`
 shall require `resume: string | false`.
 The runtime shall supply `continuedCall: true` exactly when `resume` is `false` and the same logical call has already admitted an exchange [[call-continuation-16](call-continuation.md#call-continuation-16)], so the host records a missing hint [[session-storage-8](session-storage.md#session-storage-8)].
 `CaptainResult.status` shall be the
-same union without a resume token, `CaptainCallOptions` shall require
+union `'ok' | 'aborted' | 'error'` without a resume token, `CaptainCallOptions` shall require
 `visibility: 'visible' | 'hidden'` and `resume: string | false`, and shall
 expose optional `allowedTools?: readonly string[]` so an explicit empty list
 requests tool isolation while omission preserves the host Captain's configured
@@ -130,6 +130,8 @@ runtime-published `stateDescription` naming what that state means
 shall discriminate exactly `rejected` (with `reason`, before any
 effect), `executed` (with the `run` result), and `failed` (with the
 normalized `error` and, when the action produced a settled run result, that `run`, after effects may exist).
+`PlaybookRuntime` shall declare the optional pair `submitStep?(input: { stepId: string; outcome: string; reply: string; fields?: Record<string, JsonValue>; signal: AbortSignal }): Promise<PlaybookRunResult>` [[external-steps-5](external-steps.md#external-steps-5)] and `answerQuestion?(input: { questionId: string; answer: string; signal: AbortSignal }): Promise<PlaybookRunResult>` [[external-steps-6](external-steps.md#external-steps-6)], implemented both or neither, the shared factory implementing both.
+`PlaybookStepRefusal` shall carry `code`, `detail` and optional `stepId`, and `PlaybookControlView` shall carry the optional `pendingSteps` of [[external-steps-4](external-steps.md#external-steps-4)].
 `PlaybookTraceType` shall include the paired `apply.started` and
 `apply.finished` members alongside the existing boundary pairs.
 The module shall import no CODE or FSM types, directly or
@@ -207,6 +209,7 @@ or `resumePlaybookCall` is called before `init`, the runtime shall throw.
 #### playbook-runtime-7
 
 When a runtime receives empty or whitespace-only Boss text, it shall record and settle the input trace but shall produce no event, judge call, player call, status emission, or FSM transition.
+While a step is pending, nonblank text shall likewise be classified by no rule below and refused [[external-steps-12](external-steps.md#external-steps-12)].
 When no Boss question is pending and no call is parked open [[call-continuation-14](call-continuation.md#call-continuation-14)], the current CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT runtimes shall use their deterministic initial event under [[playbook-runtime-1](#playbook-runtime-1)].
 When no Boss question is pending, no call is parked open, and the machine is parked outside [[playbook-runtime-1](#playbook-runtime-1)]'s deterministic entries — an authored mid-workflow checkpoint — the runtime shall classify nonempty ordinary and slash-prefixed text alike against that state's configured Boss-event contracts: through the artifact's own declared deterministic classifier where it supplies one, as the compiled Captain's parked mapping does ([[captain-playbook-9](captain-playbook.md#captain-playbook-9)]), and otherwise through `callJudge` with the exact, unmodified Boss message in a clearly labelled block of the classifier prompt.
 While one or more Boss questions are pending or a call is parked open, the runtime shall call `callJudge` with the current structured state, every pending question and stable id, the call parked open named by its step, and the artifact-declared reply, continuation, interrupt, and no-action contracts.
@@ -256,7 +259,8 @@ When composing a player call, the runtime shall open with `Role: <roleId>`, appe
 While driving a Boss turn, for each FSM player invocation the runtime shall consume the canonical local role id unchanged [[playbook-runtime-8](#playbook-runtime-8)], compose the player prompt [[playbook-5](playbook.md#playbook-5)] [[playbook-6](playbook.md#playbook-6)], and call `callPlayer(roleId, prompt, signal, options)` with the explicit resume selection required by [[playbook-runtime-38](#playbook-runtime-38)].
 When the result status is `ok` with a non-blank `finalText`, the runtime shall save and adjudicate that text [[playbook-runtime-10](#playbook-runtime-10)] and return the adjudicated `CaptainOutput` only where the exchange settles as an accepted outcome or as a question for Boss [[call-continuation-6](call-continuation.md#call-continuation-6)]; every other settlement delivers no output, the FSM staying at the step for the call's next exchange or taking its error path as stated below.
 When the result status is `ok` but `finalText` is missing or blank, the runtime shall settle the exchange as an empty reply [[call-continuation-6](call-continuation.md#call-continuation-6)] ([DR-028](../decisions/028-empty-ok-result-re-ask.md)): one fixed request to go on with the step and reply with its result, as the call's next exchange within its allowance [[call-continuation-12](call-continuation.md#call-continuation-12)], on the player session that the first result's resume token names [[playbook-runtime-38](#playbook-runtime-38)], traced as its own player-call pair and interpreted under these same rules, a second empty reply in the turn of Boss, or a first one without that token, stopping the call under `no-outcome`.
-When the result status is not `ok`, the runtime shall start no further exchange by itself.
+When the result status is `deferred`, the runtime shall hold the step pending [[external-steps-1](external-steps.md#external-steps-1)].
+When the result status is any other than `ok`, the runtime shall start no further exchange by itself.
 A call that so stops or parks routes the FSM through its error path to the failure state and stays open [[call-continuation-14](call-continuation.md#call-continuation-14)].
 A rejecting player-call trace emission shall trigger no corrective re-ask; it remains a control-plane error for the turn's drain, as at the direct-Captain boundary [[playbook-runtime-47](#playbook-runtime-47)].
 
@@ -343,7 +347,7 @@ tagged `playbook.busy` is active — the idle state, the failure state,
 the terminal state, a nested-call suspension, or the
 `awaitBossReply` Boss-reply suspension state (per
 [slc/gears2fsm.md "Boss-reply suspension"](../../slc/gears2fsm.md#boss-reply-suspension))
-— and only then return. Before returning it shall drain pending
+— or the machine is quiescent with pending steps [[external-steps-2](external-steps.md#external-steps-2)] — and only then return. Before returning it shall drain pending
 port emissions and return the matching `PlaybookRunResult`.
 
 #### playbook-runtime-12
@@ -377,7 +381,7 @@ signal to `callPlaybook`; after a later child return it shall forward
 The runtime shall classify a rejection as cancellation only by exact identity with the applicable signal's reason — the invocation-lifetime combined signal, and during a resume that boundary's own signal; an `AbortError`-named failure that is not that exact reason, and any distinct failure observed while the signal is aborted, remains a non-abort control error under [[playbook-runtime-41](#playbook-runtime-41)]'s precedence.
 Classification shall live at each latch or report site, so a failure causally identical to the applicable reason is handled there under the phase rules below — never mislabeled as a distinct failure and never carried to an unrelated later boundary ([DR-036](../decisions/036-coherent-abort-settlement.md)).
 The runtime shall classify a root-actor error and a latched emission failure by that same exact identity: one causally identical to the boundary signal's reason settles as the abort it evidences; any other shall reject the boundary and shall never escape it as an unobserved actor error.
-A public boundary shall settle on the machine's state at its quiescence point, in this precedence: a suspended pending call, then a distinct actor error, then terminal completion, then a coincident abort, then the recoverable failure state; an abort observed after the outcome is computed shall not rewrite it, and a settlement-channel rejection causally identical to the abort reason is forgiven ([DR-036](../decisions/036-coherent-abort-settlement.md)).
+A public boundary shall settle on the machine's state at its quiescence point, in this precedence: a suspended pending call or pending steps [[external-steps-2](external-steps.md#external-steps-2)], then a distinct actor error, then terminal completion, then a coincident abort, then the recoverable failure state; an abort observed after the outcome is computed shall not rewrite it, and a settlement-channel rejection causally identical to the abort reason is forgiven ([DR-036](../decisions/036-coherent-abort-settlement.md)).
 An already-aborted resume is the entry-refusal exception defined by [[playbook-runtime-42](#playbook-runtime-42)]: it reports `aborted` while preserving its suspended pending call, and the suspended-call precedence above applies only after delivery begins.
 A `handleBossInput` boundary entered with an already-aborted signal shall record only its received/settled boundary, classify no text, start no host call or script, leave the machine state unchanged, and report `aborted`.
 A start-channel rejection causally identical to the applicable abort reason shall start no host call or effect and shall latch no control error; when the start was recorded, it shall receive one best-effort `aborted` finish. A `handleBossInput` or `resumePlaybookCall` boundary shall then settle through the precedence above, while a pre-acceptance `apply` shall reject with that exact reason, record no receipt, and leave its key reusable.
@@ -387,7 +391,7 @@ After apply acceptance but before receipt publication, every settlement failure 
 After a non-apply outcome is computed or an apply receipt is published, an identical rejection shall be dropped without rewriting the outcome or receipt and without poisoning a later boundary. A distinct non-apply settlement rejection shall retain current-boundary control-error precedence; a distinct post-publication apply rejection shall retain the published receipt and travel on the delivery-failure channel to the next boundary that drains.
 When a script actor's invocation aborts — whenever the abort lands before the invocation settles, an abort observed only after the shell's own exit included — the runtime shall terminate the detached shell's entire process group, SIGTERM then SIGKILL after a bounded grace, and the actor shall reject with the exact signal reason only after the shell has exited and an `ESRCH` liveness probe confirms that the group stopped being signalable; the enclosing public run boundary shall then settle through the precedence above. The same bounded grace caps the post-SIGKILL teardown wait, and abort ownership spans the whole invocation rather than the spawn-to-exit window. If the bound expires while the group remains signalable, or the probe fails without `ESRCH`, the boundary shall reject with a distinct teardown control error rather than report a clean abort over unconfirmed cleanup.
 An abort observed only after the shell's exit shall additionally reject before guard resolution and before starting any script emission not already in flight; an emission already started when the abort lands completes through the ordinary serialized channel; a descendant that has left the process group is beyond the kill scope.
-The public boundary shall not resolve while its invocation is still running:
+The public boundary shall not resolve while its invocation is still running, a pending step [[external-steps-1](external-steps.md#external-steps-1)] being none:
 it shall await the natural error transition, quiescence, all paired finish
 traces, and all ordered emissions so no work from the turn mutates state after
 return.
@@ -646,14 +650,15 @@ Where a machine declares a parallel state of [[playbook-runtime-87](#playbook-ru
 
 When the working leaves of one parallel state of [[playbook-runtime-87](#playbook-runtime-87)] are entered together, the shared factory shall run them as one group ([DR-067](../decisions/067-parallel-proposals-through-the-shared-factory.md) §1): their player calls overlap, each member's reply is judged by [[playbook-runtime-77](#playbook-runtime-77)] in serial, and once every member's call has ended their results are released in completion order, so each accepted-outcome marker of [[playbook-runtime-81](#playbook-runtime-81)] names the target the machine reached, or, where a member failed, the group fails with the first failure and the cause of [[playbook-runtime-96](#playbook-runtime-96)] decided for it:
 
-- A single region resuming after its Boss reply is a group of one.
+- A single region resuming after its Boss reply is a group of one, also while an earlier group still holds a pending step: members join a group only as they are entered together.
+- A member held as a pending step is neither judged nor failed, and its call ends when its submission is accepted [[external-steps-5](external-steps.md#external-steps-5)].
 - A member fails where its player call is rejected or collides with another on the same player, its call stops or parks [[call-continuation-17](call-continuation.md#call-continuation-17)], or its judging fails.
 - The first failure cancels every sibling, one that has not yet called its player starting none, and that cancellation decides no cause.
 - The failure's `fsm.transition` trace names the state of the member that failed first as `failedStateId`.
 
 #### playbook-runtime-91
 
-Where a machine declares a parallel state of [[playbook-runtime-87](#playbook-runtime-87)], the shared factory shall classify abort evidence per player call, so a trace sink rejecting with a sibling's cancellation is forgiven for that call alone, shall queue concurrent actor settlements in order rather than hold one slot, and shall settle each public boundary only after every player, judge, and nested call it started has settled, a cancelled sibling whose port ignores its signal included.
+Where a machine declares a parallel state of [[playbook-runtime-87](#playbook-runtime-87)], the shared factory shall classify abort evidence per player call, so a trace sink rejecting with a sibling's cancellation is forgiven for that call alone, shall queue concurrent actor settlements in order rather than hold one slot, and shall settle each public boundary only after every player, judge, and nested call it started has settled or is held as a pending step [[external-steps-1](external-steps.md#external-steps-1)], a cancelled sibling whose port ignores its signal included.
 
 #### playbook-runtime-41
 
@@ -664,7 +669,7 @@ Working states shall carry `playbook.busy`, Boss-waiting states shall
 carry `playbook.parked`, and nested-call states shall carry
 `playbook.suspended`.
 The runtime shall use XState `waitFor` to settle its imperative drive
-boundary only when no busy state remains or the actor is terminal or in
+boundary only when no busy state remains, the machine is quiescent with pending steps [[external-steps-2](external-steps.md#external-steps-2)], or the actor is terminal or in
 error; it shall not model workflow waiting with a polling loop, async
 action, or runtime-owned join.
 FSM telemetry and the matching `fsm.transition` trace shall carry
@@ -675,7 +680,7 @@ authoritative previous-state record.
 Session, status, and Boss-settlement trace payloads shall include the
 current descriptor and may include `stateId` only when one
 Boss-relevant state id is active.
-`PlaybookRunResult` shall use its discriminated outcome exactly as defined in [slc/link.md](../../slc/link.md#playbookruntime-contract): only `suspended` shall carry a required pending call, only `terminal` may carry output or `stateDescription`, only `failed` or `aborted` may carry an error, `failed` shall mean a recoverable FSM failure state, and control-plane errors shall reject the runtime method.
+`PlaybookRunResult` shall use its discriminated outcome exactly as defined in [slc/link.md](../../slc/link.md#playbookruntime-contract): only `suspended` shall carry a required pending call, only `step` shall carry the required pending `steps` [[external-steps-2](external-steps.md#external-steps-2)], any outcome may carry the `refusal` of a refused submission, answer or text [[external-steps-5](external-steps.md#external-steps-5)] [[external-steps-6](external-steps.md#external-steps-6)] [[external-steps-12](external-steps.md#external-steps-12)], only `terminal` may carry output or `stateDescription`, only `failed` or `aborted` may carry an error, `failed` shall mean a recoverable FSM failure state, and control-plane errors shall reject the runtime method.
 Where the reached final state declares a nonempty description, a terminal result shall carry that exact authored text as `stateDescription`; the runtime shall omit the field when none is declared and shall never substitute a state id or derive prose from opaque output ([DR-037](../decisions/037-terminal-result-meaning.md)).
 Every JSON boundary shall reject cycles, non-plain instances, accessors, symbol
 keys, undefined or sparse values, and non-finite numbers instead of accepting a
@@ -821,8 +826,8 @@ Where exactly one nested playbook call is suspended, that snapshot shall also ca
 Where no nested playbook call is suspended, the snapshot shall omit `suspendedCall`; at any other unsafe capture point `exportSnapshot` shall return `undefined`.
 Public `exportSnapshot({child})` shall capture an exact bridge-owned child call during startup as well as suspension, without running the actor.
 A direct-Captain-capable runtime shall persist the `captainCall` member of `sequences` in every exported snapshot.
-The public `PlaybookRuntimeSnapshot` contract shall admit only schema version `5`, refusing any other by its number before binding, shall name its token member `roleResumeTokens`, shall permit the optional invocation checkpoint [[recovery-1](recovery.md#recovery-1)] validated before restoration [[recovery-2](recovery.md#recovery-2)], shall permit the optional `bossExchanges` of [[playbook-runtime-104](#playbook-runtime-104)], and shall permit an optional `suspendedCall` descriptor carrying `callId`, `stateId`, `playbookId`, exact `text`, `childSessionId`, and optional positive `turnId`.
-The shared snapshot validator shall capture the complete supplied value once as detached frozen JSON and reject accessors and undeclared snapshot, sequence, pending-question, asker, exchange, or suspended-call fields.
+The public `PlaybookRuntimeSnapshot` contract shall admit only schema version `5`, refusing any other by its number before binding, shall name its token member `roleResumeTokens`, shall permit the optional invocation checkpoint [[recovery-1](recovery.md#recovery-1)] validated before restoration [[recovery-2](recovery.md#recovery-2)], shall permit the optional `bossExchanges` of [[playbook-runtime-104](#playbook-runtime-104)], shall permit the optional `pendingSteps` and `stepGroups` of [[external-steps-4](external-steps.md#external-steps-4)], and shall permit an optional `suspendedCall` descriptor carrying `callId`, `stateId`, `playbookId`, exact `text`, `childSessionId`, and optional positive `turnId`.
+The shared snapshot validator shall capture the complete supplied value once as detached frozen JSON and reject accessors and undeclared snapshot, sequence, pending-question, asker, exchange, pending-step, step-group, or suspended-call fields.
 The optional `delivery` member shall be captured and validated with that same snapshot [[playbook-runtime-113](#playbook-runtime-113)].
 The validator shall reject a suspended call unless its caller explicitly opts into handling it, its playbook-call counter is positive, its optional turn id does not exceed the turn counter, and its normalized state is active, quiescent, tagged `playbook.suspended`, and contains the descriptor's source state among its active state ids.
 Conversely, the validator shall reject any snapshot whose normalized state is tagged `playbook.suspended` without a suspended-call descriptor.
@@ -1426,8 +1431,8 @@ When the shell initializes each real CODE, REVIEW, and DECIDE registry with an a
 The test suite shall fail unless the `@sublang/playbook/runtime`
 contract agrees with
 [slc/link.md](../../slc/link.md#playbookruntime-contract):
-`PlayerResult.status` admits exactly the members `ok`, `aborted`, and
-`error`, and `PlaybookPorts` declares exactly the members `callPlayer`,
+`PlayerResult.status` admits exactly the members `ok`, `aborted`,
+`error`, and `deferred`, and `PlaybookPorts` declares exactly the members `callPlayer`,
 `callCaptain`, `callJudge`, `callPlaybook`, `emitStatus`, and
 `emitTelemetry`.
 The test suite shall additionally fail unless the module exports
@@ -1541,7 +1546,7 @@ Where the integration suite drives the shared factory over a synthetic two-regio
 - construction accepts that shape and omits `adopt`, and rejects a region without a wait leaf, a wait leaf resuming its sibling region, a reused state id, and a missing join (verifying [[playbook-runtime-61](#playbook-runtime-61)] and [[playbook-runtime-87](#playbook-runtime-87)]);
 - both player calls of the entered working leaves overlap, adjudication never overlaps, the member that finished first completes its region first, each role line is announced once, and no role status trace names a state id while both run (verifying [[playbook-runtime-41](#playbook-runtime-41)], [[playbook-runtime-89](#playbook-runtime-89)], and [[playbook-runtime-90](#playbook-runtime-90)]);
 - one member's invalid judgment earns that member alone one correction, and both members' results are delivered (verifying [[playbook-runtime-90](#playbook-runtime-90)]);
-- a member's rejected call or non-`ok` result cancels its sibling, whose finish records `aborted`, and the turn fails with that member's cause on the run result and control view and that member's state on the failure's trace, though the sibling rejects with the same value (verifying [[playbook-runtime-90](#playbook-runtime-90)] and [[playbook-runtime-91](#playbook-runtime-91)]);
+- a member's rejected call or `aborted` or `error` result cancels its sibling, whose finish records `aborted`, and the turn fails with that member's cause on the run result and control view and that member's state on the failure's trace, though the sibling rejects with the same value (verifying [[playbook-runtime-90](#playbook-runtime-90)] and [[playbook-runtime-91](#playbook-runtime-91)]);
 - a cancelled sibling whose port ignores its signal holds the turn open until it returns, and its late result changes neither its player's token nor the failure (verifying [[playbook-runtime-91](#playbook-runtime-91)]);
 - two members bound to one player start at most one player call, and the group fails (verifying [[playbook-runtime-90](#playbook-runtime-90)]);
 - two branch questions pend together in state telemetry, the exported snapshot, and the control view, a classifier reply naming no question moves nothing, and a reply naming one resumes only its region (verifying [[playbook-runtime-88](#playbook-runtime-88)] and [[playbook-runtime-90](#playbook-runtime-90)]);
