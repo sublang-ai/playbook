@@ -206,10 +206,24 @@ function applyMemberSignature(src: string): {
 describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
   // PBRT-35: consistency with the complete link contract.
   it('matches the full link contract on result, resume, session, trace, and runtime shapes', () => {
-    for (const name of ['PlaybookRecoveryCheckpoint', 'PlaybookRecoveryOffer', 'PlaybookStepRecord']) {
+    for (const name of [
+      'PlaybookPendingStep',
+      'PlaybookPendingStepEntry',
+      'PlaybookPendingStepField',
+      'PlaybookPendingStepOutcome',
+      'PlaybookRecoveryCheckpoint',
+      'PlaybookRecoveryOffer',
+      'PlaybookStepGroup',
+      'PlaybookStepRecord',
+    ]) {
       expect(normalizeType(interfaceBody(runtimeDts, name).replace(/\/\*[\s\S]*?\*\//g, ''))).toEqual(normalizeType(interfaceBody(linkSpec, name).replace(/\/\*[\s\S]*?\*\//g, '')));
     }
-    expect(statusMembers(runtimeDts)).toEqual(['aborted', 'error', 'ok']);
+    expect(statusMembers(runtimeDts)).toEqual([
+      'aborted',
+      'deferred',
+      'error',
+      'ok',
+    ]);
     expect(statusMembers(runtimeDts, 'CaptainResult')).toEqual([
       'aborted',
       'error',
@@ -462,6 +476,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       'delivery?:PlaybookDeliveryView',
       'lastError?:NormalizedError',
       'pendingQuestions:readonlyPlaybookPendingBossQuestion[]',
+      'pendingSteps?:readonlyPlaybookPendingStep[]',
       'recovery?:PlaybookRecoveryOffer',
       'state:PlaybookState',
       'stateDescription?:string',
@@ -718,6 +733,11 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       'PlaybookPendingCall',
       'PlaybookChildDelivery',
       'PlaybookSuspendedCall',
+      'PlaybookPendingStep',
+      'PlaybookPendingStepEntry',
+      'PlaybookPendingStepField',
+      'PlaybookPendingStepOutcome',
+      'PlaybookStepGroup',
       'PlaybookCallRequest',
       'PlaybookControlAction',
       'PlaybookControlView',

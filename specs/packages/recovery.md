@@ -17,7 +17,7 @@ The optional `recordStep(step, position?)` port shall receive a fresh UUID start
 When an exchange returns `ok`, the port shall receive that exchange's start with `reply`, the exact text returned or an empty string where it returned none, and any `backgroundTasks`, before the runtime reads the reply for an outcome, for a member of a parallel group as for any player, when that member's reply returns; every later record of the step shall carry both unchanged.
 A failed start save shall start no work; a failed reply save shall fail the invocation with the reply unjudged; a failed result save shall stop further work while retaining the known output for drained settlement.
 A runtime that no shared factory constructs supplies neither position nor reply, so a loss of its process ends as a lost position [[recovery-27](#recovery-27)].
-While failed or waiting for Boss, the runtime shall export its checkpoint as optional `recoveryCheckpoint` and restore without execution [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)].
+While failed, waiting for Boss or holding a pending step [[external-steps-4](external-steps.md#external-steps-4)], the runtime shall export its checkpoint as optional `recoveryCheckpoint` and restore without execution [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)].
 A non-JSON context or invocation inside a parallel region shall remain executable with an explicit unavailable position; no single-invocation checkpoint shall be invented for a group.
 After a parallel group joins, ordinary sequential invocations shall capture checkpoints under the same rule.
 The checkpoint shall be replaced by the next invocation and omitted in other states.

@@ -42,6 +42,11 @@ export interface PlaybookStateMetadata {
 export declare function activePlaybookStateMetadata(snapshot: unknown): readonly PlaybookStateMetadata[];
 export interface SnapshotNormalizationOptions {
     pendingCall?: PlaybookPendingCall;
+    /**
+     * external-steps-2: every active working state's call is a pending step or
+     * has ended with a result its group still holds, so nothing runs.
+     */
+    stepsPending?: boolean;
 }
 export declare function normalizePlaybookSnapshot(snapshot: unknown, options?: SnapshotNormalizationOptions): PlaybookState;
 export declare function detachPersistedMachineSnapshot(persisted: unknown, completion?: {
@@ -203,6 +208,14 @@ export interface WaitForPlaybookQuiescenceOptions {
     signal?: AbortSignal;
     timeout?: number;
     pendingCalls?: PendingCallObserver;
+    /**
+     * external-steps-2: a step that becomes pending, or a result its group
+     * holds, changes no actor snapshot, so its own notification wakes the wait.
+     */
+    pendingSteps?: {
+        account(snapshot: unknown): boolean;
+        subscribe(listener: () => void): () => void;
+    };
 }
 /**
  * Wait at the imperative runtime boundary; workflow waiting remains in XState.

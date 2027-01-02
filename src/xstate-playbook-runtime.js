@@ -795,6 +795,64 @@ export function defaultExtractRequiredFields(description) {
         fields.push(m[1]);
     return fields;
 }
+/**
+ * What an `Output shall include` clause authors for each field. A field's
+ * segment runs from its token to the next token: the annotated
+ * `name: <placeholder>` form, or the bare name followed by its guidance
+ * (`` `irNumber` identifying the continued IR ``).
+ */
+function authoredOutputFields(clause) {
+    const authored = new Map();
+    if (clause === undefined)
+        return authored;
+    const matches = [...clause.matchAll(PAYLOAD_FIELD_PATTERN)];
+    matches.forEach((m, i) => {
+        const field = m[1];
+        if (authored.has(field))
+            return;
+        const start = m.index ?? 0;
+        const end = matches[i + 1]?.index ?? clause.length;
+        const segment = clause
+            .slice(start, end)
+            .replace(SEGMENT_SEPARATOR_SUFFIX, '');
+        const placeholder = m[2]?.trim();
+        authored.set(field, {
+            segment,
+            token: m[0],
+            ...(placeholder !== undefined && placeholder.length > 0
+                ? { placeholder }
+                : {}),
+        });
+    });
+    return authored;
+}
+/**
+ * external-steps-3: the outcomes a step declares, as the host's judge is
+ * offered them: every guard key of the invocation's `result` map with its
+ * authored meaning and, per field, whether the reply itself fills it or the
+ * worker states it beside the reply. No guard is evaluated.
+ */
+function describeStepOutcomes(input, governed, extractFields) {
+    return Object.entries(input.result).map(([outcome, description]) => {
+        const { meaning, clause } = splitOutputClause(description);
+        const authored = authoredOutputFields(clause);
+        const authority = governed?.[outcome]?.fields ??
+            Object.fromEntries(extractFields(description).map((field) => [field, 'semantic']));
+        return {
+            outcome,
+            meaning,
+            fields: Object.entries(authority).map(([name, owner]) => {
+                const entry = authored.get(name);
+                const guidance = entry?.placeholder ?? entry?.segment.slice(entry.token.length).trim();
+                return {
+                    name,
+                    from: owner === 'semantic' ? 'fields' : 'reply',
+                    ...(guidance === undefined || guidance.length === 0 ? {} : { guidance }),
+                };
+            }),
+        };
+    });
+}
 const CURRENT_CALL_ADJUDICATION_GUIDANCE = "Classify the invoked role's current call by the result it reports at call end, using the full output and declared outcome meanings. " +
     'An earlier interim question is not outstanding when later prose explicitly resolves or supersedes it for this call; a prerequisite only for a later workflow stage does not block an affirmatively completed current call. ' +
     'A genuinely unanswered question needed to finish the current call remains outstanding. Do not force contradictory or insufficient evidence into a completed outcome.';
@@ -813,30 +871,7 @@ const CURRENT_CALL_ADJUDICATION_GUIDANCE = "Classify the invoked role's current 
  */
 export function renderGovernedOutcomeContract(guard, description, outcome, shapes) {
     const { meaning, clause } = splitOutputClause(description);
-    // Each field's authored segment runs from its token to the next token:
-    // the annotated `name: <placeholder>` form, or the bare name followed by
-    // its guidance (`` `irNumber` identifying the continued IR ``).
-    const authored = new Map();
-    if (clause !== undefined) {
-        const matches = [...clause.matchAll(PAYLOAD_FIELD_PATTERN)];
-        matches.forEach((m, i) => {
-            const field = m[1];
-            if (authored.has(field))
-                return;
-            const start = m.index ?? 0;
-            const end = matches[i + 1]?.index ?? clause.length;
-            const segment = clause
-                .slice(start, end)
-                .replace(SEGMENT_SEPARATOR_SUFFIX, '');
-            const placeholder = m[2]?.trim();
-            authored.set(field, {
-                segment,
-                ...(placeholder !== undefined && placeholder.length > 0
-                    ? { placeholder }
-                    : {}),
-            });
-        });
-    }
+    const authored = authoredOutputFields(clause);
     const replyMembers = [`"guard": ${JSON.stringify(guard)}`];
     const semanticAsAuthored = [];
     const valueShapes = [];
@@ -1116,10 +1151,17 @@ export function createPlayerBridge(spec, boundary, getActiveSignal, onControlPla
         for (;;) {
             let result;
             try {
-                result = await boundary.callPlayer(input, roleId, prompt, activeSignal, { call, ...next });
+                result = await boundary.callPlayer(input, roleId, prompt, activeSignal, {
+                    call,
+                    stepSignal: signal,
+                    ...next,
+                });
             }
             catch (error) {
-                await settleBeforeStop(isAbortFailure(error, activeSignal) ? 'aborted' : 'failed');
+                // A step held pending ends with its invocation, whose signal alone it
+                // follows (external-steps-1).
+                const aborted = isAbortFailure(error, activeSignal) || isAbortFailure(error, signal);
+                await settleBeforeStop(aborted ? 'aborted' : 'failed');
                 throw error;
             }
             if (result.status !== 'ok') {
@@ -1499,12 +1541,16 @@ export function resumableStateIdsFromMachine(machine) {
     }
     return resumable;
 }
-function newPlayerGroup() {
-    let settle;
-    const settled = new Promise((resolve) => {
-        settle = resolve;
-    });
-    return { running: 0, cancellation: new AbortController(), settled, settle };
+function newPlayerGroup(parallelStateId) {
+    return {
+        parallelStateId,
+        members: [],
+        running: 0,
+        cancellation: new AbortController(),
+        ended: [],
+        held: [],
+        release: new Map(),
+    };
 }
 function malformedParallelState(label, key, reason) {
     return new Error(`${label} parallel state ${key} is not the compiled parallel shape: ${reason}`);
@@ -3113,10 +3159,51 @@ export function createXStatePlaybookRuntime(machine, spec) {
         const appliedReceipts = new Map();
         const privateResumeTokens = new Map();
         const activePlayerKeys = new Set();
-        // DR-067 §1: the running group of each parallel state, and the member
-        // whose failure became the last group's, which its transition names.
-        const playerGroups = new Map();
+        // DR-067 §1: the groups that have not released, in the order entered, the
+        // group each parallel state is entering in the current synchronous pass,
+        // and the member whose failure became the last group's, which its
+        // transition names.
+        const stepGroups = [];
+        const enteringGroups = new Map();
         let failedGroupMember;
+        // external-steps-4: the group each member of a restored snapshot rejoins.
+        const restoredGroups = new Map();
+        // external-steps-1: the steps held pending, by working state, in the
+        // order deferred, and the waits a change in them wakes.
+        const pendingSteps = new Map();
+        const pendingStepListeners = new Set();
+        function notifyPendingSteps() {
+            for (const listener of [...pendingStepListeners])
+                listener();
+        }
+        /**
+         * external-steps-2: whether every active invocation is a pending step or
+         * has ended with a result its group still holds, at least one pending.
+         */
+        function pendingStepsAccount(snapshot) {
+            if (pendingSteps.size === 0)
+                return false;
+            const children = snapshot.children ?? {};
+            return Object.values(children).every((child) => {
+                const invocation = child?.getSnapshot();
+                if (invocation === undefined || invocation.status !== 'active')
+                    return true;
+                const stateId = invocation.input?.stateId;
+                return (typeof stateId === 'string' &&
+                    (pendingSteps.has(stateId) ||
+                        stepGroups.some((group) => group.held.some((held) => held.stateId === stateId))));
+            });
+        }
+        const quiescenceObservers = () => ({
+            pendingCalls: nestedBridge,
+            pendingSteps: {
+                account: pendingStepsAccount,
+                subscribe(listener) {
+                    pendingStepListeners.add(listener);
+                    return () => pendingStepListeners.delete(listener);
+                },
+            },
+        });
         const playbookCallTurnIds = new Map();
         // Captain and judge work share one serialized lane (slc/link.md
         // §Session lifecycle).
@@ -3425,6 +3512,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             }
             return normalizePlaybookSnapshot(actor.getSnapshot(), {
                 pendingCall: nestedBridge.getPendingCall(),
+                stepsPending: pendingStepsAccount(actor.getSnapshot()),
             });
         }
         // playbook-runtime-37: the machine's declared state descriptions by
@@ -3699,7 +3787,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 actor = buildActor(checkpoint.machine);
                 suppressInspectionEmissions = false;
                 actor.start();
-                await waitForPlaybookQuiescence(actor, { pendingCalls: nestedBridge });
+                await waitForPlaybookQuiescence(actor, quiescenceObservers());
             }
             finally {
                 acceptedStepResult = undefined;
@@ -3739,7 +3827,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
             const interrupted = checkpoint?.interrupted && recoveryCheckpoint && machine.root.states.failed;
             const state = interrupted
                 ? normalizePlaybookSnapshot(machine.resolveState({ value: 'failed', context: {} }))
-                : checkpoint?.child ? normalizePlaybookSnapshot(actor.getSnapshot(), { pendingCall }) : currentState();
+                : checkpoint?.child
+                    ? normalizePlaybookSnapshot(actor.getSnapshot(), {
+                        pendingCall,
+                        stepsPending: pendingStepsAccount(actor.getSnapshot()),
+                    })
+                    : currentState();
             if (state.status !== 'active' || !state.quiescent)
                 return undefined;
             const context = actor.getSnapshot()
@@ -3775,13 +3868,32 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     sourceItem: pending.sourceItem,
                 })),
                 ...(delivery.milestones.length ? { delivery } : {}),
-                ...((state.stateId === 'failed' || pendingQuestions.length > 0) && recoveryCheckpoint !== undefined
+                // external-steps-4: a pending step keeps its invocation's checkpoint.
+                ...((state.stateId === 'failed' || pendingQuestions.length > 0 || (!interrupted && pendingSteps.size > 0)) && recoveryCheckpoint !== undefined
                     ? { recoveryCheckpoint } : {}),
                 ...(suspendedCall === undefined ? {} : { suspendedCall }),
                 ...(bossExchanges.length === 0
                     ? {}
                     : {
                         bossExchanges: bossExchanges.map(({ question, reply }) => question === undefined ? { reply } : { question, reply }),
+                    }),
+                // external-steps-4: the steps held pending and the unreleased
+                // groups, so another process continues them.
+                ...(interrupted || pendingSteps.size === 0
+                    ? {}
+                    : {
+                        pendingSteps: [...pendingSteps.values()].map(({ entry }) => entry),
+                        ...(stepGroups.length === 0
+                            ? {}
+                            : {
+                                stepGroups: stepGroups.map(({ members, held }) => ({
+                                    members: [...members],
+                                    held: held.map(({ stateId, result }) => ({
+                                        stateId,
+                                        result: snapshotJsonValue(result),
+                                    })),
+                                })),
+                            }),
                     }),
             };
         }
@@ -3796,27 +3908,32 @@ export function createXStatePlaybookRuntime(machine, spec) {
             else {
                 acceptedStepResult = undefined;
                 const record = savedPorts?.recordStep;
+                // external-steps-4: a restored pending step rejoins its hold within
+                // the restoring start, with no entry drain, prompt or new checkpoint.
+                const rejoins = kind === 'player' && pendingSteps.get(input.stateId)?.restored === true;
                 try {
-                    await drainEmissions();
-                    signal.throwIfAborted();
-                    let composed;
+                    let composed = '';
                     let refusal;
-                    try {
-                        // By the actor invoked: a Source may give an input any name.
-                        if (kind === 'script') {
-                            ({ command: composed, refusal } = bindScriptCommand(input));
+                    if (!rejoins) {
+                        await drainEmissions();
+                        signal.throwIfAborted();
+                        try {
+                            // By the actor invoked: a Source may give an input any name.
+                            if (kind === 'script') {
+                                ({ command: composed, refusal } = bindScriptCommand(input));
+                            }
+                            else {
+                                composed = kind === 'player'
+                                    ? composeBoundPlayerPrompt(input)
+                                    : composeCaptainPrompt(input);
+                            }
+                            captureRecoveryCheckpoint(input.stateId, composed);
                         }
-                        else {
-                            composed = kind === 'player'
-                                ? composeBoundPlayerPrompt(input)
-                                : composeCaptainPrompt(input);
+                        catch (error) {
+                            if (!isAbortFailure(error, signal))
+                                controlPlaneFailure ??= { error };
+                            throw error;
                         }
-                        captureRecoveryCheckpoint(input.stateId, composed);
-                    }
-                    catch (error) {
-                        if (!isAbortFailure(error, signal))
-                            controlPlaneFailure ??= { error };
-                        throw error;
                     }
                     // Refused before it is recorded as started (playbook-runtime-118).
                     if (refusal !== undefined)
@@ -3873,6 +3990,31 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 recoveryCheckpoint = { ...start, delivered: true };
             }
             return output;
+        }
+        /**
+         * external-steps-4: a snapshot's pending steps and held results name
+         * player steps of this machine, each parallel member in exactly one group
+         * of its own parallel state. That they account for exactly the active
+         * working states is checked as the restored state is compared.
+         */
+        function validatePendingSteps(snapshot) {
+            const pending = (snapshot.pendingSteps ?? []).map(({ step }) => step.stateId);
+            const groups = snapshot.stepGroups ?? [];
+            const grouped = new Set(groups.flatMap(({ members }) => members));
+            for (const stateId of pending) {
+                const parallelState = parallelProfile?.parallelStateByWorkingStateId.get(stateId);
+                if ((parallelState === undefined &&
+                    machine.root.states[stateId]?.invoke[0]?.src !== 'player') ||
+                    (parallelState !== undefined) !== grouped.has(stateId)) {
+                    throw new TypeError(`${label} runtime snapshot pending step ${stateId} does not match a player step`);
+                }
+            }
+            for (const { members } of groups) {
+                const parallelStates = new Set(members.map((member) => parallelProfile?.parallelStateByWorkingStateId.get(member)?.stateId));
+                if (parallelStates.size !== 1 || parallelStates.has(undefined)) {
+                    throw new TypeError(`${label} runtime snapshot step group does not belong to one parallel state`);
+                }
+            }
         }
         function validateRecoveryCheckpoint(checkpoint) {
             if (!checkpoint)
@@ -3951,8 +4093,72 @@ export function createXStatePlaybookRuntime(machine, spec) {
             exchangeStarted.get(call)?.();
             exchangeStarted.delete(call);
         }
+        /**
+         * external-steps-1 / -7: hold a deferred exchange open at its working
+         * state. The step ends here only with its invocation — the machine leaving
+         * the state or the runtime's disposal — which drops it and finishes its
+         * trace `aborted`; a step the runtime already took off its record, at
+         * disposal or a failed restore, ends silently.
+         */
+        async function holdPendingStep(step, stepSignal, finish) {
+            const { stateId } = step.entry.step;
+            step.restored = false;
+            step.finish = finish;
+            notifyPendingSteps();
+            const dropped = await new Promise((resolve) => {
+                const drop = () => {
+                    const held = pendingSteps.get(stateId) === step;
+                    if (held) {
+                        pendingSteps.delete(stateId);
+                        notifyPendingSteps();
+                    }
+                    resolve(held);
+                };
+                if (stepSignal.aborted)
+                    drop();
+                else
+                    stepSignal.addEventListener('abort', drop, { once: true });
+            });
+            if (dropped) {
+                try {
+                    await finish({ status: 'aborted', error: normalizeError(stepSignal.reason) });
+                }
+                catch {
+                    // The invocation's end remains authoritative.
+                }
+            }
+            throw stepSignal.reason;
+        }
         const boundary = {
             openCall(input) {
+                // external-steps-4: a restored pending step keeps its call, its count
+                // of exchanges and its start record, so its later records pair.
+                const restored = pendingSteps.get(input.stateId);
+                if (restored?.restored === true) {
+                    const { call: saved, stepRecord } = restored.entry;
+                    const call = {
+                        id: saved.operationId,
+                        exchanges: [],
+                        allowance: PLAYER_CALL_ALLOWANCE,
+                        started: saved.exchanges,
+                    };
+                    heldCall = call;
+                    restored.call = call;
+                    invocationCalls.set(input, call);
+                    if (stepRecord !== undefined) {
+                        exchangeSteps.set(call, {
+                            id: stepRecord.id,
+                            kind: 'player',
+                            stateId: input.stateId,
+                            exchange: {
+                                operationId: saved.operationId,
+                                ordinal: saved.exchanges,
+                                allowance: stepRecord.allowance,
+                            },
+                        });
+                    }
+                    return { call };
+                }
                 const pending = pendingCallContinuation;
                 pendingCallContinuation = undefined;
                 if (pending !== undefined && pending.stateId === input.stateId) {
@@ -3992,12 +4198,18 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 return { call };
             },
             async callPlayer(input, roleId, freshPrompt, signal, exchange) {
-                // State-entry telemetry/status must precede the call they describe.
-                await drainEmissions();
-                signal.throwIfAborted();
                 const { call, bossWords } = exchange;
-                const turnId = activeTurnId;
                 const stateId = input.stateId;
+                // external-steps-4: only a restored pending step is on record before
+                // its invocation calls; it rejoins its hold within the restoring
+                // start, with no drain, start or player call.
+                const restored = pendingSteps.get(stateId);
+                if (restored === undefined) {
+                    // State-entry telemetry/status must precede the call they describe.
+                    await drainEmissions();
+                    signal.throwIfAborted();
+                }
+                const turnId = restored === undefined ? activeTurnId : restored.entry.trace.turnId;
                 const playerId = resolvedPlayerId(roleId);
                 let resume;
                 try {
@@ -4024,9 +4236,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 const continued = (step) => followUpBlock === undefined
                     ? step
                     : [step, earlierExchangesBlock(call.started), followUpBlock].join('\n\n');
+                // external-steps-3: the prompt for a conversation that holds nothing
+                // earlier, whatever resume selection the call is offered.
+                const completePrompt = continued(freshPrompt);
                 let prompt;
                 if (resume === false) {
-                    prompt = continued(freshPrompt);
+                    prompt = completePrompt;
                 }
                 else if (exchange.replyLost === true) {
                     // call-continuation-10: after an exchange that returned no reply
@@ -4045,7 +4260,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
                 // call-continuation-16: the id is taken before the exchange's start is
                 // saved, so a position restored from it never issues that id again.
-                const callId = `player-${++playerCallSequence}`;
+                const callId = restored?.entry.trace.callId ?? `player-${++playerCallSequence}`;
                 const identity = {
                     ...stateIdentity(stateId),
                     sourceItem: input.sourceItem,
@@ -4067,8 +4282,25 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     ? undefined
                     : abortReasonClassifier(signal, activeAborts);
                 const announce = () => emitCallStarted('player.call.started', 'player.call.finished', { ...identity, prompt }, position, signal, undefined, traceAborts);
-                const finish = (outcome) => emitTrace('player.call.finished', { ...identity, ...outcome }, position, traceAborts);
+                const finish = (outcome, aborts = traceAborts) => emitTrace('player.call.finished', { ...identity, ...outcome }, position, aborts);
+                // external-steps-1: a pending step follows its invocation's signal
+                // alone, so its finish is classified against that signal and the
+                // boundary active when it ends.
+                const stepSignal = exchange.stepSignal ?? signal;
+                const hold = (step) => holdPendingStep(step, stepSignal, (outcome) => finish(outcome, parallelProfile === undefined
+                    ? undefined
+                    : abortReasonClassifier(stepSignal, activeAborts)));
                 const playerKey = continuationKey(roleId, playerId);
+                if (restored !== undefined) {
+                    // The step holds its player, as it did when it was deferred.
+                    activePlayerKeys.add(playerKey);
+                    try {
+                        return await hold(restored);
+                    }
+                    finally {
+                        activePlayerKeys.delete(playerKey);
+                    }
+                }
                 if (activePlayerKeys.has(playerKey)) {
                     const error = new Error(`simultaneous calls to player key ${playerKey} are not allowed`);
                     await announce();
@@ -4132,6 +4364,31 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         // A thrown port call carries no authoritative result, so the
                         // prior token remains available for a later explicit resume.
                         throw decidePlayerCallFailure(error, roleId, playerId, signal);
+                    }
+                    // external-steps-1: a deferred exchange is held open: nothing is
+                    // read, judged or followed up, and its start trace stays unpaired.
+                    if (result.status === 'deferred') {
+                        const record = exchangeSteps.get(call);
+                        const step = {
+                            entry: deepFreeze({
+                                step: {
+                                    stepId: randomUUID(),
+                                    stateId,
+                                    roleId,
+                                    prompt: completePrompt,
+                                    outcomes: describeStepOutcomes(input, outcomeAuthority?.governedPlayerStates[stateId], extractFields),
+                                },
+                                call: { operationId: call.id, exchanges: call.started },
+                                ...(record?.exchange === undefined
+                                    ? {}
+                                    : { stepRecord: { id: record.id, allowance: record.exchange.allowance } }),
+                                trace: { callId, ...(turnId === undefined ? {} : { turnId }) },
+                            }),
+                            restored: false,
+                            call,
+                        };
+                        pendingSteps.set(stateId, step);
+                        return await hold(step);
                     }
                     try {
                         updatePlayerResume(roleId, playerId, result);
@@ -4395,13 +4652,41 @@ export function createXStatePlaybookRuntime(machine, spec) {
          * on in the order they ended, each with its own output or all with that
          * failure. So no player or judge call of a group outlives its state.
          */
-        async function runGroupMember(groupId, stateId, signal, run) {
-            const group = playerGroups.get(groupId) ?? newPlayerGroup();
-            playerGroups.set(groupId, group);
+        function joinPlayerGroup(parallelStateId, stateId) {
+            // external-steps-4: a member of a restored snapshot rejoins its group.
+            const restored = restoredGroups.get(stateId);
+            if (restored !== undefined) {
+                restoredGroups.delete(stateId);
+                return restored;
+            }
+            // Members join only within the synchronous pass that enters them, so a
+            // region resuming later, while an earlier group still holds a pending
+            // step, is a group of its own (playbook-runtime-90).
+            let group = enteringGroups.get(parallelStateId);
+            if (group === undefined) {
+                const entering = newPlayerGroup(parallelStateId);
+                group = entering;
+                enteringGroups.set(parallelStateId, entering);
+                stepGroups.push(entering);
+                queueMicrotask(() => {
+                    if (enteringGroups.get(parallelStateId) === entering) {
+                        enteringGroups.delete(parallelStateId);
+                    }
+                });
+            }
+            group.members.push(stateId);
+            return group;
+        }
+        async function runGroupMember(group, stateId, signal, run) {
             group.running += 1;
             let output;
             try {
                 output = await run(combineAbortSignals(signal, group.cancellation.signal));
+                // A restored group already holds the results accepted before its
+                // snapshot, in their order.
+                if (!group.held.some((held) => held.stateId === stateId)) {
+                    group.held.push({ stateId, result: output });
+                }
             }
             catch (rejection) {
                 if (group.failure === undefined) {
@@ -4409,16 +4694,29 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     group.failure = { stateId, error, cause: failureCauses.causeOf(error) };
                     // A reason of its own, so that a member it stops, which ends as
                     // aborted, cannot rename the cause of the failure behind it.
-                    group.cancellation.abort(new Error(`${label} parallel state ${groupId} is cancelled: ${stateId} failed`));
+                    group.cancellation.abort(new Error(`${label} parallel state ${group.parallelStateId} is cancelled: ${stateId} failed`));
                 }
             }
             group.running -= 1;
+            if (!group.ended.includes(stateId))
+                group.ended.push(stateId);
+            const released = new Promise((resolve) => {
+                group.release.set(stateId, resolve);
+            });
             if (group.running === 0) {
-                playerGroups.delete(groupId);
+                const at = stepGroups.indexOf(group);
+                if (at !== -1)
+                    stepGroups.splice(at, 1);
                 failedGroupMember = group.failure;
-                group.settle();
+                for (const member of group.ended)
+                    group.release.get(member)?.();
             }
-            await group.settled;
+            else if (output !== undefined) {
+                // external-steps-2: a result the group now holds may leave only
+                // pending steps, which changes no actor snapshot.
+                notifyPendingSteps();
+            }
+            await released;
             if (group.failure === undefined)
                 return output;
             throw failureFor(group.failure.error, group.failure.cause);
@@ -4428,9 +4726,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 run: (input, signal, execute) => {
                     const run = (stepSignal) => runJournalledStep('player', input, stepSignal, () => execute(stepSignal));
                     const parallelState = parallelProfile?.parallelStateByWorkingStateId.get(input.stateId);
-                    return parallelState === undefined
-                        ? run(signal)
-                        : runGroupMember(parallelState.stateId, input.stateId, signal, run);
+                    if (parallelState === undefined)
+                        return run(signal);
+                    const group = joinPlayerGroup(parallelState.stateId, input.stateId);
+                    // external-steps-4: a restored member whose call had ended goes
+                    // on with the result its group held, and no second record.
+                    const held = group.held.find((entry) => entry.stateId === input.stateId);
+                    return runGroupMember(group, input.stateId, signal, held === undefined ? run : async () => held.result);
                 },
                 resolveRoleId: requireRoleId,
                 validateInput: (input) => assertGovernedPlayerInput(outcomeAuthority, input, extractFields, label),
@@ -5146,6 +5448,23 @@ export function createXStatePlaybookRuntime(machine, spec) {
         // transition. Suppression is a property of stopping, not a rule each
         // caller must remember, so every stop goes through here; a caller that
         // builds a replacement actor clears the flag before starting it.
+        /**
+         * Take every pending step off the runtime's record, at disposal or a
+         * failed restore. The exchange of such a step is not settled: its saved
+         * start stays as it is, so a snapshot that holds the step continues it.
+         */
+        function clearPendingSteps() {
+            const steps = [...pendingSteps.values()];
+            for (const { call } of steps) {
+                if (call !== undefined)
+                    exchangeSteps.delete(call);
+            }
+            pendingSteps.clear();
+            stepGroups.length = 0;
+            enteringGroups.clear();
+            restoredGroups.clear();
+            return steps;
+        }
         function stopActor() {
             if (!actor)
                 return;
@@ -5322,6 +5641,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
             if (outcome === 'quiescent' || outcome === 'no-action') {
                 return { outcome, state };
             }
+            if (outcome === 'step') {
+                return {
+                    outcome,
+                    state,
+                    steps: [...pendingSteps.values()].map(({ entry }) => entry.step),
+                };
+            }
             if (outcome === 'suspended') {
                 const pendingCall = nestedBridge.getPendingCall();
                 if (!pendingCall) {
@@ -5374,6 +5700,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
             if (nestedBridge.getPendingCall())
                 return 'suspended';
             const state = currentState();
+            // external-steps-2: pending steps settle where a suspended call does.
+            if (pendingSteps.size > 0 && state.status === 'active' && state.quiescent) {
+                return 'step';
+            }
             if (state.status === 'error') {
                 // An errored actor outranks a coincident abort unless the actor's
                 // error is the abort reason itself (slc/link.md §Abort).
@@ -5416,6 +5746,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     // A state that cannot even normalize has no disposal descriptor.
                 }
             }
+            // A failed restore leaves its snapshot authoritative: the steps it
+            // held end with no trace and no record.
+            clearPendingSteps();
             try {
                 stopActor();
             }
@@ -5788,6 +6121,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
             const boundSession = bindSession(nextSession);
             const boundSnapshot = assertPlaybookRuntimeSnapshot(snapshot, boundSession.playbookId, { allowSuspendedCall: true });
             validateRecoveryCheckpoint(boundSnapshot.recoveryCheckpoint);
+            // external-steps-4: a fresh session cannot take over steps whose work
+            // is already outside the host.
+            if (kind === 'adopt' && boundSnapshot.pendingSteps !== undefined) {
+                throw new TypeError(`createPlaybookRuntime.adopt: ${label} runtime snapshot carries pending steps`);
+            }
+            validatePendingSteps(boundSnapshot);
             if (declaredActors.has('captain') &&
                 boundSnapshot.sequences.captainCall === undefined) {
                 throw new TypeError('runtime snapshot sequences.captainCall is required for a direct-Captain artifact');
@@ -5859,6 +6198,23 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // DR-090 §1: a restored or adopted run keeps the Boss exchanges it
                 // heard; a snapshot without them heard none.
                 bossExchanges = Object.freeze((boundSnapshot.bossExchanges ?? []).map(({ question, reply }) => Object.freeze(question === undefined ? { reply } : { question, reply })));
+                // external-steps-4: the pending steps and unreleased groups are on
+                // record before the start re-invokes their actors, which rejoin them
+                // and call no port.
+                for (const entry of boundSnapshot.pendingSteps ?? []) {
+                    pendingSteps.set(entry.step.stateId, { entry, restored: true });
+                }
+                for (const { members, held } of boundSnapshot.stepGroups ?? []) {
+                    const group = newPlayerGroup(parallelProfile.parallelStateByWorkingStateId.get(members[0]).stateId);
+                    group.members.push(...members);
+                    for (const { stateId, result } of held) {
+                        group.held.push({ stateId, result: result });
+                        group.ended.push(stateId);
+                    }
+                    stepGroups.push(group);
+                    for (const member of members)
+                        restoredGroups.set(member, group);
+                }
                 nestedBridge.prepareRestore(suspendedCall);
                 if (suspendedCall !== undefined) {
                     playbookCallTurnIds.set(suspendedCall.callId, suspendedCall.turnId);
@@ -5902,15 +6258,24 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     if (startupFailure !== undefined)
                         throw startupFailure.error;
                 }
-                const restoredState = normalizePlaybookSnapshot(actor.getSnapshot(), suspendedCall === undefined
-                    ? {}
-                    : {
-                        pendingCall: {
-                            callId: suspendedCall.callId,
-                            playbookId: suspendedCall.playbookId,
-                            childSessionId: suspendedCall.childSessionId,
-                        },
-                    });
+                // external-steps-4: every restored step and held result is rejoined
+                // by its own invocation within the start.
+                if (restoredGroups.size > 0 ||
+                    [...pendingSteps.values()].some((step) => step.restored)) {
+                    throw new Error(`createPlaybookRuntime.${kind}: restored pending steps do not match the machine's invocations`);
+                }
+                const restoredState = normalizePlaybookSnapshot(actor.getSnapshot(), {
+                    stepsPending: pendingStepsAccount(actor.getSnapshot()),
+                    ...(suspendedCall === undefined
+                        ? {}
+                        : {
+                            pendingCall: {
+                                callId: suspendedCall.callId,
+                                playbookId: suspendedCall.playbookId,
+                                childSessionId: suspendedCall.childSessionId,
+                            },
+                        }),
+                });
                 if (restoredState.status !== 'active') {
                     throw new Error(`createPlaybookRuntime.${kind}: restored actor status is ${restoredState.status}, expected active`);
                 }
@@ -6103,6 +6468,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         question: pending.question,
                         sourceItem: pending.sourceItem,
                     })),
+                    ...(pendingSteps.size === 0
+                        ? {}
+                        : { pendingSteps: [...pendingSteps.values()].map(({ entry }) => entry.step) }),
                     ...(lastError !== undefined ? { lastError } : {}),
                     actions,
                     ...(recovery === undefined ? {} : { recovery }),
@@ -6296,9 +6664,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                         heldCall = undefined;
                                     }
                                     actor.send(candidate.event);
-                                    await waitForPlaybookQuiescence(actor, {
-                                        pendingCalls: nestedBridge,
-                                    });
+                                    await waitForPlaybookQuiescence(actor, quiescenceObservers());
                                     run = runResultFor(settledOutcome(signal));
                                 }
                                 throwControlPlaneFailure();
@@ -6578,9 +6944,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 finally {
                                     admittedEntry = undefined;
                                 }
-                                await waitForPlaybookQuiescence(actor, {
-                                    pendingCalls: nestedBridge,
-                                });
+                                await waitForPlaybookQuiescence(actor, quiescenceObservers());
                             }
                             finally {
                                 answeredQuestionStateId = undefined;
@@ -6677,9 +7041,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         operationFailure = { error };
                     }
                     try {
-                        await waitForPlaybookQuiescence(actor, {
-                            pendingCalls: nestedBridge,
-                        });
+                        await waitForPlaybookQuiescence(actor, quiescenceObservers());
                         result = runResultFor(settledOutcome(input.signal));
                     }
                     catch (error) {
@@ -6726,7 +7088,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         throw rejectionValueOf(failure.error);
                     if (abortEvidence !== undefined &&
                         result?.outcome !== 'terminal' &&
-                        result?.outcome !== 'suspended') {
+                        result?.outcome !== 'suspended' &&
+                        result?.outcome !== 'step') {
                         result = runResultFor('aborted', abortEvidence);
                     }
                     if (result === undefined) {
@@ -6766,7 +7129,21 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         // must not re-enter the FSM and start fresh work during disposal.
                         // `stopActor` suppresses inspection first, so the stop snapshot
                         // adds nothing beside the `session.disposed` trace below (PBRT-6).
+                        // external-steps-7: disposal drops every pending step, its
+                        // trace finishing `aborted` ahead of `session.disposed`.
+                        const droppedSteps = clearPendingSteps();
                         stopActor();
+                        for (const step of droppedSteps) {
+                            try {
+                                await step.finish?.({
+                                    status: 'aborted',
+                                    error: normalizeError(new Error(`${label} pending step ${step.entry.step.stateId} ended: the runtime was disposed`)),
+                                });
+                            }
+                            catch (error) {
+                                failures.push(error);
+                            }
+                        }
                         try {
                             await nestedBridge.dispose();
                         }
@@ -6777,7 +7154,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             await drainEmissions();
                         }
                         catch (error) {
-                            failures.push(error);
+                            // A pending step's finish already reported its own rejection.
+                            if (!failures.includes(error))
+                                failures.push(error);
                         }
                         if (session !== undefined) {
                             try {

@@ -12,7 +12,6 @@ This package specifies how generated FSMs preserve Source-defined state and step
 ### compiler-source-state-1
 
 Where a Source outcome's availability condition is deterministically knowable from execution state, when gears2fsm emits the generated FSM, it shall enforce that condition with authored guards or typed state before the result can be accepted, update or reset those source-owned facts only at their actual Source lifecycle boundaries, never treat a Results description, Judge prose, or prompt text as the only enforcement of that condition, and never mechanically decide semantic judgments that Source leaves to the acting agent.
-The generated FSM shall also name that outcome in the invocation input's `unavailableOutcomes`, a list of `result` keys omitted when empty, while the condition does not hold, deriving the entry and the guard from one condition and keeping the `result` map complete, so a step states the outcomes its state allows to whoever reads them, the host's judge or an outside worker ([DR-129](../decisions/129-a-steps-work-may-be-done-outside-the-host.md) §2).
 
 ### compiler-source-state-2
 
@@ -55,7 +54,7 @@ Where a Source outcome returns directly to the same `captain`, `player`, `script
 
 ### compiler-source-state-3
 
-When the integration suite inspects the gears2fsm definition and runs focused XState XState fixtures, it shall verify that a deterministic prior-reply gate blocks a premature terminal outcome and opens only after the source-owned fact is recorded at the reply lifecycle boundary, the invocation's `unavailableOutcomes` naming that outcome before the fact and not after, its `result` map complete throughout [[compiler-source-state-1](#compiler-source-state-1)], and that two answered Boss questions persist the earlier source-required constraint before the latest pending Q/A is replaced, then relay that context on both resumed and fresh later invocations [[compiler-source-state-2](#compiler-source-state-2)].
+When the integration suite inspects the gears2fsm definition and runs focused XState XState fixtures, it shall verify that a deterministic prior-reply gate blocks a premature terminal outcome and opens only after the source-owned fact is recorded at the reply lifecycle boundary [[compiler-source-state-1](#compiler-source-state-1)], and that two answered Boss questions persist the earlier source-required constraint before the latest pending Q/A is replaced, then relay that context on both resumed and fresh later invocations [[compiler-source-state-2](#compiler-source-state-2)].
 
 ### compiler-source-state-5
 
