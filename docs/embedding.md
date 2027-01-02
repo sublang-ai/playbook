@@ -337,7 +337,7 @@ async function handOver(
   if (run.outcome === 'step') {
     // Give the worker each step's prompt, and its outcomes to choose from.
     for (const { stepId, prompt, outcomes } of run.steps) {
-      console.log(stepId, prompt, outcomes);
+      console.log(stepId, prompt, JSON.stringify(outcomes, null, 2));
     }
   }
   // A question the run now waits on, to answer by its id.
@@ -406,9 +406,7 @@ export async function answer(questionId: string, text: string): Promise<void> {
 An accepted submission runs the playbook on to its next stop, its script steps
 included. Replace the saved snapshot every time, and delete it when the run
 finishes. An old one still holds the step you submitted, and submitting to it
-repeats the work that followed. A run that ends `failed` is saved too: restore
-it and pass one of `runtime.describe!().actions` to `apply`, whose receipt
-holds the next result as `run`.
+repeats the work that followed.
 
 **Refusals.** Any result can carry `refusal`, whose `code` says what was wrong
 and whose `detail` is text you can show the worker. The workflow may not admit
@@ -417,8 +415,10 @@ an outcome at that moment although the step lists it: that is `not-admitted`.
 **Steps that run together.** A playbook such as DECIDE starts two steps at
 once, and `steps` lists both. Submit them in any order. The first accepted
 submission returns `step` again with the one still waiting, and the run goes
-on when both are in; a question one of them asks appears only then. You can
-defer one and serve the other yourself.
+on when both are in; a question one of them asks appears only then. Deliver
+the submissions for one saved run one after the other: each starts from the
+saved snapshot and replaces it, so two delivered at once would lose one of
+the results. You can defer one and serve the other yourself.
 
 **Questions.** When the worker needs an answer, it states the step's question
 outcome, and the run stops with a pending question, which

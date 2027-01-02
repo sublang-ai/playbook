@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { assign, createMachine } from 'xstate';
+import { and, assign, createMachine, stateIn } from 'xstate';
 
 import devRegistry from '../reference/dev/playbooks/dev/dev.playbook/dev.registry.js';
 import { reviewMachine } from '../reference/review/playbooks/review/review.playbook/review.fsm.js';
@@ -149,8 +149,10 @@ async function expectRestoreRefusal(
 
 /** What a parallel fixture's parsed snapshot holds, open to tampering. */
 interface SavedPair {
-  machine: { children: Record<string, { snapshot: { input: { stateId: string } } }> };
-  pendingSteps: { step: { stateId: string; outcomes: {
+  machine: { children: Record<string, { snapshot: {
+    input: { stateId: string; role: string; result: Record<string, string> };
+  } }> };
+  pendingSteps: { step: { stateId: string; roleId: string; outcomes: {
     outcome: string; meaning: string; fields: { name: string; from: string }[];
   }[] } }[];
   stepGroups: { members: string[]; held: { stateId: string; result: Record<string, string> }[] }[];
@@ -160,6 +162,9 @@ const holding = (result: Record<string, string>) => (saved: SavedPair): void => 
   const [{ step }] = saved.pendingSteps.splice(0, 1) as [SavedPair['pendingSteps'][number]];
   saved.stepGroups[0]!.held.push({ stateId: step.stateId, result });
 };
+/** The persisted invocation of one member. */
+const invocationOf = (saved: SavedPair, stateId: string) => Object.values(saved.machine.children)
+  .find(({ snapshot }) => snapshot.input.stateId === stateId)!.snapshot;
 
 /** The steps a turn ended with, its settlement being `step`. */
 function stepsOf(run: PlaybookRunResult): readonly PlaybookPendingStep[] {
@@ -318,15 +323,44 @@ describe('external-steps: a deferred step is held, described, saved and restored
     await first.dispose();
   });
 
+  /**
+   * The parallel fixture with both members pending, or with Coder's result
+   * held and Reviewer pending.
+   */
+  async function startPair(held?: Omit<Submission, 'stepId'>) {
+    const h = openPair();
+    const runtime = disposeLater(h.create());
+    await runtime.init(h.session);
+    let steps = stepsOf(await runtime.handleBossInput({ text: 'Do it.', signal: signal() }));
+    expect(steps.map(({ stateId }) => stateId)).toEqual(['coderWork', 'reviewerWork']);
+    if (held !== undefined) {
+      steps = stepsOf(await submit(runtime, { stepId: steps[0]!.stepId, ...held }));
+      expect(steps.map(({ stateId }) => stateId)).toEqual(['reviewerWork']);
+    }
+    return { h, runtime, steps };
+  }
+
   // external-steps-4: what the snapshot says of a step or a held result is
   // what the machine's own invocation declares, so each of these is refused.
-  it.each<[string, RegExp, (saved: SavedPair) => void]>([
+  // The rows with a held result change one the group really holds.
+  const ASKED = { outcome: 'needsBossReply', reply: 'Which part?' };
+  it.each<[string, RegExp, (saved: SavedPair) => void, Omit<Submission, 'stepId'>?]>([
     ['drops an active member with its invocation', /leaves reviewerWork active with no invocation and no pending step/u, (saved) => {
       saved.pendingSteps.pop();
       saved.stepGroups[0]!.members.pop();
       const [id] = Object.entries(saved.machine.children)
         .find(([, child]) => child.snapshot.input.stateId === 'reviewerWork')!;
       delete saved.machine.children[id];
+    }],
+    ['swaps the inputs of the two invocations', /invocation of \w+ is not the one its state declares/u, (saved) => {
+      const [coder, reviewer] = [invocationOf(saved, 'coderWork'), invocationOf(saved, 'reviewerWork')];
+      [coder.input, reviewer.input] = [reviewer.input, coder.input];
+    }],
+    ['gives a step and its invocation the other role', /invocation of \w+ is not the one its state declares/u, (saved) => {
+      const { step } = saved.pendingSteps[0]!;
+      const { input } = invocationOf(saved, step.stateId);
+      expect([step.roleId, input.role]).toEqual(['coder', 'coder']);
+      step.roleId = input.role = 'reviewer';
     }],
     ['adds an undeclared outcome to a step', /pending step coderWork does not describe its invocation/u, (saved) => {
       saved.pendingSteps[0]!.step.outcomes.push({ outcome: 'invented', meaning: 'Invented.', fields: [] });
@@ -339,11 +373,18 @@ describe('external-steps: a deferred step is held, described, saved and restored
     ['holds an outcome the invocation does not declare', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'invented' })],
     ['holds an outcome without its field', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'needsBossReply' })],
     ['holds an outcome with a field it does not declare', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'finished', extra: 'x' })],
-  ])('refuses a snapshot that %s, calling no port (external-steps-8)', async (_what, message, tamper) => {
-    const h = openPair();
-    const first = disposeLater(h.create());
-    await first.init(h.session);
-    await first.handleBossInput({ text: 'Do it.', signal: signal() });
+    ['adds an outcome to a held member with its result', /invocation of \w+ is not the one its state declares/u, (saved) => {
+      const [held] = saved.stepGroups[0]!.held;
+      invocationOf(saved, held!.stateId).input.result.invented = 'Invented.';
+      held!.result = { guard: 'invented' };
+    }, ASKED],
+    ['holds a declared outcome its guard refuses', /held result of \w+ is not an outcome its invocation admits/u, (saved) => {
+      const [held] = saved.stepGroups[0]!.held;
+      expect(held!.result).toEqual({ guard: 'needsBossReply', question: ASKED.reply });
+      held!.result.question = NO_QUESTION;
+    }, ASKED],
+  ])('refuses a snapshot that %s, calling no port (external-steps-13)', async (_what, message, tamper, held) => {
+    const { h, runtime: first } = await startPair(held);
     const saved = parsed(first);
     const tampered = structuredClone(saved);
     tamper(tampered as unknown as SavedPair);
@@ -353,14 +394,35 @@ describe('external-steps: a deferred step is held, described, saved and restored
     await takeUp(h, first);
   });
 
-  it('refuses a step with a start record where the session records no step (external-steps-8)', async () => {
-    const h = openReview(async () => DEFERRED);
-    const { runtime } = await startDeferred(h, 'Review the change.');
+  it('refuses a step with a start record where the session records no step (external-steps-13)', async () => {
+    const { h, runtime } = await startPair();
     const saved = parsed(runtime);
-    expect(saved.pendingSteps![0]!.stepRecord).toBeDefined();
+    for (const { stepRecord } of saved.pendingSteps!) expect(stepRecord).toBeDefined();
     const { recordStep: _recordStep, ...ports } = h.session.ports;
     await expectRestoreRefusal(h, { ...h.session, ports }, saved, /has a start record and the session has no recordStep port/u);
     await takeUp(h, runtime);
+  });
+
+  it.each<[string, Omit<Submission, 'stepId'>?]>([
+    ['both members pending'],
+    ['one member held and one pending', { outcome: 'finished', reply: 'Done.' }],
+  ])('restores a snapshot with %s and accepts its submissions (external-steps-13)', async (_what, held) => {
+    const { h, runtime: first, steps } = await startPair(held);
+    const saved = parsed(first);
+    expect(saved.pendingSteps!.map(({ step }) => step)).toEqual(steps);
+    expect(saved.stepGroups).toEqual([{
+      members: ['coderWork', 'reviewerWork'],
+      held: held === undefined ? [] : [{ stateId: 'coderWork', result: { guard: 'finished' } }],
+    }]);
+    const runtime = await takeUp(h, first);
+    let run: PlaybookRunResult | undefined;
+    for (const [index, { stepId }] of steps.entries()) {
+      run = await submit(runtime, { stepId, outcome: 'finished', reply: 'Done.' });
+      expect(run.refusal).toBeUndefined();
+      if (index < steps.length - 1) expect(stepsOf(run)).toEqual(steps.slice(index + 1));
+    }
+    expect(run).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
+    expect(h.judged).toEqual([]);
   });
 
   it('refuses a deferred result that states anything else', async () => {
@@ -1031,8 +1093,11 @@ interface PairContext {
   lastError: unknown;
 }
 
+/** The one `question` the parallel fixture's guard refuses for `needsBossReply`. */
+const NO_QUESTION = 'None.';
+
 /** A region of the compiled parallel shape whose `noted` enters no invocation. */
-const pairRegion = (role: string) => {
+const pairRegion = (role: string, sibling: string) => {
   const [work, wait, done] = [`${role}Work`, `${role}Wait`, `${role}Done`];
   const accepted = (acceptedOutcome: string, target: string) => ({
     type: 'playbook.acceptedOutcome',
@@ -1062,13 +1127,20 @@ const pairRegion = (role: string) => {
           }),
           onDone: [
             { guard: ({ event }: { event: unknown }) => states(event, 'noted'), actions: [accepted('noted', work)] },
+            // The arm that completes the pair names the join's target.
+            {
+              guard: and([({ event }) => states(event, 'finished'), stateIn(`#${sibling}Done`)]),
+              target: done,
+              actions: [accepted('finished', 'done')],
+            },
             {
               guard: ({ event }: { event: unknown }) => states(event, 'finished'),
               target: done,
               actions: [accepted('finished', done)],
             },
             {
-              guard: ({ event }: { event: unknown }) => states(event, 'needsBossReply'),
+              guard: ({ event }: { event: unknown }) => states(event, 'needsBossReply') &&
+                (event as { output: { question: string } }).output.question !== NO_QUESTION,
               target: wait,
               actions: [accepted('needsBossReply', wait), {
                 type: 'ask',
@@ -1096,7 +1168,7 @@ const pairRegion = (role: string) => {
           },
         },
       },
-      [done]: { type: 'final' as const, meta: meta(done, `${role} finished`) },
+      [done]: { id: done, type: 'final' as const, meta: meta(done, `${role} finished`) },
     },
   };
 };
@@ -1110,7 +1182,7 @@ const createPair = createXStatePlaybookRuntime(createMachine({
     parts: {
       type: 'parallel',
       meta: meta('parts', 'Both roles work'),
-      states: { coder: pairRegion('coder'), reviewer: pairRegion('reviewer') },
+      states: { coder: pairRegion('coder', 'reviewer'), reviewer: pairRegion('reviewer', 'coder') },
       onDone: 'done',
     },
     failed: { id: 'failed', tags: ['playbook.parked'], meta: meta('failed', 'The work needs recovery') },
