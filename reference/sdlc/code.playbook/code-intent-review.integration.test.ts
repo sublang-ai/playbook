@@ -860,7 +860,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
       const round = ++incident.designReviews;
       expect(round).toBeLessThanOrEqual(3);
       expect(prompt).toContain('The decision will guide implementation.');
-      expect(prompt).toContain('Corrections whose intent is already settled can go in the first implementation task.');
+      expect(prompt).toContain('A finding whose resolution the report states goes in the first implementation task. Only a choice that Boss must make blocks implementation.');
       expect(prompt).toContain(incident.designCommits[0]);
       const draft = await git(cwd, 'show', `HEAD:${INCIDENT_DRAFT_PATH}`);
       expect(draft).toBe(incidentDesignFile(incident, design.roundCounts[round - 1]).trim());

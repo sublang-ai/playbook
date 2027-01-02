@@ -164,7 +164,8 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
   it.each<[string, string[]]>([
     ['design determines whether DECIDE is needed', [
       'For authorized work, choose CODE if existing decisions and spec items settle the design.',
-      'Choose DECIDE then CODE if the work depends on an open or contradicted design decision.',
+      'Decisions Boss states in the request are settled too, also where the specs say otherwise: CODE brings the specs in line.',
+      'Choose DECIDE then CODE if the work depends on a design decision that remains open or contradicted.',
       'The size of the change does not determine the path.',
       'Leave design choices to DECIDE and implementation choices to CODE.',
     ]],

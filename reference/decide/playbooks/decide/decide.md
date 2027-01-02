@@ -195,7 +195,7 @@ After that correction, every further refusal of the check, on a retry too, parks
 After the check passes, Captain shall call `review` once with this ordinary request:
 
 ```markdown
-Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.
+Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires and no others.
 Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.
 
 > Original intent: <caller-topic>
