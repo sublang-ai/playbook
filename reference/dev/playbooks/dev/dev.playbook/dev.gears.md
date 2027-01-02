@@ -153,7 +153,7 @@ When Analyst's planning result is decide then code [[dev-1](#dev-1)] or `branch`
 > > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
 >
-> > Use: The decision will guide implementation. A finding whose resolution the report states goes in the first implementation task. Only a choice that Boss must make blocks implementation.
+> > Use: The decision will guide implementation. A design finding whose resolution the report states goes in the first implementation task. Among design findings, only a choice that Boss must make blocks implementation.
 
 ### dev-4
 

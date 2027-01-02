@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **DEV goes on to the code when the design is good enough.** A design review now stops development only for a choice that Boss must make: a finding whose resolution the review states goes in the first implementation task. Decisions you state in a request are taken as settled, so DEV calls CODE instead of DECIDE again. REVIEW asks for the removal of what the request does not need, and a review fix prefers removing a rule to adding one. Only prompt text changes in the `sublang/dev`, `sublang/decide` and `sublang/review` packages.
+- **DEV goes on to the code when the design is good enough.** A design finding now stops development only where Boss must make a choice: one whose resolution the review states goes in the first implementation task. Required verification still blocks. Decisions you state in a request are taken as settled, so DEV calls CODE instead of DECIDE again. REVIEW asks for the removal of what the request does not need, and a review fix prefers removing a rule to adding one. Only prompt text changes in the `sublang/dev`, `sublang/decide` and `sublang/review` packages.
 
 ## [23.0.1] - 2026-12-29
 

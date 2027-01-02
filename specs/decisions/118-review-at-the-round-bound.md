@@ -16,9 +16,8 @@ The intended rule was settled in both cases, and Boss assigned the correction to
 The number of rounds established neither readiness to implement nor readiness to publish.
 
 Three later design reviews again stopped development at the third round.
-Each fix added rules for rare cases, and the next round faulted the added rules.
-At the bound Reviewer had written the resolution of what remained, yet read any fault in the decision text as blocking.
-Boss settled each design by removing the additions.
+Review fixes had added rules for rare cases, which later rounds faulted.
+One review left a choice open for Boss, and another had written a resolution that Boss accepted unchanged, yet both were blocked.
 
 ## Decision
 
@@ -56,8 +55,8 @@ Each passes through the use given in its own request.
 Both route the validated record by verdict alone.
 The verdicts `clean` and `ready-with-findings` succeed, and `blocked` ends the caller with its last owned commit and the complete blocking assessment.
 Their public status distinguishes these three outcomes from failure to obtain an assessment.
-DEV owns the choice to proceed on a design, and proceeds with every remaining finding whose resolution the report states.
-Only a choice that Boss must make blocks implementation.
+DEV owns the choice to proceed on a design, and proceeds with every remaining design finding whose resolution the report states.
+Among design findings, only a choice that Boss must make blocks implementation, and required verification stays binding.
 DEV assigns those resolutions to the first implementation task and requires independent verification at that commit and at the final revision.
 DEV requires one clean final assessment of the entire authorized delivery, including design work and its review fixes, on both local and PR paths.
 For publication DEV supplies this CODE result as its sole review evidence, with the scope reviewed and the exact candidate revision.

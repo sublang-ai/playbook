@@ -66,7 +66,7 @@ A successful `branch` establishes (`partial milestone: branch`): "Local branch p
 
 For decide then code, `dev` calls `decide` and adds this use in quotes (`>`):
 
-> Use: The decision will guide implementation. A finding whose resolution the report states goes in the first implementation task. Only a choice that Boss must make blocks implementation.
+> Use: The decision will guide implementation. A design finding whose resolution the report states goes in the first implementation task. Among design findings, only a choice that Boss must make blocks implementation.
 
 After `decide` succeeds, relay its revisions in quotes (`>`). Include the design corrections line only for ready-with-findings, with the complete report:
 

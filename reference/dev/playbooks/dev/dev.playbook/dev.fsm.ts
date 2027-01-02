@@ -172,7 +172,7 @@ const PLANNING_PROMPT = [
 ].join('\n');
 
 const DECIDE_USE_LINE =
-  '> Use: The decision will guide implementation. A finding whose resolution the report states goes in the first implementation task. Only a choice that Boss must make blocks implementation.';
+  '> Use: The decision will guide implementation. A design finding whose resolution the report states goes in the first implementation task. Among design findings, only a choice that Boss must make blocks implementation.';
 
 const CODE_USE_LINE =
   '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
