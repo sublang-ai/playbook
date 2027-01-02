@@ -5744,48 +5744,6 @@ export function createXStatePlaybookRuntime<TOptions>(
           outcomeAuthority?.governedPlayerStates[input.stateId],
           extractFields,
         );
-      // Each restored player invocation is the one its working state
-      // declares: the snapshot's copy of its input is trusted for nothing
-      // the machine itself states.
-      const carries = pendingSteps.size > 0 || stepGroups.length > 0;
-      const children = isMachineSnapshot(current) ? current.children : {};
-      for (const node of carries && isMachineSnapshot(current)
-        ? getStateNodes(current.machine.root, current.value)
-        : []) {
-        for (const invocation of node.invoke) {
-          if (invocation.src !== 'player') continue;
-          const restored = children[invocation.id]?.getSnapshot() as
-            | { status?: string; input?: PlaybookPlayerInput }
-            | undefined;
-          if (restored?.status !== 'active') continue;
-          const stateId = playbookStateIdOf(node.config);
-          const mapper = (invocation as { input?: unknown }).input;
-          let declared: PlaybookPlayerInput | undefined;
-          try {
-            declared = (typeof mapper === 'function'
-              ? mapper({ context: current.context, event: { type: 'xstate.init' }, self: actor })
-              : mapper) as PlaybookPlayerInput | undefined;
-          } catch {
-            // An input the machine cannot state again matches nothing.
-          }
-          const given = restored.input;
-          const same = (left: unknown, right: unknown): boolean =>
-            stableJson(left ?? null, 'invocation input') ===
-            stableJson(right ?? null, 'invocation input');
-          if (
-            declared === undefined ||
-            given === undefined ||
-            declared.stateId !== stateId ||
-            given.stateId !== stateId ||
-            given.role !== declared.role ||
-            given.sourceItem !== declared.sourceItem ||
-            !same(given.result, declared.result)
-          ) {
-            throw mismatch(`invocation of ${stateId} is not the one its state declares`);
-          }
-          assertGovernedPlayerInput(outcomeAuthority, given, extractFields, label);
-        }
-      }
       for (const { entry, input } of pendingSteps.values()) {
         const { stateId, roleId, outcomes } = entry.step;
         if (

@@ -408,6 +408,13 @@ included. Replace the saved snapshot every time, and delete it when the run
 finishes. An old one still holds the step you submitted, and submitting to it
 repeats the work that followed.
 
+**One call at a time.** `submit` and `answer` each restore the saved snapshot,
+make their call and replace the snapshot. For one run, let each finish, from
+its restore to its save, before the next begins, whichever of the two it is.
+Two that overlap both start from the same snapshot, and the one saved last
+discards what the other had accepted. A question can wait beside a step, so
+this holds for an answer and a submission as much as for two submissions.
+
 **Refusals.** Any result can carry `refusal`, whose `code` says what was wrong
 and whose `detail` is text you can show the worker. The workflow may not admit
 an outcome at that moment although the step lists it: that is `not-admitted`.
@@ -415,10 +422,8 @@ an outcome at that moment although the step lists it: that is `not-admitted`.
 **Steps that run together.** A playbook such as DECIDE starts two steps at
 once, and `steps` lists both. Submit them in any order. The first accepted
 submission returns `step` again with the one still waiting, and the run goes
-on when both are in; a question one of them asks appears only then. Deliver
-the submissions for one saved run one after the other: each starts from the
-saved snapshot and replaces it, so two delivered at once would lose one of
-the results. You can defer one and serve the other yourself.
+on when both are in; a question one of them asks appears only then. You can
+defer one and serve the other yourself.
 
 **Questions.** When the worker needs an answer, it states the step's question
 outcome, and the run stops with a pending question, which
@@ -426,7 +431,9 @@ outcome, and the run stops with a pending question, which
 `answerQuestion`, as `answer` does above. The answer reaches the workflow word
 for word, without a judge call, and the next prompt includes it.
 `handleBossInput` also takes an answer, but has the judge read it, and while a
-step is waiting it refuses any nonblank text with `steps-pending`.
+step is waiting it refuses any nonblank text with `steps-pending`. Only a
+signal that is already aborted comes first: the turn then ends `aborted`, as
+it would at any other time.
 
 **How a waiting step ends.** It waits for as long as you keep the snapshot. In
 a running runtime it ends when its submission is accepted or when a step

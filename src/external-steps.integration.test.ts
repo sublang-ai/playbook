@@ -149,10 +149,8 @@ async function expectRestoreRefusal(
 
 /** What a parallel fixture's parsed snapshot holds, open to tampering. */
 interface SavedPair {
-  machine: { children: Record<string, { snapshot: {
-    input: { stateId: string; role: string; result: Record<string, string> };
-  } }> };
-  pendingSteps: { step: { stateId: string; roleId: string; outcomes: {
+  machine: { children: Record<string, { snapshot: { input: { stateId: string } } }> };
+  pendingSteps: { step: { stateId: string; outcomes: {
     outcome: string; meaning: string; fields: { name: string; from: string }[];
   }[] } }[];
   stepGroups: { members: string[]; held: { stateId: string; result: Record<string, string> }[] }[];
@@ -162,9 +160,6 @@ const holding = (result: Record<string, string>) => (saved: SavedPair): void => 
   const [{ step }] = saved.pendingSteps.splice(0, 1) as [SavedPair['pendingSteps'][number]];
   saved.stepGroups[0]!.held.push({ stateId: step.stateId, result });
 };
-/** The persisted invocation of one member. */
-const invocationOf = (saved: SavedPair, stateId: string) => Object.values(saved.machine.children)
-  .find(({ snapshot }) => snapshot.input.stateId === stateId)!.snapshot;
 
 /** The steps a turn ended with, its settlement being `step`. */
 function stepsOf(run: PlaybookRunResult): readonly PlaybookPendingStep[] {
@@ -352,16 +347,6 @@ describe('external-steps: a deferred step is held, described, saved and restored
         .find(([, child]) => child.snapshot.input.stateId === 'reviewerWork')!;
       delete saved.machine.children[id];
     }],
-    ['swaps the inputs of the two invocations', /invocation of \w+ is not the one its state declares/u, (saved) => {
-      const [coder, reviewer] = [invocationOf(saved, 'coderWork'), invocationOf(saved, 'reviewerWork')];
-      [coder.input, reviewer.input] = [reviewer.input, coder.input];
-    }],
-    ['gives a step and its invocation the other role', /invocation of \w+ is not the one its state declares/u, (saved) => {
-      const { step } = saved.pendingSteps[0]!;
-      const { input } = invocationOf(saved, step.stateId);
-      expect([step.roleId, input.role]).toEqual(['coder', 'coder']);
-      step.roleId = input.role = 'reviewer';
-    }],
     ['adds an undeclared outcome to a step', /pending step coderWork does not describe its invocation/u, (saved) => {
       saved.pendingSteps[0]!.step.outcomes.push({ outcome: 'invented', meaning: 'Invented.', fields: [] });
     }],
@@ -373,11 +358,6 @@ describe('external-steps: a deferred step is held, described, saved and restored
     ['holds an outcome the invocation does not declare', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'invented' })],
     ['holds an outcome without its field', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'needsBossReply' })],
     ['holds an outcome with a field it does not declare', /held result of coderWork is not an outcome its invocation admits/u, holding({ guard: 'finished', extra: 'x' })],
-    ['adds an outcome to a held member with its result', /invocation of \w+ is not the one its state declares/u, (saved) => {
-      const [held] = saved.stepGroups[0]!.held;
-      invocationOf(saved, held!.stateId).input.result.invented = 'Invented.';
-      held!.result = { guard: 'invented' };
-    }, ASKED],
     ['holds a declared outcome its guard refuses', /held result of \w+ is not an outcome its invocation admits/u, (saved) => {
       const [held] = saved.stepGroups[0]!.held;
       expect(held!.result).toEqual({ guard: 'needsBossReply', question: ASKED.reply });
@@ -421,6 +401,23 @@ describe('external-steps: a deferred step is held, described, saved and restored
       expect(run.refusal).toBeUndefined();
       if (index < steps.length - 1) expect(stepsOf(run)).toEqual(steps.slice(index + 1));
     }
+    expect(run).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
+    expect(h.judged).toEqual([]);
+  });
+
+  it('restores an invocation whose input relays its entry event, and runs on to the end (external-steps-13)', async () => {
+    const { h, runtime: first, steps } = await startPair();
+    await submit(first, { stepId: steps[0]!.stepId, ...ASKED });
+    const asked = await submit(first, { stepId: steps[1]!.stepId, outcome: 'finished', reply: 'Done.' });
+    expect(asked).toMatchObject({ outcome: 'quiescent' });
+    const answer = 'The first part.';
+    const [step] = stepsOf(await first.answerQuestion!({ questionId: 'coderWork', answer, signal: signal() }));
+    // The step's outcomes come from the `BOSS_REPLY` that entered its state.
+    expect(step!.outcomes.find(({ outcome }) => outcome === 'finished')!.meaning).toBe(finishedAs(answer));
+    const runtime = await takeUp(h, first);
+    expect(runtime.describe!().pendingSteps).toEqual([step]);
+    const run = await submit(runtime, { stepId: step!.stepId, outcome: 'finished', reply: 'Done.' });
+    expect(run.refusal).toBeUndefined();
     expect(run).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
     expect(h.judged).toEqual([]);
   });
@@ -896,7 +893,7 @@ describe('external-steps: a deferred step is submitted and the workflow goes on'
     expect(await submit(runtime, right)).toMatchObject({ outcome: 'terminal' });
   });
 
-  it('takes no call once disposed, the snapshot saved before continuing the step (external-steps-10)', async () => {
+  it('takes no call once disposed, the snapshot saved before continuing the step (external-steps-8)', async () => {
     const h = openReview(async () => DEFERRED);
     const { runtime, step } = await startDeferred(h, 'Review the change.');
     const saved = parsed(runtime);
@@ -1093,6 +1090,9 @@ interface PairContext {
   lastError: unknown;
 }
 
+/** What the parallel fixture's `finished` means in a region a Boss reply entered. */
+const finishedAs = (answer: string): string => `The part is finished as Boss answered: ${answer}`;
+
 /** The one `question` the parallel fixture's guard refuses for `needsBossReply`. */
 const NO_QUESTION = 'None.';
 
@@ -1111,14 +1111,18 @@ const pairRegion = (role: string, sibling: string) => {
         meta: meta(work, `${role} works`, role),
         invoke: {
           src: 'player',
-          input: ({ context }: { context: PairContext }) => ({
+          // The Boss answer is relayed from the event that entered the state,
+          // which no later reading of the context alone states again.
+          input: ({ context, event }: { context: PairContext; event: { type: string; answer?: string } }) => ({
             stateId: work,
             role,
             sourceItem: 'pair-1',
             prompt: 'Do your part.',
             result: {
               noted: 'The part is noted.',
-              finished: 'The part is finished.',
+              finished: event.type === 'BOSS_REPLY'
+                ? finishedAs(event.answer!)
+                : 'The part is finished.',
               needsBossReply: 'The role asked Boss. Output shall include `question: <verbatim question>`.',
             },
             ...(context.bossReplies[work] === undefined

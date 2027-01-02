@@ -2192,14 +2192,13 @@ any other failed validation shall fail `restore` through the same
 failed-start cleanup path as `init`, rolling back provisional bridge and turn
 ownership without a child-host call or duplicate start/finish boundary.
 `restore` shall re-create each pending step and held result at its working
-state without calling `callPlayer` or `callJudge`, saving another start, or
+state, its invocation keeping the input it was entered with whatever event
+entered it, without calling `callPlayer` or `callJudge`, saving another start, or
 counting another exchange.
 A restored group keeps its members, so it releases as the group that was
 entered together.
 `restore` shall reject a snapshot whose `pendingSteps` and `stepGroups` do not
-account for exactly its active working states, whose restored player
-invocation differs in state, role, source item or declared outcomes from the
-one its working state declares for the restored context, whose pending step names
+account for exactly its active working states, whose pending step names
 another role, other outcomes or another field ownership than its invocation
 declares, whose held result is not an outcome its invocation's guards admit,
 or whose pending step has a start record while the session has no `recordStep`
