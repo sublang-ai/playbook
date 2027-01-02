@@ -281,7 +281,7 @@ Results:
 
 When the check [[decide-23](#decide-23)] ends with `passed`, Captain shall call playbook `review`:
 
-> Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.
+> Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires and no others.
 > Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.
 >
 > > Original intent: <caller-topic>

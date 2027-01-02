@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-09-17); revised (2026-12-08).
+Accepted (2026-09-17); revised (2027-01-02).
 Amends [DR-044](044-dev-planning-workflow.md).
 Amended by [DR-116](116-end-to-end-development.md).
 
@@ -30,6 +30,7 @@ Because that reply is the children's instruction, the Analyst writes for the cod
 - The Analyst asks Boss one short question only when the answer determines which workflow path runs, where the change is delivered, which commits Boss authorizes for delivery, or whether Boss wants repository work.
   The question states the alternatives and any obstacle that makes the choice necessary.
   The called playbooks settle choices within the selected path, with DECIDE handling an open rule, concept, term, shape, or trade-off and CODE handling implementation.
+- Decisions Boss states in the request are settled, also where the specs say otherwise: the Analyst chooses DECIDE only for a design decision that remains open or contradicted, and CODE brings the specs in line.
 - A reply that chooses a path asks Boss nothing; a reply that asks Boss chooses no path.
 - The planning note identifies the intended delivery destination or the reason for local work under [DR-116](116-end-to-end-development.md).
 - DEV relays the accepted planning result verbatim to the called playbooks under the outcomes of [DR-044](044-dev-planning-workflow.md).

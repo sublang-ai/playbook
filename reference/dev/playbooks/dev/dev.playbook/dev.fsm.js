@@ -14,7 +14,7 @@ const PLANNING_PROMPT = [
     'Do not change files or commit while planning or discussing the request.',
     'If the request names a GitHub issue, read the issue and its comments with `gh issue view --comments` and the issue number.',
     '',
-    'For authorized work, choose CODE if existing decisions and spec items settle the design. Choose DECIDE then CODE if the work depends on an open or contradicted design decision. The size of the change does not determine the path.',
+    'For authorized work, choose CODE if existing decisions and spec items settle the design. Decisions Boss states in the request are settled too, also where the specs say otherwise: CODE brings the specs in line. Choose DECIDE then CODE if the work depends on a design decision that remains open or contradicted. The size of the change does not determine the path.',
     'Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.',
     'Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.',
     'A PR path prepares a delivery branch, opens or reuses its matching pull request and merges on green.',
@@ -35,7 +35,7 @@ const PLANNING_PROMPT = [
     '> Prior discussion: <discussion-context>',
     '> Run results: <run-results>',
 ].join('\n');
-const DECIDE_USE_LINE = '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
+const DECIDE_USE_LINE = '> Use: The decision will guide implementation. A design finding whose resolution the report states goes in the first implementation task. Among design findings, only a choice that Boss must make blocks implementation.';
 const CODE_USE_LINE = '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
 const DESIGN_CORRECTIONS_LABEL = 'Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision';
 // ---------------------------------------------------------------------------

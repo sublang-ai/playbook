@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-09); revised (2026-12-25).
+Accepted (2026-12-09); revised (2027-01-02).
 Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-048](048-typed-terminal-outcomes.md), [DR-050](050-pull-request-delivery.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
 Amended by [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 
@@ -14,6 +14,10 @@ Amended by [DR-128](128-git-belongs-to-the-playbooks-that-need-it.md).
 Two design reviews stopped development after three rounds, one on a stale citation and one on an untestable clause.
 The intended rule was settled in both cases, and Boss assigned the correction to the first implementation task.
 The number of rounds established neither readiness to implement nor readiness to publish.
+
+Three later design reviews again stopped development at the third round.
+Review fixes had added rules for rare cases, which later rounds faulted.
+One review left a choice open for Boss, and another had written a resolution that Boss accepted unchanged, yet both were blocked.
 
 ## Decision
 
@@ -45,22 +49,24 @@ An abort or execution failure still follows the existing nested-call error path 
 Every completed direct assessment clears the retained REVIEW run, so resumption cannot repeat a spent round.
 Its recorded evidence remains in session history, and the idle Captain can investigate the latest run that actually ended short of success, including a caller that stopped on a blocking assessment.
 
-DECIDE requests independent review of the decision against the topic and proposals supplied for review.
+DECIDE requests independent review of the decision against the topic and proposals supplied for review, holding it to the choices the topic requires and no others.
 CODE requests one review of the full scope supplied in the request and all phase commits, with the required checks at the final revision.
 Each passes through the use given in its own request.
 Both route the validated record by verdict alone.
 The verdicts `clean` and `ready-with-findings` succeed, and `blocked` ends the caller with its last owned commit and the complete blocking assessment.
 Their public status distinguishes these three outcomes from failure to obtain an assessment.
-DEV owns the choice to proceed on a design whose only remaining corrections implement already settled decisions.
-It assigns those corrections to the first implementation task and requires independent verification at that commit and at the final revision.
+DEV owns the choice to proceed on a design, and proceeds with every remaining design finding whose resolution the report states.
+Among design findings, only a choice that Boss must make blocks implementation, and required verification stays binding.
+DEV assigns those resolutions to the first implementation task and requires independent verification at that commit and at the final revision.
 DEV requires one clean final assessment of the entire authorized delivery, including design work and its review fixes, on both local and PR paths.
 For publication DEV supplies this CODE result as its sole review evidence, with the scope reviewed and the exact candidate revision.
 PR applies the same scope, revision and verification requirements on every entry and after a repair.
 
-Two rules govern the prompts that plan, design, implement, review and repair a change, each prompt stating what its step needs under [[playbook-68](../packages/playbook.md#playbook-68)].
+Three rules govern the prompts that plan, design, implement, review and repair a change, each prompt stating what its step needs under [[playbook-68](../packages/playbook.md#playbook-68)].
 
 - Choose the simplest solution that reliably does what was asked, and replace a design that keeps needing exceptions or patches.
 - The original request is the limit on scope as well as the goal. Unrequested work is a defect, just like missing work, and no review finding may ask for it.
+- Where the request is met without what a finding faults, the finding asks for its removal, and a review fix prefers removing a rule, case or check to adding one.
 
 DECIDE gives both independent proposers one shared instruction and repeats it for the synthesis that writes the design.
 

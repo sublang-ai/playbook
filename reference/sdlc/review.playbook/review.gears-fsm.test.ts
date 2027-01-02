@@ -305,6 +305,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
       'ask Boss one specific question before reporting a result',
       'Evaluate the cumulative scope against the requested intent and criteria.',
       'Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request.',
+      'Where the request is met without what a finding faults, ask for its removal, not its repair.',
       'A fix or rebuttal settles a finding only when evidence resolves it.',
       'A finding with no stated use or no evidence supporting deferral blocks readiness.',
       'Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.',
@@ -325,6 +326,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
     for (const text of [
       'Rebut any that asks for work beyond it.',
       'Fix the root cause of every accepted finding in the simplest reliable way',
+      'Prefer a fix that removes a rule, case or check to one that adds one.',
       'If fixes keep adding exceptions or patches, replace the design instead.',
       'Rerun required checks whose definitions or inputs changed',
       'obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit.',
